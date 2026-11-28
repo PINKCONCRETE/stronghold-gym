@@ -1,0 +1,1025 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>卫戍协议：规程 — 离线逐帧战斗回放与拟真测试台</title>
+<style>
+  :root {
+    --bg: #0b1018;
+    --panel: #131b27;
+    --panel-2: #192334;
+    --border: #26344a;
+    --fg: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --violet: #a78bfa;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f6fa;
+      --panel: #ffffff;
+      --panel-2: #eef2f8;
+      --border: #d5dfec;
+      --fg: #142033;
+      --muted: #5a6c85;
+      --accent: #0284c7;
+      --emerald: #059669;
+      --amber: #d97706;
+      --rose: #e11d48;
+      --violet: #7c3aed;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .shell { max-width: 1360px; margin: 0 auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 12px; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px;
+  }
+  .title-block h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+  .title-block .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--fg);
+  }
+  .pill.accent { border-color: var(--accent); color: var(--accent); }
+  .pill.emerald { border-color: var(--emerald); color: var(--emerald); }
+  .pill.amber { border-color: var(--amber); color: var(--amber); }
+  .pill.rose { border-color: var(--rose); color: var(--rose); }
+  .tabs { display: flex; gap: 6px; }
+  .tab-btn {
+    padding: 6px 13px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted); cursor: pointer; font-weight: 600; font-size: 12px;
+  }
+  .tab-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; align-items: start; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; }
+  .battle-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .battle-btn {
+    padding: 5px 10px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--fg); cursor: pointer; font-size: 12px;
+    display: flex; align-items: center; gap: 5px;
+  }
+  .battle-btn.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 700; }
+  .battle-btn .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+  .battle-btn .dot.leak { background: var(--rose); }
+  .battle-btn .dot.boss { background: var(--violet); }
+  .canvas-wrap {
+    position: relative; width: 100%; background: #070b12; border-radius: 8px; overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
+  .hud-overlay {
+    position: absolute; top: 8px; left: 10px; right: 10px; pointer-events: none;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .hud-chip {
+    background: rgba(10, 15, 24, 0.84); color: #f1f5f9; border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px;
+  }
+  .btn {
+    padding: 5px 11px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--fg); cursor: pointer; font-size: 12px; font-weight: 600;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn:hover { filter: brightness(1.08); }
+  .scrubber { flex: 1; min-width: 160px; accent-color: var(--accent); cursor: pointer; }
+  .toggles { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .kv { background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; }
+  .kv .k { color: var(--muted); font-size: 11px; }
+  .kv .v { font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .log-box {
+    max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+    font-size: 11.5px; font-variant-numeric: tabular-nums;
+  }
+  .log-item {
+    padding: 4px 7px; border-radius: 5px; background: var(--panel-2);
+    border-left: 3px solid var(--border); display: flex; justify-content: space-between; gap: 6px;
+  }
+  .log-item.skill { border-left-color: var(--accent); }
+  .log-item.die { border-left-color: var(--emerald); }
+  .log-item.leak { border-left-color: var(--rose); }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 12px; }
+  .bar-track { flex: 1; height: 9px; background: var(--panel-2); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+  .prep-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .unit-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tag {
+    padding: 3px 7px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 11.5px;
+  }
+  .tag.gold { border-color: var(--amber); color: var(--amber); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <div class="title-block">
+      <h1>卫戍协议：规程 — 离线逐帧战斗回放与拟真测试台</h1>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <div class="pill-row" id="summaryPills"></div>
+    <div class="tabs">
+      <button class="tab-btn active" id="tabCombat">逐帧战斗动画</button>
+      <button class="tab-btn" id="tabPrep">休整运营 & 卡池机制</button>
+    </div>
+  </div>
+
+  <!-- TAB 1: FRAME-BY-FRAME COMBAT STUDIO -->
+  <div id="viewCombat" class="layout">
+    <div class="card">
+      <h2>
+        <span>实时战术战场（Canvas 60 FPS 插值回放）</span>
+        <span class="sub" id="battleMetaLine" style="font-weight:500;color:var(--muted)"></span>
+      </h2>
+      <div class="battle-strip" id="battleStrip"></div>
+      <div class="canvas-wrap">
+        <canvas id="battleCanvas" width="960" height="460"></canvas>
+        <div class="hud-overlay">
+          <div class="hud-chip" id="hudLeft">t = 0.00s</div>
+          <div class="hud-chip" id="hudCenter">击杀 0 / 0</div>
+          <div class="hud-chip" id="hudRight">DP 10</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="btn primary" id="btnPlay">暂停 (Space)</button>
+        <button class="btn" id="btnPrev">← 上一帧</button>
+        <button class="btn" id="btnNext">下一帧 →</button>
+        <input type="range" id="scrubber" class="scrubber" min="0" max="100" value="0" step="1" />
+        <select id="speedSelect" class="btn">
+          <option value="0.25">0.25× 慢放</option>
+          <option value="0.5">0.5× 慢放</option>
+          <option value="1" selected>1× (局内2×速)</option>
+          <option value="2">2× 快进</option>
+          <option value="4">4× 极速</option>
+        </select>
+      </div>
+      <div class="toggles">
+        <label><input type="checkbox" id="chkRoutes" checked /> 怪物路线（SPFA）</label>
+        <label><input type="checkbox" id="chkRanges" checked /> 选中干员攻击范围</label>
+        <label><input type="checkbox" id="chkBlock" checked /> 接触阻挡连线</label>
+        <label><input type="checkbox" id="chkDmg" checked /> 伤害/治疗跳字</label>
+        <label><input type="checkbox" id="chkProj" checked /> 攻击弹道与技能波纹</label>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <h2>
+          <span>单位实时面板</span>
+          <span style="font-size:11px;color:var(--muted)">点击战场干员/敌人查看</span>
+        </h2>
+        <div id="inspectorBody" style="color:var(--muted);font-size:12px;">
+          点击画布中的任意干员或敌人，可高亮其旋转攻击范围并查看实时血量、技力、三围与异常状态。
+        </div>
+      </div>
+      <div class="card">
+        <h2>
+          <span>本场战斗事件流</span>
+          <span style="font-size:11px;color:var(--muted)" id="eventCount">0 条</span>
+        </h2>
+        <div class="log-box" id="combatLog"></div>
+      </div>
+      <div class="card">
+        <h2><span>图例说明</span></h2>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11.5px;color:var(--muted);">
+          <span class="tag">■ 蓝框=我方干员（金边=精锐）</span>
+          <span class="tag">● 红圆=地面敌方</span>
+          <span class="tag">◆ 浅蓝菱形=飞行单位</span>
+          <span class="tag">红门=刷怪口 / 蓝门=保护点</span>
+          <span class="tag">紫/橙射束=法术/物理攻击</span>
+          <span class="tag">青环=技能释放 / 绿环=治疗</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: PREP & POOL AUDIT -->
+  <div id="viewPrep" class="hidden">
+    <div class="card" style="margin-bottom:12px;">
+      <div class="controls" style="margin-top:0;">
+        <button class="btn" id="prepPrev">← 上一步决策</button>
+        <button class="btn" id="prepNext">下一步决策 →</button>
+        <input type="range" id="prepScrubber" class="scrubber" min="0" max="1" value="0" />
+        <span id="prepStepLabel" style="font-weight:700;font-variant-numeric:tabular-nums;">Step 0</span>
+      </div>
+    </div>
+    <div class="prep-grid">
+      <div class="card">
+        <h2><span>决策与经济状态</span></h2>
+        <div class="kv-grid" id="prepStats"></div>
+        <div style="margin-top:10px;">
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">当前商店（5 槽）</div>
+          <div class="unit-list" id="prepShop"></div>
+        </div>
+        <div style="margin-top:10px;">
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">棋盘阵容 / 备战席</div>
+          <div class="unit-list" id="prepUnits"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>共享卡池实时余量（同盟 4 人共用）</span></h2>
+        <div id="poolBars"></div>
+        <div style="margin-top:10px;font-size:11.5px;color:var(--muted);">本局 3 种随机特训怪组</div>
+        <div class="unit-list" id="matchFactions" style="margin-top:4px;"></div>
+        <div style="margin-top:10px;font-size:11.5px;color:var(--muted);">本局禁用盟约（规程规则）</div>
+        <div class="unit-list" id="bannedBonds" style="margin-top:4px;"></div>
+      </div>
+
+      <div class="card">
+        <h2><span>同盟 4 席位策略与血量</span></h2>
+        <div id="seatList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const TRACE = __TRACE_JSON__;
+
+// Bit flags from Stronghold-Protocol shared/constants.js (UF)
+const UF = {
+  BLOCKED: 1, STUNNED: 2, FROZEN: 4, STEALTH: 8, SKILL: 16,
+  SHIELD: 32, INVULN: 64, COLD: 128, SLEEP: 256, FLYING: 512
+};
+const ANIM = { IDLE: 0, MOVE: 1, ATTACK: 2, SKILL: 3, DIE: 4, DEPLOY: 5, STUN: 6 };
+
+const battles = TRACE.battles || [];
+const prepFrames = TRACE.frames || [];
+const summary = TRACE.summary || {};
+
+let activeBattleIdx = 0;
+let playing = true;
+let playbackSpeed = 1.0;
+let simTime = 0;
+let lastRaf = performance.now();
+let selectedUnitId = null;
+
+// Floating visual effects derived from battle frame events
+let activeParticles = [];
+let activePopups = [];
+let lastEventFrameIdx = -1;
+
+const canvas = document.getElementById('battleCanvas');
+const ctx = canvas.getContext('2d');
+const scrubber = document.getElementById('scrubber');
+const btnPlay = document.getElementById('btnPlay');
+
+function rotateOffset(dr, dc, dir) {
+  const d = String(dir || 'RIGHT').toUpperCase();
+  if (d === 'UP') return [dc, -dr];
+  if (d === 'LEFT') return [-dr, -dc];
+  if (d === 'DOWN') return [-dc, dr];
+  return [dr, dc];
+}
+
+function initHeader() {
+  const teamStr = summary.teammate_strategies
+    ? Object.entries(summary.teammate_strategies).map(([s, k]) => `席${s}:${k}`).join(' / ')
+    : 'legacy';
+  document.getElementById('subtitle').textContent =
+    `版本 ${summary.game_version || 'act3autochess@V3_1'} · ${summary.difficulty || 'ultimate'} / ${summary.match_format || 'alliance'} · 种子 #${summary.seed ?? 0} · 队友池 [${teamStr}]`;
+  const pills = [
+    { cls: 'accent', text: `策略: ${summary.policy || 'unknown'}` },
+    { cls: 'emerald', text: `通过回合: ${summary.rounds_passed ?? 0}` },
+    { cls: 'amber', text: `常规 ${summary.normal_fps ?? 30} FPS / Boss ${summary.boss_fps ?? 20} FPS` },
+    { cls: summary.victory ? 'emerald' : 'rose', text: summary.victory ? '终极通关' : `总回报 ${(summary.total_return ?? 0).toFixed(2)}` },
+    { cls: '', text: `录制战斗 ${battles.length} 场` },
+  ];
+  const box = document.getElementById('summaryPills');
+  box.innerHTML = pills.map(p => `<span class="pill ${p.cls}">${p.text}</span>`).join('');
+}
+
+function buildBattleStrip() {
+  const strip = document.getElementById('battleStrip');
+  if (!battles.length) {
+    strip.innerHTML = '<span style="color:var(--muted)">本回放未开启 --frames 战斗帧录制</span>';
+    return;
+  }
+  const kindLabel = { normal: '常规', unite: '联防', boss: '最终攻势', hidden: '隐秘核心' };
+  strip.innerHTML = battles.map((b, i) => {
+    const leaked = b.outcome?.leaked || 0;
+    const dotCls = (b.kind === 'boss' || b.kind === 'hidden') ? 'boss' : (leaked > 0 ? 'leak' : '');
+    return `<button class="battle-btn ${i === activeBattleIdx ? 'active' : ''}" data-idx="${i}">
+      <span class="dot ${dotCls}"></span>
+      R${b.round} ${kindLabel[b.kind] || b.kind} (${b.fps}fps)
+    </button>`;
+  }).join('');
+  strip.querySelectorAll('.battle-btn').forEach(btn => {
+    btn.onclick = () => selectBattle(Number(btn.dataset.idx));
+  });
+}
+
+function selectBattle(idx) {
+  if (!battles.length) return;
+  activeBattleIdx = Math.max(0, Math.min(battles.length - 1, idx));
+  const b = battles[activeBattleIdx];
+  simTime = 0;
+  selectedUnitId = null;
+  activeParticles = [];
+  activePopups = [];
+  lastEventFrameIdx = -1;
+  scrubber.max = String(Math.max(0, (b.frames?.length || 1) - 1));
+  scrubber.value = '0';
+  document.getElementById('battleMetaLine').textContent =
+    `地图 ${b.stageId} · 逻辑帧 ${b.fps} FPS · 采样间隔 ${b.stride} 帧 · 时长 ${b.outcome?.duration ?? 0}s · 漏怪 ${b.outcome?.leaked ?? 0}`;
+  buildBattleStrip();
+  buildCombatLog(b);
+  renderCurrentBattle(0);
+}
+
+function buildCombatLog(b) {
+  const logEl = document.getElementById('combatLog');
+  const items = [];
+  for (const fr of (b.frames || [])) {
+    for (const ev of (fr.ev || [])) {
+      const tag = ev[0];
+      if (tag === 'skill' && ev[2] === 1) {
+        const u = b.roster[String(ev[1])];
+        items.push({ t: fr.t, cls: 'skill', msg: `⚡ ${u?.name || ev[1]} 开启技能` });
+      } else if (tag === 'die') {
+        const u = b.roster[String(ev[1])];
+        const sideTxt = u?.side === 'ally' ? '倒地' : '被击倒';
+        items.push({ t: fr.t, cls: u?.side === 'ally' ? 'leak' : 'die', msg: `${u?.side === 'ally' ? '✖' : '✓'} ${u?.name || ev[1]} ${sideTxt}` });
+      } else if (tag === 'leak') {
+        const u = b.roster[String(ev[1])];
+        items.push({ t: fr.t, cls: 'leak', msg: `⚠ 漏怪: ${u?.name || ev[1]}` });
+      }
+    }
+  }
+  document.getElementById('eventCount').textContent = `${items.length} 条`;
+  logEl.innerHTML = items.slice(0, 180).map(it =>
+    `<div class="log-item ${it.cls}"><span>${it.msg}</span><span style="color:var(--muted)">${it.t.toFixed(1)}s</span></div>`
+  ).join('') || '<div style="color:var(--muted)">无重大事件</div>';
+}
+
+function getLayoutGeom(b) {
+  const { r0, r1, c0, c1 } = b.rect;
+  const cols = c1 - c0 + 1;
+  const rows = r1 - r0 + 1;
+  const padX = 28, padTop = 44, padBot = 24;
+  const availW = canvas.width - padX * 2;
+  const availH = canvas.height - padTop - padBot;
+  const cell = Math.min(availW / cols, availH / rows);
+  const boardW = cell * cols;
+  const boardH = cell * rows;
+  const ox = (canvas.width - boardW) / 2;
+  const oy = padTop + (availH - boardH) / 2;
+  const toScreen = (x, y) => [
+    ox + (x - c0 + 0.5) * cell,
+    oy + (r1 - y + 0.5) * cell,
+  ];
+  const tileRect = (r, c) => [
+    ox + (c - c0) * cell,
+    oy + (r1 - r) * cell,
+    cell,
+    cell,
+  ];
+  return { r0, r1, c0, c1, cols, rows, cell, ox, oy, boardW, boardH, toScreen, tileRect };
+}
+
+function findFrameIndex(frames, t) {
+  let lo = 0, hi = frames.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (frames[mid].t <= t) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+function interpolateUnits(f0, f1, alpha) {
+  const map1 = new Map();
+  if (f1) for (const u of f1.u) map1.set(u[0], u);
+  const out = [];
+  for (const u0 of f0.u) {
+    const u1 = map1.get(u0[0]);
+    if (u1) {
+      out.push([
+        u0[0],
+        u0[1] + (u1[1] - u0[1]) * alpha,
+        u0[2] + (u1[2] - u0[2]) * alpha,
+        u0[3], u0[4], u0[5], u0[6], u0[7], u0[8]
+      ]);
+    } else {
+      out.push(u0);
+    }
+  }
+  return out;
+}
+
+function ingestFrameEvents(b, fIdx, geom) {
+  if (fIdx === lastEventFrameIdx) return;
+  if (fIdx < lastEventFrameIdx || fIdx - lastEventFrameIdx > 4) {
+    activeParticles = [];
+    activePopups = [];
+  }
+  const start = Math.max(0, Math.min(fIdx, lastEventFrameIdx + 1));
+  const fr = b.frames[fIdx];
+  const posMap = new Map();
+  for (const u of fr.u) posMap.set(u[0], [u[1], u[2]]);
+
+  for (let i = start; i <= fIdx; i++) {
+    const frame = b.frames[i];
+    for (const ev of (frame.ev || [])) {
+      const tag = ev[0];
+      if (tag === 'atk') {
+        const pA = posMap.get(ev[1]);
+        const pB = posMap.get(ev[2]);
+        if (pA && pB) {
+          activeParticles.push({
+            kind: 'shot', shot: ev[3],
+            x1: pA[0], y1: pA[1], x2: pB[0], y2: pB[1],
+            age: 0, life: 0.24,
+          });
+        }
+      } else if (tag === 'skill' && ev[2] === 1) {
+        const p = posMap.get(ev[1]);
+        if (p) activeParticles.push({ kind: 'ring', x: p[0], y: p[1], color: '#38bdf8', age: 0, life: 0.55 });
+      } else if (tag === 'dmg' || tag === 'heal') {
+        const p = posMap.get(ev[1]);
+        if (p && ev[2] > 0) {
+          activePopups.push({
+            x: p[0] + (Math.random() - 0.5) * 0.25,
+            y: p[1] + 0.25,
+            text: tag === 'heal' ? `+${ev[2]}` : `-${ev[2]}`,
+            color: tag === 'heal' ? '#34d399' : (ev[3] === 'arts' ? '#c084fc' : (ev[3] === 'true' ? '#f8fafc' : '#fb923c')),
+            age: 0, life: 0.72,
+          });
+        }
+      } else if (tag === 'leak') {
+        const p = posMap.get(ev[1]);
+        if (p) activeParticles.push({ kind: 'ring', x: p[0], y: p[1], color: '#fb7185', age: 0, life: 0.8 });
+      }
+    }
+  }
+  lastEventFrameIdx = fIdx;
+}
+
+function drawTile(tile, geom) {
+  const [r, c, isHigh, build, pass, special, obs] = tile;
+  const [sx, sy, cw, ch] = geom.tileRect(r, c);
+  let fill = '#111827';
+  if (special === 'start') fill = '#5f1924';
+  else if (special === 'end') fill = '#0f3c5c';
+  else if (special === 'telin' || special === 'telout') fill = '#3b2059';
+  else if (special === 'deepsea') fill = '#0c2a44';
+  else if (special === 'mire') fill = '#2b241d';
+  else if (special === 'infection') fill = '#421e20';
+  else if (special === 'speedup') fill = '#123836';
+  else if (isHigh) fill = build === 'RANGED' ? '#2c3a50' : '#1b2330';
+  else if (build === 'ALL' || build === 'MELEE') fill = '#1e293b';
+  else if (pass === 'ALL') fill = '#151f2e';
+
+  ctx.fillStyle = fill;
+  ctx.fillRect(sx + 1, sy + 1, cw - 2, ch - 2);
+
+  if (isHigh && build === 'RANGED') {
+    ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx + 2.5, sy + 2.5, cw - 5, ch - 5);
+  } else {
+    ctx.strokeStyle = 'rgba(71,85,105,0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sx + 1, sy + 1, cw - 2, ch - 2);
+  }
+
+  if (obs) {
+    ctx.fillStyle = '#78552b';
+    ctx.fillRect(sx + cw * 0.18, sy + ch * 0.18, cw * 0.64, ch * 0.64);
+    ctx.strokeStyle = '#d97706';
+    ctx.strokeRect(sx + cw * 0.18, sy + ch * 0.18, cw * 0.64, ch * 0.64);
+  }
+  if (special === 'start' || special === 'end' || special === 'telin' || special === 'telout') {
+    ctx.fillStyle = special === 'start' ? '#fb7185' : (special === 'end' ? '#38bdf8' : '#c084fc');
+    ctx.font = `bold ${Math.max(10, Math.floor(cw * 0.28))}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = special === 'start' ? '出怪' : (special === 'end' ? '蓝门' : (special === 'telin' ? '传入' : '传出'));
+    ctx.fillText(label, sx + cw / 2, sy + ch / 2);
+  }
+}
+
+let lastRenderedUnits = [];
+
+function renderCurrentBattle(dtReal) {
+  const b = battles[activeBattleIdx];
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!b || !b.frames?.length) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('没有可播放的战斗帧数据', canvas.width / 2, canvas.height / 2);
+    return;
+  }
+
+  const maxT = b.frames[b.frames.length - 1].t;
+  if (playing && dtReal > 0) {
+    // Official battle runs at 2x game-time per real second
+    simTime += dtReal * 2.0 * playbackSpeed;
+    if (simTime > maxT) simTime = maxT;
+  }
+
+  const fIdx = findFrameIndex(b.frames, simTime);
+  const f0 = b.frames[fIdx];
+  const f1 = b.frames[Math.min(b.frames.length - 1, fIdx + 1)];
+  const span = Math.max(1e-6, f1.t - f0.t);
+  const alpha = f1 === f0 ? 0 : Math.max(0, Math.min(1, (simTime - f0.t) / span));
+  scrubber.value = String(fIdx);
+
+  const geom = getLayoutGeom(b);
+  ingestFrameEvents(b, fIdx, geom);
+
+  // 1. Background & Stage Tiles
+  ctx.fillStyle = '#070b12';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (const tile of (b.tiles || [])) drawTile(tile, geom);
+
+  // 2. Routes overlay
+  if (document.getElementById('chkRoutes').checked) {
+    for (const rt of (b.routes || [])) {
+      const pts = [];
+      if (rt.start) pts.push(rt.start);
+      for (const cp of (rt.checkpoints || [])) pts.push(cp);
+      if (rt.end) pts.push(rt.end);
+      if (pts.length < 2) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash(rt.motion === 'FLY' ? [6, 5] : [3, 4]);
+      ctx.strokeStyle = rt.motion === 'FLY' ? 'rgba(56,189,248,0.34)' : 'rgba(251,191,36,0.28)';
+      ctx.lineWidth = 2;
+      pts.forEach((p, idx) => {
+        const [sx, sy] = geom.toScreen(p[1], p[0]);
+        if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  const units = interpolateUnits(f0, f1, alpha);
+  lastRenderedUnits = units.map(u => {
+    const meta = b.roster[String(u[0])] || {};
+    const [sx, sy] = geom.toScreen(u[1], u[2]);
+    return { tuple: u, meta, sx, sy };
+  });
+
+  // 3. Selected operator range grid
+  if (document.getElementById('chkRanges').checked && selectedUnitId != null) {
+    const sel = lastRenderedUnits.find(x => x.tuple[0] === selectedUnitId);
+    if (sel && sel.meta.side === 'ally' && Array.isArray(sel.meta.rangeGrid)) {
+      const baseR = Math.round(sel.tuple[2]);
+      const baseC = Math.round(sel.tuple[1]);
+      ctx.fillStyle = 'rgba(56,189,248,0.22)';
+      ctx.strokeStyle = 'rgba(56,189,248,0.65)';
+      ctx.lineWidth = 1.5;
+      for (const [dr, dc] of sel.meta.rangeGrid) {
+        const [rr, rc] = rotateOffset(dr, dc, sel.meta.dir);
+        const tr = baseR + rr, tc = baseC + rc;
+        if (tr < geom.r0 || tr > geom.r1 || tc < geom.c0 || tc > geom.c1) continue;
+        const [rx, ry, rw, rh] = geom.tileRect(tr, tc);
+        ctx.fillRect(rx + 2, ry + 2, rw - 4, rh - 4);
+        ctx.strokeRect(rx + 2, ry + 2, rw - 4, rh - 4);
+      }
+    }
+  }
+
+  // 4. Downed operators redeploy ring
+  for (const d of (f0.down || [])) {
+    const [uid, respawnAt, respawnLen, _state, row, col] = d;
+    const meta = b.roster[String(uid)] || {};
+    const [sx, sy] = geom.toScreen(col, row);
+    const rem = Math.max(0, respawnAt - simTime);
+    const ratio = respawnLen > 0 ? 1 - rem / respawnLen : 1;
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(sx, sy, geom.cell * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(sx, sy, geom.cell * 0.28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+    ctx.stroke();
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${rem.toFixed(0)}s`, sx, sy + 3);
+    ctx.fillText((meta.name || '').slice(0, 3), sx, sy + geom.cell * 0.42);
+    ctx.restore();
+  }
+
+  // 5. Contact blocking link lines
+  if (document.getElementById('chkBlock').checked) {
+    const allies = lastRenderedUnits.filter(x => x.meta.side === 'ally' && x.tuple[8] !== ANIM.DIE);
+    const blockedEnemies = lastRenderedUnits.filter(x => x.meta.side === 'enemy' && (x.tuple[7] & UF.BLOCKED));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251,191,36,0.55)';
+    ctx.lineWidth = 2;
+    for (const en of blockedEnemies) {
+      let best = null, bestD = 9999;
+      for (const al of allies) {
+        const d = Math.hypot(en.tuple[1] - al.tuple[1], en.tuple[2] - al.tuple[2]);
+        if (d < bestD && d < 1.1) { bestD = d; best = al; }
+      }
+      if (best) {
+        ctx.beginPath();
+        ctx.moveTo(en.sx, en.sy);
+        ctx.lineTo(best.sx, best.sy);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 6. Draw Allies then Enemies (sorted so flying units draw on top)
+  const ordered = lastRenderedUnits.slice().sort((a, b2) => {
+    const fa = (a.tuple[7] & UF.FLYING) ? 2 : (a.meta.side === 'enemy' ? 1 : 0);
+    const fb = (b2.tuple[7] & UF.FLYING) ? 2 : (b2.meta.side === 'enemy' ? 1 : 0);
+    return fa - fb;
+  });
+
+  for (const item of ordered) {
+    const [id, x, y, hp, maxHp, sp, spMax, flags, anim] = item.tuple;
+    const m = item.meta;
+    const isAlly = m.side === 'ally';
+    const isFly = Boolean(flags & UF.FLYING);
+    const isDead = anim === ANIM.DIE || hp <= 0;
+    const lift = isFly ? geom.cell * 0.22 : 0;
+    const sx = item.sx;
+    const sy = item.sy - lift;
+    const rad = geom.cell * (m.boss ? 0.42 : (isAlly ? 0.34 : 0.27));
+
+    ctx.save();
+    if (isDead) ctx.globalAlpha = 0.28;
+    else if (flags & UF.STEALTH) ctx.globalAlpha = 0.48;
+
+    // Ground shadow for flyers
+    if (isFly && !isDead) {
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(item.sx, item.sy + geom.cell * 0.14, rad * 0.85, rad * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Skill aura glow
+    if (!isDead && (flags & UF.SKILL)) {
+      ctx.strokeStyle = 'rgba(56,189,248,0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Unit body
+    if (isAlly) {
+      const sz = rad * 1.85;
+      ctx.fillStyle = m.kind === 'token' ? '#0f766e' : '#1d4ed8';
+      ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
+      ctx.strokeStyle = id === selectedUnitId ? '#38bdf8' : (m.golden ? '#fbbf24' : '#93c5fd');
+      ctx.lineWidth = id === selectedUnitId ? 3 : (m.golden ? 2.4 : 1.5);
+      ctx.strokeRect(sx - sz / 2, sy - sz / 2, sz, sz);
+
+      // Facing direction arrow
+      const [dr, dc] = rotateOffset(0, 1, m.dir);
+      const ax = sx + dc * (sz * 0.56);
+      const ay = sy - dr * (sz * 0.56);
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath();
+      ctx.arc(ax, ay, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isFly) {
+      ctx.fillStyle = m.boss ? '#a21caf' : '#0284c7';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - rad);
+      ctx.lineTo(sx + rad, sy);
+      ctx.lineTo(sx, sy + rad);
+      ctx.lineTo(sx - rad, sy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = id === selectedUnitId ? '#fff' : '#7dd3fc';
+      ctx.lineWidth = id === selectedUnitId ? 2.5 : 1.5;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = m.boss ? '#9333ea' : (m.tier >= 2 ? '#be123c' : '#e11d48');
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = id === selectedUnitId ? '#fff' : (m.boss ? '#f0abfc' : '#fda4af');
+      ctx.lineWidth = id === selectedUnitId ? 2.5 : 1.5;
+      ctx.stroke();
+    }
+
+    // Shield ring
+    if (!isDead && (flags & UF.SHIELD)) {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, rad + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Name label
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = `600 ${Math.max(9, Math.floor(geom.cell * 0.19))}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const shortName = String(m.name || '').slice(0, isAlly ? 4 : 3);
+    ctx.fillText(shortName, sx, sy);
+
+    // HP & SP bars
+    if (!isDead) {
+      const bw = Math.max(24, rad * 2.1);
+      const bx = sx - bw / 2;
+      const by = sy - rad - 9;
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillRect(bx, by, bw, 4.5);
+      ctx.fillStyle = isAlly ? '#34d399' : (m.boss ? '#c084fc' : '#fb7185');
+      ctx.fillRect(bx, by, bw * Math.max(0, Math.min(1, hp / Math.max(1, maxHp))), 4.5);
+      if (isAlly && spMax > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.fillRect(bx, by + 5, bw, 2.8);
+        ctx.fillStyle = (flags & UF.SKILL) ? '#38bdf8' : '#fbbf24';
+        ctx.fillRect(bx, by + 5, bw * Math.max(0, Math.min(1, sp / spMax)), 2.8);
+      }
+      if (flags & (UF.STUNNED | UF.FROZEN)) {
+        ctx.fillStyle = (flags & UF.FROZEN) ? '#67e8f9' : '#facc15';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText((flags & UF.FROZEN) ? '冰' : '晕', sx + rad, sy - rad);
+      }
+    }
+    ctx.restore();
+  }
+
+  // 7. Projectiles & Skill Rings
+  if (document.getElementById('chkProj').checked) {
+    for (const p of activeParticles) {
+      p.age += dtReal;
+      const prog = Math.min(1, p.age / p.life);
+      if (p.kind === 'shot') {
+        const [x1, y1] = geom.toScreen(p.x1, p.y1);
+        const [x2, y2] = geom.toScreen(p.x2, p.y2);
+        const cx = x1 + (x2 - x1) * prog;
+        const cy = y1 + (y2 - y1) * prog;
+        const col = p.shot === 'orb' || p.shot === 'chainHeal' ? '#34d399'
+          : (p.shot === 'bolt' || p.shot === 'chain' ? '#c084fc'
+          : (p.shot === 'enemy' ? '#fb7185' : '#fbbf24'));
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = p.shot === 'chain' ? 2.5 : 2;
+        ctx.globalAlpha = 1 - prog * 0.7;
+        ctx.beginPath();
+        ctx.moveTo(x1 + (x2 - x1) * Math.max(0, prog - 0.35), y1 + (y2 - y1) * Math.max(0, prog - 0.35));
+        ctx.lineTo(cx, cy);
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (p.kind === 'ring') {
+        const [sx, sy] = geom.toScreen(p.x, p.y);
+        ctx.save();
+        ctx.strokeStyle = p.color;
+        ctx.globalAlpha = 1 - prog;
+        ctx.lineWidth = 3 * (1 - prog * 0.5);
+        ctx.beginPath();
+        ctx.arc(sx, sy, geom.cell * (0.3 + prog * 0.9), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    activeParticles = activeParticles.filter(p => p.age < p.life);
+  }
+
+  // 8. Floating damage / heal numbers
+  if (document.getElementById('chkDmg').checked) {
+    ctx.save();
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    for (const pop of activePopups) {
+      pop.age += dtReal;
+      const prog = Math.min(1, pop.age / pop.life);
+      const [sx, sy] = geom.toScreen(pop.x, pop.y);
+      ctx.globalAlpha = 1 - prog;
+      ctx.fillStyle = '#000';
+      ctx.fillText(pop.text, sx + 1, sy - prog * 22 + 1);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, sx, sy - prog * 22);
+    }
+    ctx.restore();
+    activePopups = activePopups.filter(p => p.age < p.life);
+  }
+
+  // 9. HUD overlays + Inspector
+  document.getElementById('hudLeft').textContent = `R${b.round} · t = ${simTime.toFixed(2)}s / ${maxT.toFixed(1)}s (${b.fps} FPS)`;
+  document.getElementById('hudCenter').textContent = f0.boss
+    ? `领袖血池 ${f0.boss.hp.toLocaleString()} / ${f0.boss.max.toLocaleString()}`
+    : `击杀 ${f0.k} / ${f0.tot}`;
+  document.getElementById('hudRight').textContent = `DP ${f0.dp}`;
+  updateInspector();
+}
+
+function updateInspector() {
+  const el = document.getElementById('inspectorBody');
+  if (selectedUnitId == null) return;
+  const item = lastRenderedUnits.find(x => x.tuple[0] === selectedUnitId);
+  if (!item) {
+    el.innerHTML = '<div style="color:var(--muted)">所选单位已退场或不在当前帧。</div>';
+    return;
+  }
+  const [id, x, y, hp, maxHp, sp, spMax, flags] = item.tuple;
+  const m = item.meta;
+  const flagNames = [];
+  if (flags & UF.BLOCKED) flagNames.push('阻挡中');
+  if (flags & UF.SKILL) flagNames.push('技能开启');
+  if (flags & UF.SHIELD) flagNames.push('护盾');
+  if (flags & UF.STEALTH) flagNames.push('隐匿/迷彩');
+  if (flags & UF.STUNNED) flagNames.push('眩晕');
+  if (flags & UF.FROZEN) flagNames.push('冻结');
+  if (flags & UF.FLYING) flagNames.push('空中');
+  el.innerHTML = `
+    <div style="font-weight:700;font-size:14px;margin-bottom:6px;">
+      ${m.name} ${m.golden ? '★精锐' : ''} <span style="font-size:11px;color:var(--muted)">(${m.side === 'ally' ? '我方' : '敌方'} · ${m.dir})</span>
+    </div>
+    <div class="kv-grid">
+      <div class="kv"><div class="k">生命 HP</div><div class="v">${hp} / ${maxHp}</div></div>
+      <div class="kv"><div class="k">技力 SP</div><div class="v">${sp.toFixed(1)} / ${spMax}</div></div>
+      <div class="kv"><div class="k">攻击 / 攻速</div><div class="v">${m.atk} · ${m.interval}s</div></div>
+      <div class="kv"><div class="k">物防 / 法抗</div><div class="v">${m.def} / ${m.res}</div></div>
+      <div class="kv"><div class="k">坐标 (col, row)</div><div class="v">(${x.toFixed(2)}, ${y.toFixed(2)})</div></div>
+      <div class="kv"><div class="k">阻挡 / 移动</div><div class="v">${m.block} · ${m.motion}</div></div>
+    </div>
+    <div style="margin-top:6px;font-size:11.5px;color:var(--accent);">状态: ${flagNames.join(' · ') || '正常'}</div>
+  `;
+}
+
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+  let best = null, bestD = 32;
+  for (const item of lastRenderedUnits) {
+    const d = Math.hypot(item.sx - mx, item.sy - my);
+    if (d < bestD) { bestD = d; best = item.tuple[0]; }
+  }
+  selectedUnitId = best;
+  renderCurrentBattle(0);
+});
+
+btnPlay.onclick = () => {
+  playing = !playing;
+  btnPlay.textContent = playing ? '暂停 (Space)' : '播放 (Space)';
+};
+document.getElementById('btnPrev').onclick = () => {
+  const b = battles[activeBattleIdx];
+  if (!b) return;
+  playing = false; btnPlay.textContent = '播放 (Space)';
+  const idx = Math.max(0, findFrameIndex(b.frames, simTime) - 1);
+  simTime = b.frames[idx].t;
+  renderCurrentBattle(0);
+};
+document.getElementById('btnNext').onclick = () => {
+  const b = battles[activeBattleIdx];
+  if (!b) return;
+  playing = false; btnPlay.textContent = '播放 (Space)';
+  const idx = Math.min(b.frames.length - 1, findFrameIndex(b.frames, simTime) + 1);
+  simTime = b.frames[idx].t;
+  renderCurrentBattle(0);
+};
+scrubber.oninput = () => {
+  const b = battles[activeBattleIdx];
+  if (!b) return;
+  const idx = Number(scrubber.value);
+  simTime = b.frames[idx]?.t || 0;
+  activeParticles = []; activePopups = []; lastEventFrameIdx = idx - 1;
+  renderCurrentBattle(0);
+};
+document.getElementById('speedSelect').onchange = (e) => { playbackSpeed = Number(e.target.value) || 1; };
+
+window.addEventListener('keydown', (e) => {
+  if (document.getElementById('viewCombat').classList.contains('hidden')) return;
+  if (e.code === 'Space') { e.preventDefault(); btnPlay.click(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); document.getElementById('btnPrev').click(); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); document.getElementById('btnNext').click(); }
+});
+
+// ---- TAB 2: PREP & SHARED POOL AUDIT ----
+let prepIdx = 0;
+const prepScrubber = document.getElementById('prepScrubber');
+prepScrubber.max = String(Math.max(0, prepFrames.length - 1));
+
+function renderPrepStep(idx) {
+  prepIdx = Math.max(0, Math.min(prepFrames.length - 1, idx));
+  prepScrubber.value = String(prepIdx);
+  const f = prepFrames[prepIdx];
+  if (!f) return;
+  document.getElementById('prepStepLabel').textContent = `Step ${f.step} / ${prepFrames.length - 1} · R${f.round} (${f.action_name})`;
+  const v = f.viz || {};
+  document.getElementById('prepStats').innerHTML = `
+    <div class="kv"><div class="k">回合 / 阶段</div><div class="v">R${f.round} · ${f.phase}</div></div>
+    <div class="kv"><div class="k">执行动作</div><div class="v">${f.action_name}</div></div>
+    <div class="kv"><div class="k">资金 / 本数</div><div class="v">${f.gold} 金 · Lv.${f.shop_level} (升${f.upgrade_cost})</div></div>
+    <div class="kv"><div class="k">个人 / 同盟 HP</div><div class="v">${f.hp} / ${f.team_hp}</div></div>
+    <div class="kv"><div class="k">当前策略</div><div class="v">${v.band_name || '-'}</div></div>
+    <div class="kv"><div class="k">本局最终领袖</div><div class="v">${v.boss_name || '-'}</div></div>
+  `;
+  document.getElementById('prepShop').innerHTML = (v.shop || []).map(s =>
+    s.empty ? '<span class="tag">空</span>'
+      : `<span class="tag ${s.sold ? '' : 'gold'}">${s.name} T${s.tier} (${s.cost}金)${s.sold ? ' 已买' : ''}</span>`
+  ).join('') || '<span class="tag">无商店</span>';
+
+  const unitsHtml = [
+    ...(v.board || []).map(u => `<span class="tag ${u.golden ? 'gold' : ''}">[场] ${u.name} (${u.row},${u.col})</span>`),
+    ...(v.bench || []).map(u => `<span class="tag">[备] ${u.name}</span>`),
+  ];
+  document.getElementById('prepUnits').innerHTML = unitsHtml.join('') || '<span class="tag">暂无单位</span>';
+
+  const pbt = v.pool_by_tier || {};
+  document.getElementById('poolBars').innerHTML = [1,2,3,4,5,6].map(t => {
+    const row = pbt[String(t)] || { left: 0, cap: 1 };
+    const pct = Math.round((row.left / Math.max(1, row.cap)) * 100);
+    return `<div class="bar-row">
+      <span style="width:32px;font-weight:700;">T${t}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      <span style="width:74px;text-align:right;font-variant-numeric:tabular-nums;">${row.left}/${row.cap}</span>
+    </div>`;
+  }).join('') + `<div style="font-size:11px;color:var(--muted);margin-top:4px;">全局共享卡池剩余总计: ${v.pool_total_left ?? '-'} 张</div>`;
+
+  document.getElementById('matchFactions').innerHTML =
+    (v.factions || []).map(x => `<span class="tag">${x}</span>`).join('') || '<span class="tag">-</span>';
+  document.getElementById('bannedBonds').innerHTML =
+    (v.banned_bonds || []).map(x => `<span class="tag">${x}</span>`).join('') || '<span class="tag">无</span>';
+  document.getElementById('seatList').innerHTML = (v.players || []).map(pl => `
+    <div class="kv" style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <strong>${pl.name}${pl.is_self ? ' (受控)' : ''}</strong>
+        <div class="k">${pl.band} · Lv.${pl.level} · 上场 ${pl.units} · ${pl.bonds.join('/') || '无激活盟约'}</div>
+      </div>
+      <div class="v" style="color:${pl.alive ? 'var(--emerald)' : 'var(--rose)'}">HP ${pl.lp}</div>
+    </div>
+  `).join('');
+}
+
+document.getElementById('prepPrev').onclick = () => renderPrepStep(prepIdx - 1);
+document.getElementById('prepNext').onclick = () => renderPrepStep(prepIdx + 1);
+prepScrubber.oninput = () => renderPrepStep(Number(prepScrubber.value));
+
+// Tab switch
+const tabCombat = document.getElementById('tabCombat');
+const tabPrep = document.getElementById('tabPrep');
+tabCombat.onclick = () => {
+  tabCombat.classList.add('active'); tabPrep.classList.remove('active');
+  document.getElementById('viewCombat').classList.remove('hidden');
+  document.getElementById('viewPrep').classList.add('hidden');
+};
+tabPrep.onclick = () => {
+  tabPrep.classList.add('active'); tabCombat.classList.remove('active');
+  document.getElementById('viewPrep').classList.remove('hidden');
+  document.getElementById('viewCombat').classList.add('hidden');
+  renderPrepStep(prepIdx);
+};
+
+function loop(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - lastRaf) / 1000));
+  lastRaf = now;
+  if (!document.getElementById('viewCombat').classList.contains('hidden')) {
+    renderCurrentBattle(playing ? dt : 0);
+  }
+  requestAnimationFrame(loop);
+}
+
+initHeader();
+buildBattleStrip();
+if (battles.length) selectBattle(0);
+if (prepFrames.length) renderPrepStep(0);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

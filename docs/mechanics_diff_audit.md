@@ -1,14 +1,15 @@
 # 卫戍协议：规程 机制差异审计清单（Mechanics Diff Audit）
 
-本表对照 **PRTS Wiki**、**黑蓑影卫攻略组** 公开资料、上游确定性引擎 `Stronghold-Protocol` 以及真机 `arknights-harness` 战报，持续追踪仿真引擎与真实线上版本的差异。
+本表对照 **官方客户端解包/反汇编（IL2CPP `GameAssembly.dll` + `Kengxxiao/ArknightsGameData`）**、**PRTS Wiki**、**黑蓑影卫攻略组 / 社区实测录像** 以及上游确定性引擎 `Stronghold-Protocol`，持续追踪离线仿真环境与真实线上版本的吻合度及剩余差异。
 
-| 编号 | 机制类别 | 真实游戏 / PRTS / 黑蓑核验结论 | 仿真建模位置 | 当前状态 |
+| 编号 | 机制类别 | 真实游戏 / IL2CPP / PRTS / 黑蓑核验结论 | 仿真建模位置 | 还原度与当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| M-01 | 常规逻辑帧与帧对齐 | 常规战斗以 **30 逻辑帧/秒** 运行；攻击间隔、前摇、后摇均取整数逻辑帧；索敌每 **3 帧** 扫描一次 | `ash_sim.tick_scheduler` | 已建数学模型与单测，待与 Node 内核对齐 |
-| M-02 | Boss 阶段 20 帧与低帧判定 | Boss 阶段可切换至 **20 帧** 逻辑步长，高负载掉帧时倒计时正常走但高频伤害与索敌窗口会出现判定损耗 | `ash_sim.tick_scheduler` | 已提供 `phase_tick_rate` 与域随机化钩子，待实机战报标定 |
-| M-03 | 索敌与仇恨优先级 | 阻挡优先 > 特殊嘲讽/权重 > 距蓝门剩余路径最短；空中/隐匿过滤；仇恨遵循最后部署（Last-deployed）覆写 | `ash_sim.targeting` | 已建独立参考引擎与单测 |
-| M-04 | 终极模拟高压系数 | 敌方数值拉满（不向下削弱）；自第 3 轮次起全体敌方移速提升至 **115%**；双侧领袖与高压机变 | `ash_core.config.ModeConfig` | 已建配置与不变量测试，待对接版本波次 IR |
-| M-05 | 同盟模拟限时与轮选 | 休整期 **70 秒**；机变阶段 **6 选 1**，4 人顺位轮选（首人 **30 秒**，其余 **16 秒**） | `ash_core.config` + `arknights_harness.base.timer_guard` | 已在双仓库契约中对齐 |
-| M-06 | 同盟联防与最终领袖轮 | 非完美作战触发未失守队友进入**联防阶段**（联防不叠盟约层数）；最终领袖轮全队目标生命**合并** | `ash_sim.env` / Node 后端 | 待 M2 接入无头 Node 后端后补全联防回归单测 |
-| M-07 | 共享卡池与装备二合一 | 联机高星干员共享卡池（买断扣减、售出/战败回流）；每名干员最多佩戴 **2 件装备**，2 件同名初始装备自动合并进阶 | `ash_data.ir` + `ash_sim` | 已建 Schema 校验，待对接版本卡池生成表 |
-| M-08 | 上游 V3_1 干员技能异常 | 实测 `act3autochess@V3_1` `coop ABYSS` seed=7 下游运行发现上游引擎 `chess_char_2_10_a` 在 `skill.onTick` 报 `Cannot read properties of undefined (reading 'init')`（原生 `legacy` 同样触发，Battle 异常隔离捕获未崩溃） | `third_party/stronghold-protocol` | 已复现记录，后续跟踪上游修复或在补丁层隔离 |
+| M-01 | 常规逻辑帧与帧对齐 | 常规战斗 **30 逻辑帧/秒**；攻击间隔/前摇/后摇整数帧结算 | `ash_sim.tick_scheduler` + `rl_bridge.mjs` (`PhaseTickBattle`) | **已对齐**：`PhaseTickBattle` 常规/联防固定 30 FPS |
+| M-02 | Boss 阶段 20 帧与掉帧抖动 | Boss / 隐秘核心阶段可切换至 **20 帧** 逻辑步长，低帧率对高频伤害与索敌有判定损耗 | `rl_bridge.mjs` (`PhaseTickBattle`) + `TickRateConfig` | **已零侵入注入**：`boss_fps=20` 与可选 `boss_jitter` |
+| M-03 | 索敌、阻挡、碰撞与仇恨 | 官方碰撞半径 **0.25 格**、接触阻挡半径（地面 **0.7071** / 空中 **0.8944** / 装置 **0.4472**）；阻挡 > 特殊优先级 > 嘲讽 > 最后部署；隐匿/迷彩/起飞对地规避/30万 Boss 单次限伤 | `third_party/stronghold-protocol/server/sim/` (`blocking.js`, `targeting.js`, `attack.js`) + `ash_sim.targeting` | **高拟真还原**：已由客户端实测与 PRTS 校对，支持 283 个手写干员技能 |
+| M-04 | 出怪与战斗力换算算法 | 客户端 `RandomEnemyGenerater` IL2CPP 还原：每局抽 3 种随机特训类型（各 3 轮）+ 6 轮 `SPECIAL` 洗牌排满 15 轮；占位替换按 `P(k)=HP+5·ATK+3·DEF+3·RES` 与 `beFactor` 经银行家舍入截断 `[1, 5]`；地面轮丢弃飞行占位、飞行轮丢弃地面占位；终极 R3 起移速 ×1.15 | `third_party/stronghold-protocol/server/match/waves.js` | **官方客户端算法还原**：含悬赏插窗 `_InsertSpActionToNormal` 与联防分流 |
+| M-05 | 地图路线与寻路 | 客户端 `Torappu.Battle.SPFA` 还原：4 方向 SPFA 流场（箱子代价 1000）+ Bresenham 视线平滑；19×21 官方地图、高低台/围栏/传送门/吹风机/深水区/加速格 | `third_party/stronghold-protocol/server/sim/grid.js` | **官方算法还原**（含少量可阻挡优先修正，可通过逐帧动画叠加 SPFA 路线直观核验） |
+| M-06 | 共享卡池与装备库存 | 单人每卡 **12/14/18/16/8/5** 张 + 实测特例（如缪尔赛思 4 张），同盟 **×2**；精锐占 3 张；商店展示不锁库存，已展示卡片超买记负账（`overdraw` / `SharedItemPool.debt`），出售/淘汰精准回流；规程·序列Ⅰ 含 5 格永久装备区与半数核心盟约灰化 | `third_party/stronghold-protocol/server/match/pool.js` | **已实现共享库存**；⚠️ **两项 `[ASSUMED]` 待持续标定**：① 商店各阶刷出概率官服未公开，当前按剩余副本数加权（`copyWeighted`）；② `act3autochess@V3_1` 卡池副本数暂沿用第二期实测值（`tables.stock: null`） |
+| M-07 | 同盟联防、最终领袖与防过拟合队友池 | 非完美作战触发最多 2 名完美队友进联防（保留残血与技力、不叠层）；最终攻势两两分场共享 Boss 血池与合并团队 LP；训练/评估支持 4 套内置队友策略（`legacy`/`ioleta`/`adaptive`/`ioleta-adaptive`）混合采样 | `rl_bridge.mjs` (`botStrategySeats`) + `ash-bench --cross-play` | **已接入跨策略交叉评估与混合队友池**，防止模型只学会配合自己的副本 |
+| M-08 | 上游 V3_1 干员技能异常 | 实测 `act3autochess@V3_1` `coop ABYSS` seed=7 触发上游引擎 `chess_char_2_10_a` 在 `skill.onTick` 报 `Cannot read properties of undefined (reading 'init')`（原生 `legacy` 同样触发，Battle 异常隔离捕获未崩溃） | `third_party/stronghold-protocol` | 已复现记录，后续跟踪上游修复或在补丁层隔离 |
+| M-09 | 客户端素材与场景本地抽离 | 可直接从本机《明日方舟》PC 客户端提取 3D 棋盘、官方特效、敌人受击箱与召唤物模型；无客户端时通过开源镜像或纯离线 Canvas 逐帧动画运行 | `third_party/stronghold-protocol/tools/local-extract/` + `ash_rl.battle_viewer` + `ash-serve-ai` | **双模式可用**：离线零下载 Canvas 逐帧回放 + `sp-ai/1` 实时对接 Spine/3D 客户端 |

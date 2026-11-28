@@ -59,6 +59,7 @@ ash-check-compute = "ash_rl.diagnostics:main"
 ash-train = "ash_rl.train:main_train"
 ash-bench = "ash_rl.train:main_bench"
 ash-viz = "ash_rl.visualizer:main"
+ash-serve-ai = "ash_rl.serve_sp_ai:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ash_core", "src/ash_data", "src/ash_sim", "src/ash_rl"]

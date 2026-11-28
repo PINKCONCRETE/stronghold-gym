@@ -1,4 +1,4 @@
-"""Record rich Stronghold Protocol episodes (Heuristic / Random / PPO .pt) for visualization."""
+"""Record rich Stronghold Protocol episodes (with optional frame-by-frame combat & HTML export)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from ash_core.actions import describe_rich_action
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TickRateConfig
 from ash_rl.baselines import HeuristicStrongholdPolicy, RandomMaskedPolicy, RichPolicy
+from ash_rl.battle_viewer import write_battle_studio_html
 from ash_sim.rich_env import StrongholdRichEnv
 
 
@@ -57,18 +58,27 @@ def record_episode_trace(
     seed: int = 7,
     mode: ModeConfig | None = None,
     max_steps: int = 400,
+    record_battle_frames: bool = False,
+    frame_stride: int = 3,
 ) -> dict[str, Any]:
     """Run one complete real match and return a JSON-serializable visualization trace."""
     resolved_mode = mode or ModeConfig()
-    env = StrongholdRichEnv(mode=resolved_mode, include_viz=True)
+    env = StrongholdRichEnv(
+        mode=resolved_mode,
+        include_viz=True,
+        record_battle_frames=record_battle_frames,
+        frame_stride=frame_stride,
+    )
     rng = np.random.default_rng(seed)
     frames: list[dict[str, Any]] = []
+    battles: list[dict[str, Any]] = []
     cum_reward = 0.0
 
     try:
         if isinstance(policy, HeuristicStrongholdPolicy):
             policy.reset_episode()
         obs, info = env.reset(seed=seed)
+        teammate_strategies = dict(info.get("teammate_strategies", {}))
         st = info["raw_state"]
         frames.append(
             {
@@ -99,6 +109,8 @@ def record_episode_trace(
             obs, reward, terminated, _, info = env.step(act)
             cum_reward += reward
             step += 1
+            if info.get("battles"):
+                battles.extend(info["battles"])
             st = info["raw_state"]
             frames.append(
                 {
@@ -126,7 +138,7 @@ def record_episode_trace(
                 }
             )
 
-        summary = {
+        summary: dict[str, Any] = {
             "policy": policy_label,
             "seed": seed,
             "game_version": resolved_mode.game_version,
@@ -134,23 +146,25 @@ def record_episode_trace(
             "match_format": resolved_mode.match_format.value,
             "normal_fps": resolved_mode.tick_rate.normal_fps,
             "boss_fps": resolved_mode.tick_rate.boss_fps,
+            "teammate_strategies": teammate_strategies,
             "total_steps": step,
             "rounds_passed": int(info.get("rounds_passed", 0)),
             "victory": bool(info.get("victory")),
             "total_return": round(cum_reward, 4),
             "boss_damage": float(info.get("boss_damage", 0.0)),
             "damage_dealt": float(info.get("damage_dealt", 0.0)),
+            "battles_recorded": len(battles),
         }
     finally:
         env.close()
 
-    return {"summary": summary, "frames": frames}
+    return {"summary": summary, "frames": frames, "battles": battles}
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="ash-viz",
-        description="Record a Stronghold Protocol episode trace JSON for visualization.",
+        description="Record a Stronghold Protocol episode trace JSON & offline Canvas HTML studio.",
     )
     parser.add_argument("--policy", choices=["random", "heuristic", "ppo"], default="heuristic")
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -163,13 +177,32 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--match-format", default="alliance", choices=[m.value for m in MatchFormat]
     )
+    parser.add_argument(
+        "--teammates",
+        default="mixed",
+        help="Comma-separated teammate strategies (legacy,ioleta,adaptive,ioleta-adaptive,mixed).",
+    )
+    parser.add_argument(
+        "--frames",
+        action="store_true",
+        help="Record frame-by-frame combat snapshots & events for Canvas animation playback.",
+    )
+    parser.add_argument("--frame-stride", type=int, default=3)
     parser.add_argument("--output", type=Path, default=Path("runs/replay_trace.json"))
+    parser.add_argument(
+        "--html",
+        type=Path,
+        default=None,
+        help="Optional output path for standalone interactive HTML5 Canvas battle player.",
+    )
     args = parser.parse_args(argv)
 
+    teammates = tuple(s.strip() for s in args.teammates.split(",") if s.strip()) or ("legacy",)
     mode = ModeConfig(
         game_version=args.game_version,
         difficulty=DifficultyMode(args.difficulty),
         match_format=MatchFormat(args.match_format),
+        teammate_strategies=teammates,
         tick_rate=TickRateConfig(normal_fps=30, boss_fps=20),
     )
 
@@ -186,10 +219,20 @@ def main(argv: list[str] | None = None) -> None:
         policy = _TorchCheckpointPolicy(args.checkpoint, deterministic=args.deterministic)
         label = f"ppo ({args.checkpoint.name})"
 
-    trace = record_episode_trace(policy, label, seed=args.seed, mode=mode)
+    trace = record_episode_trace(
+        policy,
+        label,
+        seed=args.seed,
+        mode=mode,
+        record_battle_frames=args.frames,
+        frame_stride=args.frame_stride,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(trace, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Saved replay trace ({trace['summary']}) -> {args.output}")
+    if args.html is not None:
+        write_battle_studio_html(trace, args.html)
+        print(f"Exported standalone HTML5 Canvas battle studio -> {args.html}")
 
 
 if __name__ == "__main__":

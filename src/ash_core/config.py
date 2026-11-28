@@ -56,6 +56,7 @@ class ModeConfig(BaseModel):
     ultimate_enemy_speed_multiplier: float = Field(default=1.15, ge=1.0)
     coop_defense_grants_bond_stacks: bool = False
     merge_team_hp_on_final_boss: bool = True
+    teammate_strategies: tuple[str, ...] = ("legacy",)
     tick_rate: TickRateConfig = Field(default_factory=TickRateConfig)
 
     def enemy_speed_multiplier(self, round_index: int) -> float:

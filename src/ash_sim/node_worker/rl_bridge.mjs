@@ -78,14 +78,104 @@ let lastDigestBySeat = new Map();
 let commandBlockedStateBySeat = new Map();
 let equipBlockedStateBySeat = new Map();
 let includeViz = false;
+let recordBattleFrames = false;
+let battleFrameStride = 3;
+let recordedBattlesBuffer = [];
 let currentModeCfg = null;
 let battleTickLog = [];
 
-function createPhaseTickBattleClass(tickCfg) {
+const VALID_BUILTIN_STRATEGIES = ['legacy', 'ioleta', 'adaptive', 'ioleta-adaptive'];
+
+function resolveTeammateStrategySeats(modeCfg, seed, numSeats, controlledSet) {
+  const raw = Array.isArray(modeCfg?.teammate_strategies) && modeCfg.teammate_strategies.length
+    ? modeCfg.teammate_strategies.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+    : ['legacy'];
+  const seatMap = {};
+  let aiIdx = 0;
+  for (let s = 0; s < numSeats; s++) {
+    if (controlledSet.has(s)) continue;
+    let chosen = raw[aiIdx % raw.length];
+    if (chosen === 'mixed') {
+      const poolIdx = Math.abs((seed * 3 + aiIdx) | 0) % VALID_BUILTIN_STRATEGIES.length;
+      chosen = VALID_BUILTIN_STRATEGIES[poolIdx];
+    }
+    if (!VALID_BUILTIN_STRATEGIES.includes(chosen)) {
+      chosen = 'legacy';
+    }
+    seatMap[String(s)] = chosen;
+    aiIdx += 1;
+  }
+  return seatMap;
+}
+
+function serializeGridForBattle(battle) {
+  const { r0, r1, c0, c1 } = battle.rect;
+  const tiles = [];
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const t = battle.grid.tile(r, c);
+      const obs = battle.grid.obstacle[r * battle.grid.cols + c] || 0;
+      tiles.push([
+        r,
+        c,
+        t.height === 'HIGH' ? 1 : 0,
+        t.build || 'NONE',
+        t.pass || 'NONE',
+        t.special || t.terrain || '',
+        obs,
+      ]);
+    }
+  }
+  return tiles;
+}
+
+function serializeUnitRosterEntry(u) {
+  const d = u.def || {};
+  return {
+    id: u.id,
+    side: u.side,
+    kind: u.kind,
+    ownerId: u.ownerId ?? null,
+    defId: String(u.defId || ''),
+    name: String(u.name || u.defId || ''),
+    tier: Number(d.tier ?? (d.rank === 'BOSS' ? 3 : d.rank === 'ELITE' ? 2 : 1)),
+    golden: Boolean(d.golden),
+    prof: String(d.profession || ''),
+    dir: String(u.dir || 'RIGHT'),
+    motion: u.motion === 'FLY' ? 'FLY' : 'WALK',
+    boss: Boolean(u.isBoss),
+    maxHp: Math.max(1, Math.round(Number(u.s?.maxHp || d.stats?.maxHp || 1))),
+    atk: Math.round(Number(u.s?.atk || d.stats?.atk || 0)),
+    def: Math.round(Number(u.s?.def || d.stats?.def || 0)),
+    res: Math.round(Number(u.s?.res || d.stats?.res || 0)),
+    block: Number(u.s?.blockCnt || d.stats?.blockCnt || 0),
+    interval: Number(u.s?.interval ? Math.round(u.s.interval * 100) / 100 : 1.0),
+    rangeGrid: Array.isArray(d.rangeGrid) ? d.rangeGrid : null,
+  };
+}
+
+function compactBattleEvent(ev) {
+  if (!Array.isArray(ev) || !ev.length) return null;
+  const tag = ev[0];
+  if (tag === 'atk') return ['atk', ev[1], ev[2], String(ev[3] || 'none')];
+  if (tag === 'dmg') return ['dmg', ev[1], Math.round(Number(ev[2] || 0)), String(ev[3] || 'phys')];
+  if (tag === 'heal') return ['heal', ev[1], Math.round(Number(ev[2] || 0))];
+  if (tag === 'skill') return ['skill', ev[1], ev[2] ? 1 : 0];
+  if (tag === 'die') return ['die', ev[1], String(ev[2] || 'killed')];
+  if (tag === 'leak') return ['leak', ev[1]];
+  if (tag === 'deploy') return ['deploy', ev[1]];
+  if (tag === 'fx') return ['fx', String(ev[1] || ''), Number(ev[2] || 0), Number(ev[3] || 0)];
+  return null;
+}
+
+function createPhaseTickBattleClass(tickCfg, captureCfg) {
   const normalFps = Math.max(10, Math.min(60, Number(tickCfg?.normal_fps ?? 30)));
   const bossFps = Math.max(10, Math.min(60, Number(tickCfg?.boss_fps ?? 20)));
   const enableJitter = Boolean(tickCfg?.enable_boss_frame_drop_jitter);
   const jitterMin = Math.max(5, Math.min(bossFps, Number(tickCfg?.jitter_min_fps ?? 15)));
+  const shouldCapture = Boolean(captureCfg?.enabled);
+  const stride = Math.max(1, Math.min(15, Number(captureCfg?.stride ?? 3)));
+  const watchIds = new Set(captureCfg?.watchIds || []);
 
   return class PhaseTickBattle extends Battle {
     constructor(opts = {}) {
@@ -103,6 +193,114 @@ function createPhaseTickBattleClass(tickCfg) {
         kind: this.kind,
         fps: effectiveFps,
       });
+
+      this._rec = null;
+      this._recPendingEvents = [];
+      this._recSeenUnits = new Set();
+      this._recFinalized = false;
+      const involvesWatched =
+        shouldCapture &&
+        this.players.some((p) => watchIds.has(p.playerId));
+      if (involvesWatched) {
+        this._rec = {
+          round: Number(this.round || 0),
+          kind: String(this.kind || 'normal'),
+          stageId: String(this.stageId || ''),
+          fps: effectiveFps,
+          stride,
+          rect: { ...this.rect },
+          players: this.players.map((p) => p.playerId),
+          tiles: [],
+          routes: (this.routes || []).map((rt) => ({
+            motion: rt.motion || 'WALK',
+            start: rt.start || null,
+            end: rt.end || null,
+            checkpoints: Array.isArray(rt.checkpoints) ? rt.checkpoints : [],
+          })),
+          roster: {},
+          frames: [],
+          outcome: null,
+        };
+      }
+    }
+
+    _syncRecRoster() {
+      if (!this._rec) return;
+      for (const u of this.units) {
+        if (!this._recSeenUnits.has(u.id)) {
+          this._recSeenUnits.add(u.id);
+          this._rec.roster[String(u.id)] = serializeUnitRosterEntry(u);
+        }
+      }
+    }
+
+    _captureRecFrame() {
+      if (!this._rec) return;
+      this._syncRecRoster();
+      const snap = this.snapshot();
+      const frame = {
+        t: snap.t,
+        dp: snap.dp,
+        k: snap.killed,
+        tot: snap.total,
+        u: snap.units,
+      };
+      if (snap.boss) frame.boss = snap.boss;
+      if (snap.down) frame.down = snap.down;
+      if (this._recPendingEvents.length) {
+        frame.ev = this._recPendingEvents;
+        this._recPendingEvents = [];
+      }
+      this._rec.frames.push(frame);
+    }
+
+    _ev(tuple) {
+      super._ev(tuple);
+      if (this._rec) {
+        const c = compactBattleEvent(tuple);
+        if (c) this._recPendingEvents.push(c);
+      }
+    }
+
+    start() {
+      super.start();
+      if (this._rec) {
+        this._rec.tiles = serializeGridForBattle(this);
+        this._captureRecFrame();
+      }
+    }
+
+    _finalizeRec() {
+      if (!this._rec || this._recFinalized) return;
+      this._recFinalized = true;
+      const res = this.result();
+      this._rec.outcome = {
+        duration: Math.round(Number(res?.time || this.time) * 100) / 100,
+        reason: String(res?.reason || this.reason || ''),
+        killed: Number(res?.killed || this.killed),
+        total: Number(res?.total || this.total),
+        leaked: Number(this.leakedCount || 0),
+      };
+      recordedBattlesBuffer.push(this._rec);
+    }
+
+    step() {
+      super.step();
+      if (!this._rec) return;
+      if (this.finished || this.tickCount % stride === 0) {
+        this._captureRecFrame();
+      }
+      if (this.finished) {
+        this._finalizeRec();
+      }
+    }
+
+    forceEnd(reason) {
+      super.forceEnd(reason);
+      if (this._rec && this.finished && !this._recFinalized) {
+        this._captureRecFrame();
+        this._finalizeRec();
+      }
     }
   };
 }
@@ -628,11 +826,27 @@ function buildRichObservation(pid, kind) {
     teammateMask.push(1);
   }
 
+  const poolByTier = {};
+  if (includeViz && match?.pool?.entries) {
+    for (const [, e] of match.pool.entries) {
+      const tKey = String(e.tier || 1);
+      if (!poolByTier[tKey]) poolByTier[tKey] = { left: 0, cap: 0 };
+      poolByTier[tKey].left += Math.max(0, Number(e.left || 0));
+      poolByTier[tKey].cap += Math.max(0, Number(e.cap || 0));
+    }
+  }
+
   const viz = includeViz
     ? {
         stage_id: String(match.stageId || ''),
         boss_name: String(match.gd.boss(pub.bossId)?.name || pub.bossId || ''),
         band_name: String(match.gd.band(own.bandId)?.name || own.bandId || ''),
+        factions: Array.isArray(match.factions) ? match.factions.map(String) : [],
+        banned_bonds: Array.isArray(match.disabledBonds?.drawn)
+          ? match.disabledBonds.drawn.map((b) => String(match.gd.bond(b)?.name || b))
+          : [],
+        pool_by_tier: poolByTier,
+        pool_total_left: match.pool ? Number(match.pool.totalLeft()) : 0,
         tiles: [...ps.deployMap()].map(([key, terrain]) => {
           const [r, c] = key.split(',').map(Number);
           return [r, c, String(terrain)];
@@ -876,6 +1090,9 @@ function handleReset(msg) {
   commandBlockedStateBySeat = new Map();
   equipBlockedStateBySeat = new Map();
   includeViz = Boolean(msg.include_viz);
+  recordBattleFrames = Boolean(msg.record_battle_frames);
+  battleFrameStride = Math.max(1, Math.min(15, Number(msg.frame_stride ?? 3)));
+  recordedBattlesBuffer = [];
   battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
@@ -895,6 +1112,8 @@ function handleReset(msg) {
   const resolvedModeId =
     currentModeCfg.mode_id || officialModeId(data.config, roomMode, difficulty);
 
+  const botStrategySeats = resolveTeammateStrategySeats(currentModeCfg, seed, numSeats, controlledSet);
+
   const seats = [];
   controlledIds = [];
   for (let i = 0; i < numSeats; i++) {
@@ -904,13 +1123,17 @@ function handleReset(msg) {
     seats.push({
       seat: i,
       playerId: pid,
-      name: isControlled ? `RL-${i}` : `AI-${i + 1}`,
+      name: isControlled ? `RL-${i}` : `AI-${i + 1}(${botStrategySeats[String(i)] || 'legacy'})`,
       isBot: !isControlled,
       connected: true,
     });
   }
 
-  const PhaseTickBattle = createPhaseTickBattleClass(currentModeCfg.tick_rate);
+  const PhaseTickBattle = createPhaseTickBattleClass(currentModeCfg.tick_rate, {
+    enabled: recordBattleFrames,
+    stride: battleFrameStride,
+    watchIds: controlledIds,
+  });
 
   match = new Match({
     roomCode: 'RL',
@@ -928,6 +1151,7 @@ function handleReset(msg) {
     battleContent: 'full',
     botRehearsal: 0,
     botStrategy: 'legacy',
+    botStrategySeats,
     send: () => true,
     broadcast: () => {},
     onEnd: (s) => {
@@ -962,6 +1186,7 @@ function handleReset(msg) {
       legal_intents_count: obs.actionsCount,
       boss_fps: Number(currentModeCfg?.tick_rate?.boss_fps ?? 20),
       normal_fps: Number(currentModeCfg?.tick_rate?.normal_fps ?? 30),
+      teammate_strategies: botStrategySeats,
       ...(obs.viz ? { viz: obs.viz } : {}),
     },
   };
@@ -1010,6 +1235,7 @@ function handleStep(msg) {
 
   const obs = buildRichObservation(nextPid, terminated ? null : next?.kind || null);
   const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
+  const flushedBattles = recordedBattlesBuffer.length ? recordedBattlesBuffer.splice(0) : null;
   return {
     active_seat: Number(match.players.get(nextPid)?.seat || 0),
     state: obs.state,
@@ -1031,6 +1257,7 @@ function handleStep(msg) {
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
       ...(obs.viz ? { viz: obs.viz } : {}),
+      ...(flushedBattles ? { battles: flushedBattles } : {}),
     },
   };
 }

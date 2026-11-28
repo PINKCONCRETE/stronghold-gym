@@ -94,6 +94,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         backend: NodeIpcBackend | None = None,
         strict_mask: bool = True,
         include_viz: bool = False,
+        record_battle_frames: bool = False,
+        frame_stride: int = 3,
     ) -> None:
         super().__init__()
         self._mode = mode or ModeConfig()
@@ -101,6 +103,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         self._backend = backend or NodeIpcBackend()
         self._strict_mask = strict_mask
         self._include_viz = include_viz
+        self._record_battle_frames = record_battle_frames
+        self._frame_stride = max(1, int(frame_stride))
         self.action_space = spaces.Discrete(NUM_RICH_ACTIONS)
         self.observation_space = build_rich_obs_space()
         self._last_rich_mask: NDArray[np.int8] = np.zeros(NUM_RICH_ACTIONS, dtype=np.int8)
@@ -120,6 +124,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
                 "mode": self._mode.model_dump(),
                 "controlled_seats": list(self._controlled_seats),
                 "include_viz": self._include_viz,
+                "record_battle_frames": self._record_battle_frames,
+                "frame_stride": self._frame_stride,
             }
         )
         obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
@@ -165,6 +171,7 @@ class ParallelNodeVecEnv:
         mode: ModeConfig | None = None,
         base_seed: int = 1,
         controlled_seats: Sequence[int] = (0,),
+        teammate_pool: Sequence[tuple[str, ...]] | None = None,
     ) -> None:
         if num_envs < 1:
             msg = "num_envs must be >= 1"
@@ -173,9 +180,13 @@ class ParallelNodeVecEnv:
         self._mode = mode or ModeConfig()
         self._base_seed = base_seed
         self._episode_counter = 0
+        pool = list(teammate_pool) if teammate_pool else [self._mode.teammate_strategies]
         self._envs = [
-            StrongholdRichEnv(mode=self._mode, controlled_seats=controlled_seats)
-            for _ in range(num_envs)
+            StrongholdRichEnv(
+                mode=self._mode.model_copy(update={"teammate_strategies": pool[i % len(pool)]}),
+                controlled_seats=controlled_seats,
+            )
+            for i in range(num_envs)
         ]
         self._pool = ThreadPoolExecutor(max_workers=num_envs)
         self.single_observation_space = self._envs[0].observation_space
