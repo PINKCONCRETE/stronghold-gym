@@ -5,7 +5,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TickRateConfig
+from ash_core.config import (
+    DifficultyMode,
+    MatchFormat,
+    ModeConfig,
+    RewardConfig,
+    TickRateConfig,
+)
 from ash_rl.baselines import (
     HeuristicStrongholdPolicy,
     RandomMaskedPolicy,
@@ -39,6 +45,10 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
             boss_fps=args.boss_fps,
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
+        reward=RewardConfig(
+            victory_base_bonus=float(getattr(args, "victory_bonus", 2.0)),
+            adversarial_boss_share_weight=float(getattr(args, "boss_share_weight", 4.0)),
+        ),
     )
 
 
@@ -71,6 +81,9 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--victory-bonus", type=float, default=2.0)
+    parser.add_argument("--boss-share-weight", type=float, default=4.0)
+    parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--checkpoint-dir", type=Path, default=Path("runs/ppo_v3_1"))
     args = parser.parse_args(argv)
 
@@ -86,6 +99,7 @@ def main_train(argv: list[str] | None = None) -> None:
             d_model=args.d_model,
             seed=args.seed,
             device=args.device,
+            resume_from=args.resume,
             checkpoint_dir=args.checkpoint_dir,
         ),
         mode_cfg=_build_mode(args),
@@ -153,7 +167,8 @@ def main_bench(argv: list[str] | None = None) -> None:
             print(
                 f"{res.policy_name:18s} | eps={res.episodes} | win={res.win_rate * 100:5.1f}% | "
                 f"rounds={res.mean_rounds_passed:5.2f} | ret={res.mean_return:6.2f} | "
-                f"boss_dmg={res.mean_boss_damage:9.0f} | sim_err={res.total_sim_errors}"
+                f"boss_dmg={res.mean_boss_damage:9.0f} | share={res.mean_boss_share * 100:4.1f}% | "
+                f"mvp={res.mvp_rate * 100:4.1f}% | sim_err={res.total_sim_errors}"
             )
 
 

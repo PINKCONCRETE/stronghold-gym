@@ -108,8 +108,11 @@ class StrongholdAllianceAECEnv:
         self.rewards[acting] = reward
         self.infos[acting] = info
         if terminated:
+            seat_term = info.get("seat_terminal_rewards") or {}
             for a in self.agents:
                 self.terminations[a] = True
+                if a != acting and a in seat_term:
+                    self.rewards[a] = float(seat_term[a])
                 self.infos[a] = info
                 self._obs_by_agent[a] = obs
         else:

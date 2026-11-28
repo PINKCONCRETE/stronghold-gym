@@ -643,10 +643,13 @@ function buildRichObservation(pid, kind) {
   // ---- Fixed-shape Entity Tensors (for Entity Transformer + Masked PPO) ----
   const tickCfg = currentModeCfg?.tick_rate || {};
   const effectiveFps = isBossRound ? Number(tickCfg.boss_fps ?? 20) : Number(tickCfg.normal_fps ?? 30);
-  const enemySpeedMul =
-    state.is_ultimate && roundIndex >= Number(currentModeCfg?.ultimate_speed_scale_from_round ?? 3)
-      ? Number(currentModeCfg?.ultimate_enemy_speed_multiplier ?? 1.15)
-      : 1.0;
+  const liveScale = typeof match.gd.enemyScale === 'function' ? match.gd.enemyScale(roundIndex) : null;
+  const enemySpeedMul = Number(
+    liveScale?.speedMul ??
+      (state.is_ultimate && roundIndex >= Number(currentModeCfg?.ultimate_speed_scale_from_round ?? 3)
+        ? Number(currentModeCfg?.ultimate_enemy_speed_multiplier ?? 1.3)
+        : 1.0)
+  );
 
   const globalVec = [
     roundIndex / 15.0,
@@ -1192,6 +1195,87 @@ function handleReset(msg) {
   };
 }
 
+function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
+  const rc = modeCfg?.reward || {};
+  const victoryBase = Number(rc.victory_base_bonus ?? 2.0);
+  const elimPenalty = Number(rc.elimination_penalty ?? 1.0);
+  const defeatProgW = Number(rc.defeat_boss_progress_weight ?? 0.5);
+  const shareW = Number(rc.adversarial_boss_share_weight ?? 4.0);
+  const rankTable =
+    Array.isArray(rc.adversarial_rank_bonuses) && rc.adversarial_rank_bonuses.length === 4
+      ? rc.adversarial_rank_bonuses.map(Number)
+      : [1.2, 0.3, -0.3, -1.2];
+
+  const players = Array.isArray(summaryObj?.players) ? summaryObj.players : [];
+  const entries = players.map((p) => {
+    const ps = matchObj?.players?.get(p.playerId);
+    return {
+      playerId: String(p.playerId),
+      seat: Number(p.seat ?? ps?.seat ?? 0),
+      bossDamage: Math.max(0, Number(p.stats?.bossDamage || 0)),
+      alive: Boolean(ps ? ps.alive : p.alive),
+    };
+  });
+  const n = entries.length;
+  const totalDmg = entries.reduce((acc, e) => acc + e.bossDamage, 0);
+  const maxHp = Math.max(1, Number(matchObj?.bossPool?.maxHp || 1));
+  const victory = Boolean(summaryObj?.victory);
+
+  const sorted = entries.slice().sort((a, b) => b.bossDamage - a.bossDamage || a.seat - b.seat);
+  const rawRanks =
+    n <= 1
+      ? [0]
+      : n === 4
+        ? rankTable
+        : Array.from({ length: n }, (_, i) => rankTable[0] + ((rankTable[3] - rankTable[0]) * i) / (n - 1));
+
+  const rankByPid = new Map();
+  const rankBonusByPid = new Map();
+  let idx = 0;
+  while (idx < n) {
+    const dmgVal = sorted[idx].bossDamage;
+    let end = idx + 1;
+    while (end < n && Math.abs(sorted[end].bossDamage - dmgVal) < 1e-6) end += 1;
+    let sumB = 0;
+    for (let k = idx; k < end; k++) sumB += rawRanks[k];
+    const avgB = sumB / (end - idx);
+    for (let k = idx; k < end; k++) {
+      rankByPid.set(sorted[k].playerId, idx + 1);
+      rankBonusByPid.set(sorted[k].playerId, avgB);
+    }
+    idx = end;
+  }
+
+  const out = {};
+  const meanShare = n > 0 ? 1 / n : 1;
+  for (const e of entries) {
+    const share = totalDmg > 0 ? e.bossDamage / totalDmg : 0;
+    const rank = rankByPid.get(e.playerId) || n;
+    let comp = 0;
+    let termReward = 0;
+    let isMvp = false;
+    if (victory) {
+      if (n > 1 && totalDmg > 0) {
+        comp = shareW * (share - meanShare) + (rankBonusByPid.get(e.playerId) || 0);
+      }
+      termReward = victoryBase + comp;
+      isMvp = rank === 1 && e.bossDamage > 0;
+    } else {
+      termReward = (e.alive ? 0 : -elimPenalty) + defeatProgW * Math.min(1, e.bossDamage / maxHp);
+    }
+    out[e.playerId] = {
+      seat: e.seat,
+      bossDamage: e.bossDamage,
+      bossShare: share,
+      bossRank: rank,
+      isMvp,
+      competitiveBonus: comp,
+      terminalReward: termReward,
+    };
+  }
+  return out;
+}
+
 function handleStep(msg) {
   if (!match) throw new Error('Match not initialized; call reset first.');
   const actingPid = activePlayerId;
@@ -1208,25 +1292,30 @@ function handleStep(msg) {
   const prevRound = lastRoundBySeat.get(actingPid) ?? 1;
   const prevLp = lastLpBySeat.get(actingPid) ?? nowLp;
 
+  const rc = currentModeCfg?.reward || {};
   let reward = 0.0;
   if (nowRound > prevRound) {
-    reward += 0.15 * (nowRound - prevRound);
-    if (nowLp === prevLp) reward += 0.05; // perfect defense bonus
+    reward += Number(rc.round_clear_bonus ?? 0.15) * (nowRound - prevRound);
+    if (nowLp === prevLp) reward += Number(rc.perfect_round_bonus ?? 0.05);
   }
   if (nowLp < prevLp) {
-    reward -= 0.03 * (prevLp - nowLp);
+    reward -= Number(rc.lp_loss_penalty ?? 0.03) * (prevLp - nowLp);
   }
   if (!execRes?.ok && !execRes?.noop) {
     reward -= 0.01;
   }
 
   const terminated = Boolean(summary) || next === null;
+  let terminalByPid = null;
   if (terminated) {
-    if (summary?.victory) reward += 2.0;
-    else if (!ps?.alive) reward -= 1.0;
-    const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
-    if (pSummary?.stats?.bossDamage > 0 && match.bossPool?.maxHp > 0) {
-      reward += Math.min(1.0, pSummary.stats.bossDamage / match.bossPool.maxHp);
+    if (summary) {
+      terminalByPid = computeTerminalBossRewards(summary, match, currentModeCfg);
+      const mine = terminalByPid[actingPid];
+      if (mine) {
+        reward += mine.terminalReward;
+      }
+    } else if (!ps?.alive) {
+      reward -= Number(rc.elimination_penalty ?? 1.0);
     }
   }
 
@@ -1235,6 +1324,18 @@ function handleStep(msg) {
 
   const obs = buildRichObservation(nextPid, terminated ? null : next?.kind || null);
   const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
+  const myTerm = terminalByPid?.[actingPid] || null;
+  const seatTerminalRewards = {};
+  const seatBossShares = {};
+  const seatBossRanks = {};
+  if (terminalByPid) {
+    for (const entry of Object.values(terminalByPid)) {
+      const key = `seat_${entry.seat}`;
+      seatTerminalRewards[key] = entry.terminalReward;
+      seatBossShares[key] = entry.bossShare;
+      seatBossRanks[key] = entry.bossRank;
+    }
+  }
   const flushedBattles = recordedBattlesBuffer.length ? recordedBattlesBuffer.splice(0) : null;
   return {
     active_seat: Number(match.players.get(nextPid)?.seat || 0),
@@ -1252,10 +1353,21 @@ function handleStep(msg) {
       victory: summary ? Boolean(summary.victory) : null,
       rounds_passed: summary ? Number(summary.roundsPassed || 0) : nowRound - 1,
       boss_damage: Number(pSummary?.stats?.bossDamage || 0),
+      boss_damage_share: Number(myTerm?.bossShare || 0),
+      boss_damage_rank: Number(myTerm?.bossRank || 0),
+      is_boss_mvp: Boolean(myTerm?.isMvp),
+      competitive_bonus: Number(myTerm?.competitiveBonus || 0),
       damage_dealt: Number(pSummary?.stats?.dmgDealt || 0),
       battle_ticks_recorded: battleTickLog.slice(-4),
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
+      ...(terminalByPid
+        ? {
+            seat_terminal_rewards: seatTerminalRewards,
+            seat_boss_shares: seatBossShares,
+            seat_boss_ranks: seatBossRanks,
+          }
+        : {}),
       ...(obs.viz ? { viz: obs.viz } : {}),
       ...(flushedBattles ? { battles: flushedBattles } : {}),
     },

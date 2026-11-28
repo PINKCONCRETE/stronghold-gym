@@ -83,7 +83,7 @@ def test_ultimate_mode_speed_scaling_and_action_mask_enforcement() -> None:
     )
     assert mode.enemy_speed_multiplier(1) == 1.0
     assert mode.enemy_speed_multiplier(2) == 1.0
-    assert mode.enemy_speed_multiplier(3) == pytest.approx(1.15)
+    assert mode.enemy_speed_multiplier(3) == pytest.approx(1.30)
     assert mode.coop_defense_grants_bond_stacks is False
     assert mode.merge_team_hp_on_final_boss is True
 

@@ -40,6 +40,7 @@ class PPOConfig:
     num_layers: int = 2
     seed: int = 42
     checkpoint_dir: Path = Path("runs/ppo_v3_1")
+    resume_from: Path | None = None
     device: str = "auto"
 
 
@@ -53,6 +54,8 @@ class TrainSummary:
     mean_ep_return: float
     mean_rounds_passed: float
     win_rate: float
+    mean_boss_share: float
+    mvp_rate: float
     steps_per_second: float
     device_used: str
     checkpoint_path: Path | None
@@ -99,6 +102,9 @@ def train_masked_ppo(
         nhead=cfg.nhead,
         num_layers=cfg.num_layers,
     ).to(device)
+    if cfg.resume_from is not None and cfg.resume_from.exists():
+        ckpt_payload = torch.load(cfg.resume_from, map_location=device, weights_only=False)
+        base_model.load_state_dict(ckpt_payload["model_state_dict"])
     model: nn.Module = (
         DistributedDataParallel(
             base_model,
@@ -127,6 +133,8 @@ def train_masked_ppo(
     completed_returns: list[float] = []
     completed_rounds: list[int] = []
     completed_wins: list[int] = []
+    completed_shares: list[float] = []
+    completed_mvps: list[int] = []
 
     obs_keys = tuple(next_obs.keys())
     started = time.perf_counter()
@@ -172,6 +180,8 @@ def train_masked_ppo(
                         fin: dict[str, Any] = infos[idx].get("final_info", infos[idx])
                         completed_rounds.append(int(fin.get("rounds_passed", 0)))
                         completed_wins.append(1 if fin.get("victory") else 0)
+                        completed_shares.append(float(fin.get("boss_damage_share", 0.0)))
+                        completed_mvps.append(1 if fin.get("is_boss_mvp") else 0)
 
                 rewards_buf[step] = torch.as_tensor(rewards_np, device=device)
                 next_obs = obs_numpy_to_torch(obs_np, device)
@@ -254,9 +264,15 @@ def train_masked_ppo(
                 elapsed = max(1e-6, time.perf_counter() - started)
                 sps = global_step / elapsed
                 mean_r = float(np.mean(completed_rounds[-20:])) if completed_rounds else 0.0
+                win_r = float(np.mean(completed_wins[-20:])) * 100.0 if completed_wins else 0.0
+                share_r = (
+                    float(np.mean(completed_shares[-20:])) * 100.0 if completed_shares else 0.0
+                )
+                mvp_r = float(np.mean(completed_mvps[-20:])) * 100.0 if completed_mvps else 0.0
                 print(
                     f"[update {update}/{num_updates}] step={global_step} sps={sps:.1f} "
                     f"eps={len(completed_returns)} mean_rounds={mean_r:.2f} "
+                    f"win={win_r:.1f}% boss_share={share_r:.1f}% mvp={mvp_r:.1f}% "
                     f"pg={pg_loss_val:.4f} vf={v_loss_val:.4f} ent={ent_val:.3f}"
                 )
 
@@ -286,6 +302,8 @@ def train_masked_ppo(
         mean_ep_return=float(np.mean(completed_returns)) if completed_returns else 0.0,
         mean_rounds_passed=float(np.mean(completed_rounds)) if completed_rounds else 0.0,
         win_rate=float(np.mean(completed_wins)) if completed_wins else 0.0,
+        mean_boss_share=float(np.mean(completed_shares)) if completed_shares else 0.0,
+        mvp_rate=float(np.mean(completed_mvps)) if completed_mvps else 0.0,
         steps_per_second=global_step / elapsed,
         device_used=str(device),
         checkpoint_path=ckpt_path,

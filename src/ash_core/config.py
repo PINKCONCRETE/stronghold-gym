@@ -36,6 +36,26 @@ class TickRateConfig(BaseModel):
     jitter_min_fps: int = Field(default=15, ge=5, le=30)
 
 
+class RewardConfig(BaseModel):
+    """Victory-gated cooperative-competitive reward configuration.
+
+    Cooperative gate: the team MUST clear the Final Assault (``victory=True``) before any
+    adversarial Boss DPS share or MVP ranking bonus is awarded. On defeat, competitive
+    bonuses are strictly zero so agents never grief teammates into a team wipe.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    round_clear_bonus: float = Field(default=0.15, ge=0.0)
+    perfect_round_bonus: float = Field(default=0.05, ge=0.0)
+    lp_loss_penalty: float = Field(default=0.03, ge=0.0)
+    elimination_penalty: float = Field(default=1.0, ge=0.0)
+    victory_base_bonus: float = Field(default=2.0, ge=0.0)
+    defeat_boss_progress_weight: float = Field(default=0.5, ge=0.0)
+    adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
+    adversarial_rank_bonuses: tuple[float, float, float, float] = (1.2, 0.3, -0.3, -1.2)
+
+
 class ModeConfig(BaseModel):
     """Rule parameters for Ultimate & Alliance Stronghold Protocol simulations."""
 
@@ -53,11 +73,12 @@ class ModeConfig(BaseModel):
     draft_first_seconds: float = Field(default=30.0, gt=0.0)
     draft_other_seconds: float = Field(default=16.0, gt=0.0)
     ultimate_speed_scale_from_round: int = Field(default=3, ge=1)
-    ultimate_enemy_speed_multiplier: float = Field(default=1.15, ge=1.0)
+    ultimate_enemy_speed_multiplier: float = Field(default=1.30, ge=1.0)
     coop_defense_grants_bond_stacks: bool = False
     merge_team_hp_on_final_boss: bool = True
     teammate_strategies: tuple[str, ...] = ("legacy",)
     tick_rate: TickRateConfig = Field(default_factory=TickRateConfig)
+    reward: RewardConfig = Field(default_factory=RewardConfig)
 
     def enemy_speed_multiplier(self, round_index: int) -> float:
         """Return effective enemy movement-speed multiplier for a round."""

@@ -146,6 +146,8 @@ class BenchmarkResult:
     mean_rounds_passed: float
     mean_return: float
     mean_boss_damage: float
+    mean_boss_share: float
+    mvp_rate: float
     total_sim_errors: int
 
 
@@ -161,9 +163,11 @@ def evaluate_policy(
     env = StrongholdRichEnv(mode=mode or ModeConfig())
     rng = np.random.default_rng(0)
     wins = 0
+    mvps = 0
     rounds_list: list[int] = []
     returns: list[float] = []
     boss_dmgs: list[float] = []
+    boss_shares: list[float] = []
     sim_errors = 0
 
     try:
@@ -181,9 +185,12 @@ def evaluate_policy(
                 steps += 1
             if info.get("victory"):
                 wins += 1
+                if info.get("is_boss_mvp"):
+                    mvps += 1
             rounds_list.append(int(info.get("rounds_passed", 0)))
             returns.append(ep_ret)
             boss_dmgs.append(float(info.get("boss_damage", 0.0)))
+            boss_shares.append(float(info.get("boss_damage_share", 0.0)))
             sim_errors += int(info.get("sim_errors", 0))
     finally:
         env.close()
@@ -196,5 +203,7 @@ def evaluate_policy(
         mean_rounds_passed=float(np.mean(rounds_list)) if rounds_list else 0.0,
         mean_return=float(np.mean(returns)) if returns else 0.0,
         mean_boss_damage=float(np.mean(boss_dmgs)) if boss_dmgs else 0.0,
+        mean_boss_share=float(np.mean(boss_shares)) if boss_shares else 0.0,
+        mvp_rate=mvps / n,
         total_sim_errors=sim_errors,
     )
