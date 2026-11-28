@@ -9,7 +9,15 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository & Stronghold-Protocol submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -19,12 +27,15 @@ jobs:
       - name: Set up Python 3.11
         run: uv python install 3.11
 
-      - name: Sync dependencies (headless sim + data + dev)
-        run: uv sync --extra data --extra sim --extra dev
+      - name: Sync dependencies (data + sim + dev + CPU PyTorch)
+        run: |
+          uv sync --extra data --extra sim --extra dev
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --python .venv/bin/python tensorboard
 
       - name: Guard against official game assets or raw dumps
         run: |
-          python - <<'PY'
+          uv run --no-sync python - <<'PY'
           import pathlib, sys
           forbidden_exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".pt", ".pth", ".onnx"}
           bad = [
@@ -41,13 +52,13 @@ jobs:
           PY
 
       - name: Ruff lint
-        run: uv run ruff check src tests
+        run: uv run --no-sync ruff check src tests
 
       - name: Ruff format check
-        run: uv run ruff format --check src tests
+        run: uv run --no-sync ruff format --check src tests
 
       - name: Mypy strict check
-        run: uv run mypy src tests
+        run: uv run --no-sync mypy src tests
 
       - name: Pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest -v
