@@ -58,17 +58,109 @@ class RewardConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    round_clear_bonus: float = Field(default=0.15, ge=0.0)
-    perfect_round_bonus: float = Field(default=0.05, ge=0.0)
-    lp_loss_penalty: float = Field(default=0.03, ge=0.0)
+    round_clear_bonus: float = Field(default=0.05, ge=0.0)
+    perfect_round_bonus: float = Field(default=0.0, ge=0.0)
+    lp_loss_penalty: float = Field(default=0.0, ge=0.0)
     elimination_penalty: float = Field(default=1.0, ge=0.0)
-    victory_base_bonus: float = Field(default=2.0, ge=0.0)
+    victory_base_bonus: float = Field(default=6.0, ge=0.0)
     defeat_boss_progress_weight: float = Field(default=0.5, ge=0.0)
     adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
     adversarial_rank_bonuses: tuple[float, float, float, float] = (1.2, 0.3, -0.3, -1.2)
     shaping_scale: float = Field(default=1.0, ge=0.0, le=1.0)
     shaping_merge_bonus: float = Field(default=0.08, ge=0.0)
     shaping_unspent_gold_penalty: float = Field(default=0.01, ge=0.0)
+
+
+class MultiEnvSlice(BaseModel):
+    """Weighted environment slice for heterogeneous multi-environment PPO training."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    weight: float = Field(gt=0.0)
+    match_format: MatchFormat
+    difficulty: DifficultyMode
+    mode_id: str | None = None
+    num_seats: int = Field(default=4, ge=1, le=4)
+
+
+DEFAULT_MULTI_ENV_PHASE1: tuple[MultiEnvSlice, ...] = (
+    MultiEnvSlice(
+        label="solo_rapid",
+        weight=0.20,
+        match_format=MatchFormat.SOLO_RAPID,
+        difficulty=DifficultyMode.FAST,
+        mode_id="mode_single_funny",
+        num_seats=1,
+    ),
+    MultiEnvSlice(
+        label="alliance:standard",
+        weight=0.20,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.STANDARD,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:hazard",
+        weight=0.20,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.HAZARD,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:extreme",
+        weight=0.20,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.EXTREME,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:ultimate",
+        weight=0.20,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.ULTIMATE,
+        num_seats=4,
+    ),
+)
+
+DEFAULT_MULTI_ENV_PHASE2: tuple[MultiEnvSlice, ...] = (
+    MultiEnvSlice(
+        label="alliance:ultimate",
+        weight=0.50,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.ULTIMATE,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:extreme",
+        weight=0.20,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.EXTREME,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:hazard",
+        weight=0.15,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.HAZARD,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="alliance:standard",
+        weight=0.10,
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.STANDARD,
+        num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="solo_rapid",
+        weight=0.05,
+        match_format=MatchFormat.SOLO_RAPID,
+        difficulty=DifficultyMode.FAST,
+        mode_id="mode_single_funny",
+        num_seats=1,
+    ),
+)
 
 
 class CurriculumStage(BaseModel):
@@ -163,3 +255,61 @@ class ModeConfig(BaseModel):
         ):
             return self.ultimate_enemy_speed_multiplier
         return 1.0
+
+
+def allocate_multi_env_modes(
+    base_mode: ModeConfig,
+    num_envs: int,
+    *,
+    slices: tuple[MultiEnvSlice, ...] = DEFAULT_MULTI_ENV_PHASE1,
+    rank: int = 0,
+    world_size: int = 1,
+    shaping_scale: float | None = None,
+) -> list[tuple[str, ModeConfig]]:
+    """Deterministically assign weighted multi-env ModeConfigs across parallel workers."""
+    total_workers = max(1, num_envs * max(1, world_size))
+    weight_sum = sum(s.weight for s in slices)
+    raw = [total_workers * (s.weight / weight_sum) for s in slices]
+    counts = [int(x) for x in raw]
+    rem = total_workers - sum(counts)
+    remainders = sorted(
+        range(len(slices)),
+        key=lambda i: (raw[i] - counts[i], slices[i].weight),
+        reverse=True,
+    )
+    for i in range(rem):
+        counts[remainders[i % len(slices)]] += 1
+
+    # Interleave slices across global worker slots so every DDP rank gets a balanced mix.
+    global_slots: list[MultiEnvSlice] = []
+    left = list(counts)
+    while len(global_slots) < total_workers:
+        progressed = False
+        for i, sl in enumerate(slices):
+            if left[i] > 0:
+                global_slots.append(sl)
+                left[i] -= 1
+                progressed = True
+        if not progressed:
+            break
+
+    reward_cfg = (
+        base_mode.reward.model_copy(update={"shaping_scale": shaping_scale})
+        if shaping_scale is not None
+        else base_mode.reward
+    )
+    assigned: list[tuple[str, ModeConfig]] = []
+    for local_i in range(num_envs):
+        slot_idx = (rank + local_i * max(1, world_size)) % len(global_slots)
+        sl = global_slots[slot_idx]
+        m = base_mode.model_copy(
+            update={
+                "match_format": sl.match_format,
+                "difficulty": sl.difficulty,
+                "mode_id": sl.mode_id,
+                "num_seats": sl.num_seats,
+                "reward": reward_cfg,
+            }
+        )
+        assigned.append((sl.label, m))
+    return assigned

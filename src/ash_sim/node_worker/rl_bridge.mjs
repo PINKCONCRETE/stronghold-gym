@@ -22,10 +22,22 @@ const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
 const SP_ROOT = path.join(REPO_ROOT, 'third_party', 'stronghold-protocol');
 
 const modUrl = (rel) => pathToFileURL(path.join(SP_ROOT, rel)).href;
+const SILENT_LOG = { info() {}, debug() {}, warn() {}, error() {} };
+
+// CRITICAL: Initialize the process-wide data singleton & official bounds BEFORE importing
+// Match.js, Battle.js, bot.js, or sim/content modules. Upstream Stronghold-Protocol kits,
+// builtinMeta, and officialBounds read server/data.js getData() at module import time;
+// without setData() first, act3autochess@V3_1 matches silently fall back to act2autochess kits.
+const { getData, getVersionData, setData } = await import(modUrl('server/data.js'));
+const { rememberOfficialBounds } = await import(modUrl('shared/plugins/officialBounds.js'));
+const { officialModeId, versionOfData } = await import(modUrl('shared/versions.js'));
+const BOOT_VERSION = process.env.ASH_GAME_VERSION || 'act3autochess@V3_1';
+const bootData = getVersionData(BOOT_VERSION, { log: SILENT_LOG });
+setData(bootData);
+rememberOfficialBounds(bootData);
 
 const { Match } = await import(modUrl('server/match/Match.js'));
 const { VirtualScheduler } = await import(modUrl('server/match/scheduler.js'));
-const { getVersionData } = await import(modUrl('server/data.js'));
 const { aiDigest } = await import(modUrl('server/match/aiDigest.js'));
 const { Battle } = await import(modUrl('server/sim/Battle.js'));
 const {
@@ -37,7 +49,6 @@ const {
   REHEARSAL_VARIANTS,
 } = await import(modUrl('server/match/bot.js'));
 const { commandSkill, commandView } = await import(modUrl('server/match/bandCommands.js'));
-const { officialModeId } = await import(modUrl('shared/versions.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 
 const DIR_MAP = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' };
@@ -60,7 +71,6 @@ const PROF_INDEX = {
 };
 const FACTION_KEYS = ['SPECIAL', 'FLY', 'TIMES', 'ELEMENT', 'DOT', 'INVISIBLE', 'REFLECTION'];
 
-const SILENT_LOG = { info() {}, debug() {}, warn() {}, error() {} };
 const MAX_PREP_STEPS_PER_ROUND = 36;
 const NUM_BOND_SLOTS = 26;
 const NUM_SHOP_SLOTS = 5;
@@ -103,6 +113,7 @@ let commandBlockedStateBySeat = new Map();
 let equipBlockedStateBySeat = new Map();
 let layoutBlockedStateBySeat = new Map();
 let includeViz = false;
+let fastObs = false;
 let recordBattleFrames = false;
 let battleFrameStride = 3;
 let recordedBattlesBuffer = [];
@@ -1471,6 +1482,7 @@ function handleReset(msg) {
   equipBlockedStateBySeat = new Map();
   layoutBlockedStateBySeat = new Map();
   includeViz = Boolean(msg.include_viz);
+  fastObs = Boolean(msg.fast_obs);
   recordBattleFrames = Boolean(msg.record_battle_frames);
   battleFrameStride = Math.max(1, Math.min(15, Number(msg.frame_stride ?? 3)));
   recordedBattlesBuffer = [];
@@ -1493,6 +1505,10 @@ function handleReset(msg) {
   const controlledSet = new Set(requestedSeats.length ? requestedSeats : [0]);
 
   const data = getVersionData(gameVersion, { log: SILENT_LOG });
+  if (versionOfData(getData()) !== gameVersion) {
+    setData(data);
+    rememberOfficialBounds(data);
+  }
   let resolvedModeId = currentModeCfg.mode_id || null;
   if (!resolvedModeId) {
     if (fmt === 'solo_rapid' && data.config?.modes?.mode_single_funny) {
@@ -1561,14 +1577,16 @@ function handleReset(msg) {
   }
 
   const obs = buildRichObservation(pid, kind);
+  const omitLegacy = fastObs && !includeViz;
   return {
     active_seat: Number(match.players.get(pid)?.seat || 0),
-    state: obs.state,
-    action_mask: obs.legacyMask,
+    state: omitLegacy ? null : obs.state,
+    action_mask: omitLegacy ? null : obs.legacyMask,
     rich_action_mask: obs.richMask,
     tensors: obs.tensors,
     info: {
       game_version: gameVersion,
+      data_singleton_version: versionOfData(getData()),
       mode_id: resolvedModeId,
       stage_id: match.stageId,
       boss_id: match.bossId,
@@ -1585,7 +1603,7 @@ function handleReset(msg) {
 
 function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
   const rc = modeCfg?.reward || {};
-  const victoryBase = Number(rc.victory_base_bonus ?? 2.0);
+  const victoryBase = Number(rc.victory_base_bonus ?? 6.0);
   const elimPenalty = Number(rc.elimination_penalty ?? 1.0);
   const defeatProgW = Number(rc.defeat_boss_progress_weight ?? 0.5);
   const shareW = Number(rc.adversarial_boss_share_weight ?? 4.0);
@@ -1699,11 +1717,13 @@ function handleStep(msg) {
   let compReward = 0.0;
 
   if (nowRound > prevRound) {
-    coopReward += Number(rc.round_clear_bonus ?? 0.15) * (nowRound - prevRound);
-    if (nowLp === prevLp) coopReward += Number(rc.perfect_round_bonus ?? 0.05);
+    coopReward += Number(rc.round_clear_bonus ?? 0.05) * (nowRound - prevRound);
+    const perfectBonus = Number(rc.perfect_round_bonus ?? 0.0);
+    if (perfectBonus > 0 && nowLp === prevLp) coopReward += perfectBonus;
   }
   if (nowLp < prevLp) {
-    coopReward -= Number(rc.lp_loss_penalty ?? 0.03) * (prevLp - nowLp);
+    const lpPenalty = Number(rc.lp_loss_penalty ?? 0.0);
+    if (lpPenalty > 0) coopReward -= lpPenalty * (prevLp - nowLp);
   }
   if (!execRes?.ok && !execRes?.noop) {
     coopReward -= 0.01;
@@ -1754,12 +1774,13 @@ function handleStep(msg) {
     }
   }
   const flushedBattles = recordedBattlesBuffer.length ? recordedBattlesBuffer.splice(0) : null;
+  const omitLegacy = fastObs && !includeViz;
   return {
     active_seat: Number(match.players.get(nextPid)?.seat || 0),
-    state: obs.state,
+    state: omitLegacy ? null : obs.state,
     reward,
     terminated,
-    action_mask: obs.legacyMask,
+    action_mask: omitLegacy ? null : obs.legacyMask,
     rich_action_mask: obs.richMask,
     tensors: obs.tensors,
     info: {

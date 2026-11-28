@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Protocol
@@ -39,9 +40,15 @@ class NodeIpcBackend:
     ``server/sim/``) with ~0.5 GB RAM per worker process.
     """
 
-    def __init__(self, worker_script: Path | None = None, node_binary: str = "node") -> None:
+    def __init__(
+        self,
+        worker_script: Path | None = None,
+        node_binary: str = "node",
+        game_version: str = "act3autochess@V3_1",
+    ) -> None:
         self._worker_script = worker_script or default_rl_bridge_script()
         self._node_binary = node_binary
+        self._game_version = game_version
         self._proc: subprocess.Popen[str] | None = None
 
     def _ensure_started(self) -> subprocess.Popen[str]:
@@ -50,6 +57,8 @@ class NodeIpcBackend:
         if not self._worker_script.exists():
             msg = f"Node simulation worker script not found: {self._worker_script}"
             raise FileNotFoundError(msg)
+        env = os.environ.copy()
+        env["ASH_GAME_VERSION"] = self._game_version
         self._proc = subprocess.Popen(
             [self._node_binary, str(self._worker_script)],
             stdin=subprocess.PIPE,
@@ -57,6 +66,7 @@ class NodeIpcBackend:
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            env=env,
         )
         return self._proc
 

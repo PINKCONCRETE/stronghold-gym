@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Any
 
 import gymnasium as gym
@@ -119,15 +119,17 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         backend: NodeIpcBackend | None = None,
         strict_mask: bool = True,
         include_viz: bool = False,
+        fast_obs: bool = False,
         record_battle_frames: bool = False,
         frame_stride: int = 3,
     ) -> None:
         super().__init__()
         self._mode = mode or ModeConfig()
         self._controlled_seats = tuple(controlled_seats)
-        self._backend = backend or NodeIpcBackend()
+        self._backend = backend or NodeIpcBackend(game_version=self._mode.game_version)
         self._strict_mask = strict_mask
         self._include_viz = include_viz
+        self._fast_obs = fast_obs
         self._record_battle_frames = record_battle_frames
         self._frame_stride = max(1, int(frame_stride))
         self.action_space = spaces.Discrete(NUM_RICH_ACTIONS)
@@ -155,6 +157,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
                 "mode": self._mode.model_dump(),
                 "controlled_seats": list(self._controlled_seats),
                 "include_viz": self._include_viz,
+                "fast_obs": self._fast_obs,
                 "record_battle_frames": self._record_battle_frames,
                 "frame_stride": self._frame_stride,
             }
@@ -163,7 +166,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         self._last_rich_mask = obs["action_mask"]
         info = dict(resp.get("info", {}))
         info["active_seat"] = int(resp.get("active_seat", 0))
-        info["raw_state"] = resp["state"]
+        if resp.get("state") is not None:
+            info["raw_state"] = resp["state"]
         return obs, info
 
     def step(
@@ -181,7 +185,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         self._last_rich_mask = obs["action_mask"]
         info = dict(resp.get("info", {}))
         info["active_seat"] = int(resp.get("active_seat", 0))
-        info["raw_state"] = resp["state"]
+        if resp.get("state") is not None:
+            info["raw_state"] = resp["state"]
         return obs, float(resp["reward"]), bool(resp["terminated"]), False, info
 
     def close(self) -> None:
@@ -290,6 +295,186 @@ class ParallelNodeVecEnv:
         return self._stack_obs(obs_list), rewards, terminateds, truncateds, infos
 
     def close(self) -> None:
+        for env in self._envs:
+            env.close()
+        self._pool.shutdown(wait=True)
+
+
+_StepPayload = tuple[int, dict[str, NDArray[Any]], float, bool, dict[str, Any]]
+
+
+class AsyncNodeVecEnv:
+    """Asynchronous ready-queue pool of headless Node.js workers.
+
+    Eliminates lockstep battle-straggler stalls: prep actions (~2.5 ms) keep stepping
+    immediately without waiting for peer workers simulating 4-seat battles (~200-350 ms).
+    Supports heterogeneous per-worker ``ModeConfig`` assignments for multi-env training.
+    """
+
+    def __init__(
+        self,
+        num_envs: int,
+        mode: ModeConfig | None = None,
+        base_seed: int = 1,
+        controlled_seats: Sequence[int] = (0,),
+        env_modes: Sequence[tuple[str, ModeConfig]] | None = None,
+        fast_obs: bool = True,
+        coalesce_timeout_s: float = 0.0015,
+    ) -> None:
+        if num_envs < 1:
+            msg = "num_envs must be >= 1"
+            raise ValueError(msg)
+        self.num_envs = num_envs
+        self._base_seed = base_seed
+        self._episode_counter = 0
+        self._coalesce_timeout_s = max(0.0, float(coalesce_timeout_s))
+        default_mode = mode or ModeConfig()
+        default_label = f"{default_mode.match_format.value}:{default_mode.difficulty.value}"
+
+        if env_modes is not None:
+            if len(env_modes) != num_envs:
+                msg = f"env_modes length ({len(env_modes)}) must equal num_envs ({num_envs})"
+                raise ValueError(msg)
+            resolved = list(env_modes)
+        else:
+            resolved = [(default_label, default_mode) for _ in range(num_envs)]
+
+        self._mode_labels: list[str] = [lbl for lbl, _ in resolved]
+        self._envs = [
+            StrongholdRichEnv(
+                mode=m,
+                controlled_seats=controlled_seats,
+                fast_obs=fast_obs,
+            )
+            for _, m in resolved
+        ]
+        self._pool = ThreadPoolExecutor(max_workers=num_envs)
+        self._pending: dict[Future[_StepPayload], int] = {}
+        self.single_observation_space = self._envs[0].observation_space
+        self.single_action_space = self._envs[0].action_space
+
+    @property
+    def pending_count(self) -> int:
+        """Number of workers currently executing a step in flight."""
+        return len(self._pending)
+
+    def set_mode(self, mode: ModeConfig, label: str | None = None) -> None:
+        """Update all workers to a single ModeConfig for subsequent episode resets."""
+        lbl = label or f"{mode.match_format.value}:{mode.difficulty.value}"
+        for i, env in enumerate(self._envs):
+            self._mode_labels[i] = lbl
+            env.set_mode(mode)
+
+    def set_modes(self, env_modes: Sequence[tuple[str, ModeConfig]]) -> None:
+        """Update each worker's ModeConfig independently for multi-env training."""
+        if len(env_modes) != self.num_envs:
+            msg = f"env_modes length ({len(env_modes)}) must equal num_envs ({self.num_envs})"
+            raise ValueError(msg)
+        for i, (lbl, m) in enumerate(env_modes):
+            self._mode_labels[i] = lbl
+            self._envs[i].set_mode(m)
+
+    def _next_seed(self) -> int:
+        seed = self._base_seed + self._episode_counter
+        self._episode_counter += 1
+        return seed
+
+    @staticmethod
+    def stack_obs(obs_list: Sequence[dict[str, NDArray[Any]]]) -> dict[str, NDArray[Any]]:
+        keys = obs_list[0].keys()
+        return {k: np.stack([o[k] for o in obs_list], axis=0) for k in keys}
+
+    def reset_all(self) -> tuple[list[dict[str, NDArray[Any]]], list[dict[str, Any]]]:
+        """Reset every worker in parallel and return per-worker obs and info lists."""
+        if self._pending:
+            wait(self._pending.keys(), return_when=ALL_COMPLETED)
+            self._pending.clear()
+        seeds = [self._next_seed() for _ in range(self.num_envs)]
+
+        def _reset_one(pair: tuple[int, int]) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
+            idx, seed = pair
+            obs, info = self._envs[idx].reset(seed=seed)
+            info["env_label"] = self._mode_labels[idx]
+            return obs, info
+
+        results = list(self._pool.map(_reset_one, enumerate(seeds)))
+        return [r[0] for r in results], [r[1] for r in results]
+
+    def _step_one(self, idx: int, act: int) -> _StepPayload:
+        label = self._mode_labels[idx]
+        obs, reward, terminated, truncated, info = self._envs[idx].step(act)
+        info["env_label"] = label
+        done = bool(terminated or truncated)
+        if done:
+            final_info = dict(info)
+            new_obs, reset_info = self._envs[idx].reset(seed=self._next_seed())
+            reset_info["final_info"] = final_info
+            reset_info["env_label"] = self._mode_labels[idx]
+            return idx, new_obs, reward, True, reset_info
+        return idx, obs, reward, False, info
+
+    def submit_actions(
+        self,
+        env_indices: Sequence[int],
+        actions: Sequence[int] | NDArray[np.int64],
+    ) -> None:
+        """Dispatch actions asynchronously to the specified ready worker indices."""
+        for env_idx, act in zip(env_indices, actions, strict=True):
+            fut = self._pool.submit(self._step_one, int(env_idx), int(act))
+            self._pending[fut] = int(env_idx)
+
+    def recv_ready(
+        self,
+        *,
+        target_batch: int = 1,
+        wait_all: bool = False,
+    ) -> tuple[
+        list[int],
+        list[dict[str, NDArray[Any]]],
+        NDArray[np.float32],
+        NDArray[np.bool_],
+        list[dict[str, Any]],
+    ]:
+        """Wait for ready workers without stalling on slow mid-battle peers."""
+        if not self._pending:
+            return (
+                [],
+                [],
+                np.empty(0, dtype=np.float32),
+                np.empty(0, dtype=np.bool_),
+                [],
+            )
+
+        if wait_all:
+            done_futs, _ = wait(self._pending.keys(), return_when=ALL_COMPLETED)
+        else:
+            done_futs, not_done = wait(self._pending.keys(), return_when=FIRST_COMPLETED)
+            if self._coalesce_timeout_s > 0.0 and len(done_futs) < target_batch and not_done:
+                extra, _ = wait(
+                    not_done,
+                    timeout=self._coalesce_timeout_s,
+                    return_when=ALL_COMPLETED,
+                )
+                if extra:
+                    done_futs = done_futs | extra
+
+        payloads: list[_StepPayload] = []
+        for fut in done_futs:
+            self._pending.pop(fut, None)
+            payloads.append(fut.result())
+        payloads.sort(key=lambda item: item[0])
+
+        ready_indices = [p[0] for p in payloads]
+        obs_list = [p[1] for p in payloads]
+        rewards = np.asarray([p[2] for p in payloads], dtype=np.float32)
+        dones = np.asarray([p[3] for p in payloads], dtype=np.bool_)
+        infos = [p[4] for p in payloads]
+        return ready_indices, obs_list, rewards, dones, infos
+
+    def close(self) -> None:
+        if self._pending:
+            wait(self._pending.keys(), return_when=ALL_COMPLETED)
+            self._pending.clear()
         for env in self._envs:
             env.close()
         self._pool.shutdown(wait=True)

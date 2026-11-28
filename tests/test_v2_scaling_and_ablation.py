@@ -8,12 +8,15 @@ import torch
 from ash_core.actions import ACTION_PICK_OPTION_BASE, NUM_RICH_ACTIONS
 from ash_core.config import (
     DEFAULT_CURRICULUM_STAGES,
+    DEFAULT_MULTI_ENV_PHASE1,
+    DEFAULT_MULTI_ENV_PHASE2,
     ModeConfig,
     TeammateVisibility,
+    allocate_multi_env_modes,
 )
 from ash_rl.baselines import HeuristicStrongholdPolicy
 from ash_rl.models import StrongholdEntityPolicy, obs_numpy_to_torch
-from ash_sim.rich_env import StrongholdRichEnv
+from ash_sim.rich_env import AsyncNodeVecEnv, StrongholdRichEnv
 
 
 def test_full_vs_blind_teammate_visibility_ablation_is_leak_free() -> None:
@@ -135,3 +138,39 @@ def test_4b_presets_param_counts_on_meta_device() -> None:
     assert 500_000_000 <= moe_active <= 800_000_000
     assert 3_800_000_000 <= dense_total <= 4_400_000_000
     assert tiny_1m.param_count() < 2_000_000
+
+
+def test_v3_1_data_singleton_and_async_multi_env_rollout() -> None:
+    """Node bridge boots V3_1 data singleton before imports; AsyncNodeVecEnv runs multi-env."""
+    env_modes = allocate_multi_env_modes(
+        ModeConfig(teammate_strategies=("mixed",)),
+        num_envs=5,
+        slices=DEFAULT_MULTI_ENV_PHASE1,
+    )
+    labels = {lbl for lbl, _ in env_modes}
+    assert labels == {
+        "solo_rapid",
+        "alliance:standard",
+        "alliance:hazard",
+        "alliance:extreme",
+        "alliance:ultimate",
+    }
+    phase2_modes = allocate_multi_env_modes(
+        ModeConfig(), num_envs=10, slices=DEFAULT_MULTI_ENV_PHASE2
+    )
+    assert sum(1 for lbl, _ in phase2_modes if lbl == "alliance:ultimate") == 5
+
+    vec = AsyncNodeVecEnv(num_envs=2, env_modes=env_modes[:2], base_seed=31, fast_obs=True)
+    try:
+        obs_list, infos = vec.reset_all()
+        assert len(obs_list) == 2
+        assert all(i.get("data_singleton_version") == "act3autochess@V3_1" for i in infos)
+        acts = [int(np.flatnonzero(o["action_mask"] > 0)[0]) for o in obs_list]
+        vec.submit_actions([0, 1], acts)
+        ready_ids, next_obs, rewards, dones, _ = vec.recv_ready(wait_all=True)
+        assert ready_ids == [0, 1]
+        assert len(next_obs) == 2
+        assert rewards.shape == (2,)
+        assert dones.shape == (2,)
+    finally:
+        vec.close()

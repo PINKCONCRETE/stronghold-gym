@@ -525,9 +525,16 @@ class StrongholdEntityPolicy(nn.Module):
         v_comp = self.critic_comp(ctx).float().squeeze(-1)
         return masked_logits, v_coop, v_comp, aux_loss
 
-    def forward(self, obs: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ``(masked_logits [B, 107], total_value [B])``."""
-        masked_logits, v_coop, v_comp, _ = self.forward_detailed(obs)
+    def forward(
+        self,
+        obs: dict[str, torch.Tensor],
+        *,
+        detailed: bool = False,
+    ) -> Any:
+        """Return ``(masked_logits, total_value)`` or detailed tuple for DDP training."""
+        masked_logits, v_coop, v_comp, aux_loss = self.forward_detailed(obs)
+        if detailed:
+            return masked_logits, v_coop, v_comp, aux_loss
         return masked_logits, v_coop + v_comp
 
     def get_action_and_value(

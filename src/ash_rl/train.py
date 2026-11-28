@@ -49,7 +49,10 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(
-            victory_base_bonus=float(getattr(args, "victory_bonus", 2.0)),
+            round_clear_bonus=float(getattr(args, "round_clear_bonus", 0.05)),
+            perfect_round_bonus=float(getattr(args, "perfect_round_bonus", 0.0)),
+            lp_loss_penalty=float(getattr(args, "lp_loss_penalty", 0.0)),
+            victory_base_bonus=float(getattr(args, "victory_bonus", 6.0)),
             adversarial_boss_share_weight=float(getattr(args, "boss_share_weight", 4.0)),
         ),
     )
@@ -95,6 +98,11 @@ def main_train(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Auto-curriculum ladder: solo_rapid -> standard -> hazard -> extreme -> ultimate.",
     )
+    parser.add_argument(
+        "--multi-env",
+        action="store_true",
+        help="Train across 5-mode mixture (Phase 1 balanced -> Phase 2 50% ultimate).",
+    )
     parser.add_argument("--curriculum-start", type=int, default=0, choices=[0, 1, 2, 3, 4])
     parser.add_argument("--shaping-anneal-frac", type=float, default=0.35)
     parser.add_argument("--normal-fps", type=int, default=30)
@@ -103,13 +111,18 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--total-timesteps", type=int, default=50_000)
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--num-steps", type=int, default=64)
+    parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--minibatch-size", type=int, default=64)
+    parser.add_argument("--no-async-env", action="store_true")
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--ent-coef", type=float, default=0.015)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--victory-bonus", type=float, default=2.0)
+    parser.add_argument("--victory-bonus", type=float, default=6.0)
     parser.add_argument("--boss-share-weight", type=float, default=4.0)
+    parser.add_argument("--lp-loss-penalty", type=float, default=0.0)
+    parser.add_argument("--perfect-round-bonus", type=float, default=0.0)
+    parser.add_argument("--round-clear-bonus", type=float, default=0.05)
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--save-every-updates", type=int, default=25)
     parser.add_argument("--tb-dir", type=Path, default=None)
@@ -123,6 +136,7 @@ def main_train(argv: list[str] | None = None) -> None:
             total_timesteps=args.total_timesteps,
             num_envs=args.num_envs,
             num_steps=args.num_steps,
+            update_epochs=args.update_epochs,
             minibatch_size=args.minibatch_size,
             learning_rate=args.lr,
             ent_coef=args.ent_coef,
@@ -133,6 +147,8 @@ def main_train(argv: list[str] | None = None) -> None:
             use_bf16=not args.no_bf16,
             grad_checkpointing=args.grad_checkpoint,
             enable_curriculum=args.curriculum,
+            enable_multi_env=args.multi_env,
+            use_async_env=not args.no_async_env,
             curriculum_start_stage=args.curriculum_start,
             shaping_anneal_frac=args.shaping_anneal_frac,
             save_every_updates=args.save_every_updates,

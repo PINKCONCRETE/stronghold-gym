@@ -1,4 +1,4 @@
-"""Scaling Masked PPO trainer (RTX 4060 -> 4x B20Z DDP) with BF16, Auto-Curriculum & Dual Critic."""
+"""Scaling Masked PPO trainer (RTX 4060 -> 4x B20Z DDP) with Async VecEnv & Multi-Env."""
 
 from __future__ import annotations
 
@@ -13,15 +13,20 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+from numpy.typing import NDArray
+from torch.distributions import Categorical
 from torch.nn.parallel import DistributedDataParallel
 
 from ash_core.config import (
     DEFAULT_CURRICULUM_STAGES,
+    DEFAULT_MULTI_ENV_PHASE1,
+    DEFAULT_MULTI_ENV_PHASE2,
     CurriculumStage,
     ModeConfig,
+    allocate_multi_env_modes,
 )
 from ash_rl.models import StrongholdEntityPolicy, obs_numpy_to_torch
-from ash_sim.rich_env import ParallelNodeVecEnv
+from ash_sim.rich_env import AsyncNodeVecEnv, ParallelNodeVecEnv
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,9 @@ class PPOConfig:
     use_bf16: bool = True
     grad_checkpointing: bool = False
     enable_curriculum: bool = False
+    enable_multi_env: bool = False
+    multi_env_phase2_frac: float = 0.50
+    use_async_env: bool = True
     curriculum_start_stage: int = 0
     shaping_anneal_frac: float = 0.35
     save_every_updates: int = 25
@@ -139,6 +147,32 @@ def _compute_gae(
     return advantages, advantages + values
 
 
+def _compute_gae_1d_np(
+    rewards: list[float],
+    values: list[float],
+    dones: list[float],
+    next_value: float,
+    next_done: float,
+    gamma: float,
+    gae_lambda: float,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    n = len(rewards)
+    adv = np.zeros(n, dtype=np.float32)
+    vals = np.asarray(values, dtype=np.float32)
+    last_gae = 0.0
+    for t in range(n - 1, -1, -1):
+        if t == n - 1:
+            next_non_terminal = 1.0 - next_done
+            next_val = next_value
+        else:
+            next_non_terminal = 1.0 - dones[t + 1]
+            next_val = values[t + 1]
+        delta = rewards[t] + gamma * next_val * next_non_terminal - values[t]
+        last_gae = delta + gamma * gae_lambda * next_non_terminal * last_gae
+        adv[t] = last_gae
+    return adv, adv + vals
+
+
 def _save_checkpoint(
     path: Path,
     policy: StrongholdEntityPolicy,
@@ -161,12 +195,35 @@ def _save_checkpoint(
     )
 
 
+def _record_episode_buckets(
+    bucket_stats: dict[str, dict[str, list[float]]],
+    env_label: str,
+    rounds_passed: int,
+    win_int: int,
+    boss_share: float,
+    mvp_int: int,
+) -> None:
+    targets: list[str] = []
+    if "ultimate" in env_label:
+        targets.extend(["ultimate", "alliance_all"])
+    elif "alliance" in env_label:
+        targets.append("alliance_all")
+    elif "solo_rapid" in env_label:
+        targets.append("solo_rapid")
+    for bucket in targets:
+        st = bucket_stats[bucket]
+        st["rounds"].append(float(rounds_passed))
+        st["wins"].append(float(win_int))
+        st["shares"].append(float(boss_share))
+        st["mvps"].append(float(mvp_int))
+
+
 def train_masked_ppo(
     ppo_cfg: PPOConfig | None = None,
     mode_cfg: ModeConfig | None = None,
     curriculum_stages: tuple[CurriculumStage, ...] = DEFAULT_CURRICULUM_STAGES,
 ) -> TrainSummary:
-    """Train StrongholdEntityPolicy with BF16 Dual-Critic Masked PPO & Auto-Curriculum."""
+    """Train StrongholdEntityPolicy with BF16 Dual-Critic Masked PPO, Async VecEnv & Multi-Env."""
     cfg = ppo_cfg or PPOConfig()
     base_mode = mode_cfg or ModeConfig()
 
@@ -214,15 +271,40 @@ def train_masked_ppo(
     stage_idx = max(0, min(len(curriculum_stages) - 1, cfg.curriculum_start_stage))
     active_mode = (
         _apply_stage(base_mode, curriculum_stages[stage_idx], base_mode.reward.shaping_scale)
-        if cfg.enable_curriculum
+        if (cfg.enable_curriculum and not cfg.enable_multi_env)
         else base_mode
     )
 
-    vec_env = ParallelNodeVecEnv(
-        num_envs=cfg.num_envs,
-        mode=active_mode,
-        base_seed=seed,
+    initial_multi_modes = (
+        allocate_multi_env_modes(
+            base_mode,
+            cfg.num_envs,
+            slices=DEFAULT_MULTI_ENV_PHASE1,
+            rank=rank,
+            world_size=world_size,
+            shaping_scale=base_mode.reward.shaping_scale,
+        )
+        if cfg.enable_multi_env
+        else None
     )
+
+    use_async = cfg.use_async_env or cfg.enable_multi_env
+    async_env: AsyncNodeVecEnv | None = None
+    sync_env: ParallelNodeVecEnv | None = None
+    if use_async:
+        async_env = AsyncNodeVecEnv(
+            num_envs=cfg.num_envs,
+            mode=active_mode,
+            base_seed=seed,
+            env_modes=initial_multi_modes,
+            fast_obs=True,
+        )
+    else:
+        sync_env = ParallelNodeVecEnv(
+            num_envs=cfg.num_envs,
+            mode=active_mode,
+            base_seed=seed,
+        )
 
     writer: Any = None
     if rank == 0 and cfg.tb_log_dir is not None:
@@ -235,9 +317,20 @@ def train_masked_ppo(
     batch_size = cfg.num_envs * cfg.num_steps
     num_updates = max(1, cfg.total_timesteps // (batch_size * world_size))
 
-    obs_np, _ = vec_env.reset()
-    next_obs = obs_numpy_to_torch(obs_np, device)
-    next_done = torch.zeros(cfg.num_envs, device=device)
+    cur_obs_list: list[dict[str, NDArray[Any]]] = []
+    cur_done_list: list[float] = []
+    next_obs_sync: dict[str, torch.Tensor] = {}
+    next_done_sync = torch.zeros(cfg.num_envs, device=device)
+
+    if async_env is not None:
+        cur_obs_list, _ = async_env.reset_all()
+        cur_done_list = [0.0 for _ in range(cfg.num_envs)]
+        obs_keys = tuple(cur_obs_list[0].keys())
+    else:
+        assert sync_env is not None
+        obs_np, _ = sync_env.reset()
+        next_obs_sync = obs_numpy_to_torch(obs_np, device)
+        obs_keys = tuple(next_obs_sync.keys())
 
     ep_returns_running = np.zeros(cfg.num_envs, dtype=np.float64)
     completed_returns: list[float] = []
@@ -246,12 +339,16 @@ def train_masked_ppo(
     completed_shares: list[float] = []
     completed_mvps: list[int] = []
     stage_wins: list[int] = []
+    bucket_stats: dict[str, dict[str, list[float]]] = {
+        b: {"rounds": [], "wins": [], "shares": [], "mvps": []}
+        for b in ("ultimate", "alliance_all", "solo_rapid")
+    }
     best_score = -1e9
 
-    obs_keys = tuple(next_obs.keys())
     started = time.perf_counter()
     global_step = 0
     ckpt_path: Path | None = None
+    multi_phase = 1
 
     def _autocast() -> Any:
         if bf16_active:
@@ -264,130 +361,325 @@ def train_masked_ppo(
             optimizer.param_groups[0]["lr"] = max(1e-6, (1.0 - progress) * cfg.learning_rate)
             ent_coef_now = cfg.ent_coef + (cfg.ent_coef_final - cfg.ent_coef) * progress
 
-            # Anneal early shaping linearly to 0.0 so late RL is pure Victory + Boss Share MVP
             if cfg.shaping_anneal_frac > 0:
                 shaping_now = max(0.0, 1.0 - progress / cfg.shaping_anneal_frac)
             else:
                 shaping_now = 0.0
             shaping_now *= base_mode.reward.shaping_scale
-            if cfg.enable_curriculum:
-                active_mode = _apply_stage(base_mode, curriculum_stages[stage_idx], shaping_now)
-            else:
+
+            if cfg.enable_multi_env:
+                assert async_env is not None
+                multi_phase = 2 if progress >= cfg.multi_env_phase2_frac else 1
+                slices = DEFAULT_MULTI_ENV_PHASE2 if multi_phase == 2 else DEFAULT_MULTI_ENV_PHASE1
+                env_modes = allocate_multi_env_modes(
+                    base_mode,
+                    cfg.num_envs,
+                    slices=slices,
+                    rank=rank,
+                    world_size=world_size,
+                    shaping_scale=shaping_now,
+                )
+                async_env.set_modes(env_modes)
                 active_mode = base_mode.model_copy(
                     update={
                         "reward": base_mode.reward.model_copy(update={"shaping_scale": shaping_now})
                     }
                 )
-            vec_env.set_mode(active_mode)
-
-            obs_buf: dict[str, torch.Tensor] = {
-                k: torch.zeros((cfg.num_steps, *v.shape), dtype=v.dtype, device=device)
-                for k, v in next_obs.items()
-            }
-            actions_buf = torch.zeros(
-                (cfg.num_steps, cfg.num_envs), dtype=torch.long, device=device
-            )
-            logprobs_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
-            coop_rewards_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
-            comp_rewards_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
-            dones_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
-            v_coop_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
-            v_comp_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+            else:
+                if cfg.enable_curriculum:
+                    active_mode = _apply_stage(base_mode, curriculum_stages[stage_idx], shaping_now)
+                else:
+                    active_mode = base_mode.model_copy(
+                        update={
+                            "reward": base_mode.reward.model_copy(
+                                update={"shaping_scale": shaping_now}
+                            )
+                        }
+                    )
+                if async_env is not None:
+                    async_env.set_mode(active_mode)
+                elif sync_env is not None:
+                    sync_env.set_mode(active_mode)
 
             policy.eval()
-            for step in range(cfg.num_steps):
-                global_step += cfg.num_envs * world_size
-                for k in obs_keys:
-                    obs_buf[k][step] = next_obs[k]
-                dones_buf[step] = next_done
+
+            if async_env is not None:
+                traj_obs: list[list[dict[str, NDArray[Any]]]] = [[] for _ in range(cfg.num_envs)]
+                traj_act: list[list[int]] = [[] for _ in range(cfg.num_envs)]
+                traj_logp: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+                traj_vc: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+                traj_vk: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+                traj_rcoop: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+                traj_rcomp: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+                traj_done: list[list[float]] = [[] for _ in range(cfg.num_envs)]
+
+                submitted = 0
+                init_count = min(cfg.num_envs, batch_size)
+                init_ids = list(range(init_count))
+                init_obs_batch = AsyncNodeVecEnv.stack_obs([cur_obs_list[i] for i in init_ids])
+                with torch.no_grad(), _autocast():
+                    act_t, lp_t, _, vc_t, vk_t, _ = policy.get_action_and_detailed_values(
+                        obs_numpy_to_torch(init_obs_batch, device)
+                    )
+                act_np = act_t.cpu().numpy()
+                lp_np = lp_t.float().cpu().numpy()
+                vc_np = vc_t.float().cpu().numpy()
+                vk_np = vk_t.float().cpu().numpy()
+                for pos, env_i in enumerate(init_ids):
+                    traj_obs[env_i].append(cur_obs_list[env_i])
+                    traj_act[env_i].append(int(act_np[pos]))
+                    traj_logp[env_i].append(float(lp_np[pos]))
+                    traj_vc[env_i].append(float(vc_np[pos]))
+                    traj_vk[env_i].append(float(vk_np[pos]))
+                    traj_done[env_i].append(cur_done_list[env_i])
+                async_env.submit_actions(init_ids, act_np)
+                submitted += init_count
+
+                target_coalesce = max(1, cfg.num_envs // 3)
+                while async_env.pending_count > 0:
+                    drain = submitted >= batch_size
+                    ready_ids, next_obs_items, rewards_np, dones_np, infos = async_env.recv_ready(
+                        target_batch=target_coalesce,
+                        wait_all=drain,
+                    )
+                    global_step += len(ready_ids) * world_size
+                    for pos, env_i in enumerate(ready_ids):
+                        done_flag = bool(dones_np[pos])
+                        step_info: dict[str, Any] = (
+                            infos[pos].get("final_info", infos[pos]) if done_flag else infos[pos]
+                        )
+                        c_r = float(step_info.get("coop_reward", rewards_np[pos]))
+                        k_r = float(step_info.get("comp_reward", 0.0))
+                        traj_rcoop[env_i].append(c_r)
+                        traj_rcomp[env_i].append(k_r)
+                        ep_returns_running[env_i] += float(rewards_np[pos])
+                        if done_flag:
+                            completed_returns.append(float(ep_returns_running[env_i]))
+                            ep_returns_running[env_i] = 0.0
+                            win_int = 1 if step_info.get("victory") else 0
+                            rounds_p = int(step_info.get("rounds_passed", 0))
+                            share_v = float(step_info.get("boss_damage_share", 0.0))
+                            mvp_int = 1 if step_info.get("is_boss_mvp") else 0
+                            completed_rounds.append(rounds_p)
+                            completed_wins.append(win_int)
+                            stage_wins.append(win_int)
+                            completed_shares.append(share_v)
+                            completed_mvps.append(mvp_int)
+                            _record_episode_buckets(
+                                bucket_stats,
+                                str(step_info.get("env_label", "")),
+                                rounds_p,
+                                win_int,
+                                share_v,
+                                mvp_int,
+                            )
+                        cur_obs_list[env_i] = next_obs_items[pos]
+                        cur_done_list[env_i] = 1.0 if done_flag else 0.0
+
+                    remaining = batch_size - submitted
+                    if remaining > 0 and ready_ids:
+                        dispatch_ids = ready_ids[:remaining]
+                        disp_obs_batch = AsyncNodeVecEnv.stack_obs(
+                            [cur_obs_list[i] for i in dispatch_ids]
+                        )
+                        with torch.no_grad(), _autocast():
+                            act_t, lp_t, _, vc_t, vk_t, _ = policy.get_action_and_detailed_values(
+                                obs_numpy_to_torch(disp_obs_batch, device)
+                            )
+                        act_np = act_t.cpu().numpy()
+                        lp_np = lp_t.float().cpu().numpy()
+                        vc_np = vc_t.float().cpu().numpy()
+                        vk_np = vk_t.float().cpu().numpy()
+                        for pos, env_i in enumerate(dispatch_ids):
+                            traj_obs[env_i].append(cur_obs_list[env_i])
+                            traj_act[env_i].append(int(act_np[pos]))
+                            traj_logp[env_i].append(float(lp_np[pos]))
+                            traj_vc[env_i].append(float(vc_np[pos]))
+                            traj_vk[env_i].append(float(vk_np[pos]))
+                            traj_done[env_i].append(cur_done_list[env_i])
+                        async_env.submit_actions(dispatch_ids, act_np)
+                        submitted += len(dispatch_ids)
+
+                # Bootstrap value per worker and compute exact decoupled GAE per trajectory
+                boot_batch = AsyncNodeVecEnv.stack_obs(cur_obs_list)
+                with torch.no_grad(), _autocast():
+                    _, boot_vc_t, boot_vk_t, _ = policy.forward_detailed(
+                        obs_numpy_to_torch(boot_batch, device)
+                    )
+                boot_vc_np = boot_vc_t.float().cpu().numpy()
+                boot_vk_np = boot_vk_t.float().cpu().numpy()
+
+                flat_obs_list: list[dict[str, NDArray[Any]]] = []
+                flat_act_list: list[int] = []
+                flat_lp_list: list[float] = []
+                flat_adv_list: list[NDArray[np.float32]] = []
+                flat_ret_c_list: list[NDArray[np.float32]] = []
+                flat_ret_k_list: list[NDArray[np.float32]] = []
+                flat_vc_list: list[float] = []
+                flat_vk_list: list[float] = []
+
+                for env_i in range(cfg.num_envs):
+                    if not traj_rcoop[env_i]:
+                        continue
+                    adv_c, ret_c = _compute_gae_1d_np(
+                        traj_rcoop[env_i],
+                        traj_vc[env_i],
+                        traj_done[env_i],
+                        float(boot_vc_np[env_i]),
+                        cur_done_list[env_i],
+                        cfg.gamma,
+                        cfg.gae_lambda,
+                    )
+                    adv_k, ret_k = _compute_gae_1d_np(
+                        traj_rcomp[env_i],
+                        traj_vk[env_i],
+                        traj_done[env_i],
+                        float(boot_vk_np[env_i]),
+                        cur_done_list[env_i],
+                        cfg.gamma,
+                        cfg.gae_lambda,
+                    )
+                    flat_obs_list.extend(traj_obs[env_i])
+                    flat_act_list.extend(traj_act[env_i])
+                    flat_lp_list.extend(traj_logp[env_i])
+                    flat_adv_list.append(adv_c + adv_k)
+                    flat_ret_c_list.append(ret_c)
+                    flat_ret_k_list.append(ret_k)
+                    flat_vc_list.extend(traj_vc[env_i])
+                    flat_vk_list.extend(traj_vk[env_i])
+
+                stacked_flat = AsyncNodeVecEnv.stack_obs(flat_obs_list)
+                b_obs = obs_numpy_to_torch(stacked_flat, device)
+                b_actions = torch.as_tensor(flat_act_list, dtype=torch.long, device=device)
+                b_logprobs = torch.as_tensor(flat_lp_list, dtype=torch.float32, device=device)
+                b_advantages = torch.as_tensor(
+                    np.concatenate(flat_adv_list), dtype=torch.float32, device=device
+                )
+                b_ret_coop = torch.as_tensor(
+                    np.concatenate(flat_ret_c_list), dtype=torch.float32, device=device
+                )
+                b_ret_comp = torch.as_tensor(
+                    np.concatenate(flat_ret_k_list), dtype=torch.float32, device=device
+                )
+                b_v_coop = torch.as_tensor(flat_vc_list, dtype=torch.float32, device=device)
+                b_v_comp = torch.as_tensor(flat_vk_list, dtype=torch.float32, device=device)
+            else:
+                assert sync_env is not None
+                obs_buf: dict[str, torch.Tensor] = {
+                    k: torch.zeros((cfg.num_steps, *v.shape), dtype=v.dtype, device=device)
+                    for k, v in next_obs_sync.items()
+                }
+                actions_buf = torch.zeros(
+                    (cfg.num_steps, cfg.num_envs), dtype=torch.long, device=device
+                )
+                logprobs_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+                coop_rewards_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+                comp_rewards_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+                dones_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+                v_coop_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+                v_comp_buf = torch.zeros((cfg.num_steps, cfg.num_envs), device=device)
+
+                for step in range(cfg.num_steps):
+                    global_step += cfg.num_envs * world_size
+                    for k in obs_keys:
+                        obs_buf[k][step] = next_obs_sync[k]
+                    dones_buf[step] = next_done_sync
+
+                    with torch.no_grad(), _autocast():
+                        action, logprob, _, v_coop, v_comp, _ = (
+                            policy.get_action_and_detailed_values(next_obs_sync)
+                        )
+                    actions_buf[step] = action
+                    logprobs_buf[step] = logprob
+                    v_coop_buf[step] = v_coop
+                    v_comp_buf[step] = v_comp
+
+                    obs_np, rewards_np, terms_np, truncs_np, infos = sync_env.step(
+                        action.cpu().numpy()
+                    )
+                    dones_np = np.logical_or(terms_np, truncs_np)
+                    ep_returns_running += rewards_np
+
+                    coop_step = np.empty(cfg.num_envs, dtype=np.float32)
+                    comp_step = np.empty(cfg.num_envs, dtype=np.float32)
+                    for idx, done_flag in enumerate(dones_np):
+                        step_info = (
+                            infos[idx].get("final_info", infos[idx]) if done_flag else infos[idx]
+                        )
+                        c_r = float(step_info.get("coop_reward", rewards_np[idx]))
+                        k_r = float(step_info.get("comp_reward", 0.0))
+                        coop_step[idx] = c_r
+                        comp_step[idx] = k_r
+                        if done_flag:
+                            completed_returns.append(float(ep_returns_running[idx]))
+                            ep_returns_running[idx] = 0.0
+                            win_int = 1 if step_info.get("victory") else 0
+                            rounds_p = int(step_info.get("rounds_passed", 0))
+                            share_v = float(step_info.get("boss_damage_share", 0.0))
+                            mvp_int = 1 if step_info.get("is_boss_mvp") else 0
+                            completed_rounds.append(rounds_p)
+                            completed_wins.append(win_int)
+                            stage_wins.append(win_int)
+                            completed_shares.append(share_v)
+                            completed_mvps.append(mvp_int)
+
+                    coop_rewards_buf[step] = torch.as_tensor(coop_step, device=device)
+                    comp_rewards_buf[step] = torch.as_tensor(comp_step, device=device)
+                    next_obs_sync = obs_numpy_to_torch(obs_np, device)
+                    next_done_sync = torch.as_tensor(dones_np.astype(np.float32), device=device)
 
                 with torch.no_grad(), _autocast():
-                    action, logprob, _, v_coop, v_comp, _ = policy.get_action_and_detailed_values(
-                        next_obs
-                    )
-                actions_buf[step] = action
-                logprobs_buf[step] = logprob
-                v_coop_buf[step] = v_coop
-                v_comp_buf[step] = v_comp
+                    _, next_v_coop, next_v_comp, _ = policy.forward_detailed(next_obs_sync)
+                adv_coop, ret_coop = _compute_gae(
+                    coop_rewards_buf,
+                    v_coop_buf,
+                    dones_buf,
+                    next_v_coop,
+                    next_done_sync,
+                    cfg.gamma,
+                    cfg.gae_lambda,
+                )
+                adv_comp, ret_comp = _compute_gae(
+                    comp_rewards_buf,
+                    v_comp_buf,
+                    dones_buf,
+                    next_v_comp,
+                    next_done_sync,
+                    cfg.gamma,
+                    cfg.gae_lambda,
+                )
+                advantages = adv_coop + adv_comp
 
-                obs_np, rewards_np, terms_np, truncs_np, infos = vec_env.step(action.cpu().numpy())
-                dones_np = np.logical_or(terms_np, truncs_np)
-                ep_returns_running += rewards_np
+                b_obs = {k: obs_buf[k].reshape((-1, *obs_buf[k].shape[2:])) for k in obs_keys}
+                b_actions = actions_buf.reshape(-1)
+                b_logprobs = logprobs_buf.reshape(-1)
+                b_advantages = advantages.reshape(-1)
+                b_ret_coop = ret_coop.reshape(-1)
+                b_ret_comp = ret_comp.reshape(-1)
+                b_v_coop = v_coop_buf.reshape(-1)
+                b_v_comp = v_comp_buf.reshape(-1)
 
-                coop_step = np.empty(cfg.num_envs, dtype=np.float32)
-                comp_step = np.empty(cfg.num_envs, dtype=np.float32)
-                for idx, done_flag in enumerate(dones_np):
-                    step_info: dict[str, Any] = (
-                        infos[idx].get("final_info", infos[idx]) if done_flag else infos[idx]
-                    )
-                    c_r = float(step_info.get("coop_reward", rewards_np[idx]))
-                    k_r = float(step_info.get("comp_reward", 0.0))
-                    coop_step[idx] = c_r
-                    comp_step[idx] = k_r
-                    if done_flag:
-                        completed_returns.append(float(ep_returns_running[idx]))
-                        ep_returns_running[idx] = 0.0
-                        win_int = 1 if step_info.get("victory") else 0
-                        completed_rounds.append(int(step_info.get("rounds_passed", 0)))
-                        completed_wins.append(win_int)
-                        stage_wins.append(win_int)
-                        completed_shares.append(float(step_info.get("boss_damage_share", 0.0)))
-                        completed_mvps.append(1 if step_info.get("is_boss_mvp") else 0)
-
-                coop_rewards_buf[step] = torch.as_tensor(coop_step, device=device)
-                comp_rewards_buf[step] = torch.as_tensor(comp_step, device=device)
-                next_obs = obs_numpy_to_torch(obs_np, device)
-                next_done = torch.as_tensor(dones_np.astype(np.float32), device=device)
-
-            # Decoupled Dual-Head GAE
-            with torch.no_grad(), _autocast():
-                _, next_v_coop, next_v_comp, _ = policy.forward_detailed(next_obs)
-            adv_coop, ret_coop = _compute_gae(
-                coop_rewards_buf,
-                v_coop_buf,
-                dones_buf,
-                next_v_coop,
-                next_done,
-                cfg.gamma,
-                cfg.gae_lambda,
-            )
-            adv_comp, ret_comp = _compute_gae(
-                comp_rewards_buf,
-                v_comp_buf,
-                dones_buf,
-                next_v_comp,
-                next_done,
-                cfg.gamma,
-                cfg.gae_lambda,
-            )
-            advantages = adv_coop + adv_comp
-
-            b_obs = {k: obs_buf[k].reshape((-1, *obs_buf[k].shape[2:])) for k in obs_keys}
-            b_actions = actions_buf.reshape(-1)
-            b_logprobs = logprobs_buf.reshape(-1)
-            b_advantages = advantages.reshape(-1)
-            b_ret_coop = ret_coop.reshape(-1)
-            b_ret_comp = ret_comp.reshape(-1)
-            b_v_coop = v_coop_buf.reshape(-1)
-            b_v_comp = v_comp_buf.reshape(-1)
-
-            mb_size = min(cfg.minibatch_size, batch_size)
-            inds = np.arange(batch_size)
+            n_samples = int(b_actions.shape[0])
+            mb_size = min(cfg.minibatch_size, n_samples)
+            inds = np.arange(n_samples)
             pg_loss_val = 0.0
             v_loss_val = 0.0
             ent_val = 0.0
             aux_val = 0.0
 
-            policy.train()
+            model.train()
             for _ in range(cfg.update_epochs):
                 np.random.shuffle(inds)
-                for start in range(0, batch_size, mb_size):
+                for start in range(0, n_samples, mb_size):
                     mb_inds = inds[start : start + mb_size]
                     mb_obs = {k: b_obs[k][mb_inds] for k in obs_keys}
                     with _autocast():
-                        _, new_logprob, entropy, new_vc, new_vk, moe_aux = (
-                            policy.get_action_and_detailed_values(mb_obs, b_actions[mb_inds])
-                        )
+                        # Route through DDP-wrapped `model.forward` so gradient hooks fire.
+                        masked_logits, new_vc, new_vk, moe_aux = model(mb_obs, detailed=True)
+                        dist_cat = Categorical(logits=masked_logits)
+                        new_logprob = dist_cat.log_prob(b_actions[mb_inds])  # type: ignore[no-untyped-call]
+                        entropy = dist_cat.entropy()  # type: ignore[no-untyped-call]
+
                         log_ratio = new_logprob - b_logprobs[mb_inds]
                         ratio = log_ratio.exp()
 
@@ -432,7 +724,7 @@ def train_masked_ppo(
                         )
 
                     optimizer.zero_grad()
-                    loss.backward()  # type: ignore[no-untyped-call]
+                    loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
                     optimizer.step()
 
@@ -441,8 +733,11 @@ def train_masked_ppo(
                     ent_val = float(entropy_loss.item())
                     aux_val = float(moe_aux.item())
 
-            # Auto-Curriculum promotion synchronized across DDP ranks
-            if cfg.enable_curriculum and stage_idx < len(curriculum_stages) - 1:
+            if (
+                cfg.enable_curriculum
+                and not cfg.enable_multi_env
+                and stage_idx < len(curriculum_stages) - 1
+            ):
                 cur_stage = curriculum_stages[stage_idx]
                 promote_flag = 0
                 if (
@@ -474,17 +769,27 @@ def train_masked_ppo(
                     float(np.mean(completed_shares[-20:])) * 100.0 if completed_shares else 0.0
                 )
                 mvp_r = float(np.mean(completed_mvps[-20:])) * 100.0 if completed_mvps else 0.0
-                stage_label = (
-                    curriculum_stages[stage_idx].name
-                    if cfg.enable_curriculum
-                    else f"{active_mode.match_format.value}:{active_mode.difficulty.value}"
-                )
+                if cfg.enable_multi_env:
+                    stage_label = f"multi_env_p{multi_phase}"
+                elif cfg.enable_curriculum:
+                    stage_label = curriculum_stages[stage_idx].name
+                else:
+                    stage_label = f"{active_mode.match_format.value}:{active_mode.difficulty.value}"
+
+                ult_st = bucket_stats["ultimate"]
+                ult_extra = ""
+                if ult_st["wins"]:
+                    u_win = float(np.mean(ult_st["wins"][-20:])) * 100.0
+                    u_share = float(np.mean(ult_st["shares"][-20:])) * 100.0
+                    u_r = float(np.mean(ult_st["rounds"][-20:]))
+                    ult_extra = f" | ult_r={u_r:.2f} ult_win={u_win:.1f}% ult_share={u_share:.1f}%"
+
                 print(
                     f"[update {update}/{num_updates}] stage={stage_label} step={global_step} "
                     f"sps={sps:.1f} eps={len(completed_returns)} rounds={mean_r:.2f} "
-                    f"win={win_r:.1f}% share={share_r:.1f}% mvp={mvp_r:.1f}% "
-                    f"shaping={shaping_now:.2f} pg={pg_loss_val:.4f} vf={v_loss_val:.4f} "
-                    f"ent={ent_val:.3f} aux={aux_val:.3f}"
+                    f"win={win_r:.1f}% share={share_r:.1f}% mvp={mvp_r:.1f}%"
+                    f"{ult_extra} shaping={shaping_now:.2f} pg={pg_loss_val:.4f} "
+                    f"vf={v_loss_val:.4f} ent={ent_val:.3f} aux={aux_val:.3f}"
                 )
                 if writer is not None:
                     writer.add_scalar("perf/sps", sps, global_step)
@@ -498,6 +803,28 @@ def train_masked_ppo(
                     writer.add_scalar("loss/value_dual", v_loss_val, global_step)
                     writer.add_scalar("loss/entropy", ent_val, global_step)
                     writer.add_scalar("loss/moe_aux", aux_val, global_step)
+                    for b_name, st in bucket_stats.items():
+                        if st["wins"]:
+                            writer.add_scalar(
+                                f"game_{b_name}/mean_rounds",
+                                float(np.mean(st["rounds"][-20:])),
+                                global_step,
+                            )
+                            writer.add_scalar(
+                                f"game_{b_name}/win_rate_pct",
+                                float(np.mean(st["wins"][-20:])) * 100.0,
+                                global_step,
+                            )
+                            writer.add_scalar(
+                                f"game_{b_name}/boss_share_pct",
+                                float(np.mean(st["shares"][-20:])) * 100.0,
+                                global_step,
+                            )
+                            writer.add_scalar(
+                                f"game_{b_name}/mvp_rate_pct",
+                                float(np.mean(st["mvps"][-20:])) * 100.0,
+                                global_step,
+                            )
 
                 score_now = stage_idx * 100.0 + win_r + 0.5 * share_r + 0.5 * mean_r
                 if completed_returns and score_now > best_score:
@@ -526,16 +853,20 @@ def train_masked_ppo(
     finally:
         if writer is not None:
             writer.close()
-        vec_env.close()
+        if async_env is not None:
+            async_env.close()
+        if sync_env is not None:
+            sync_env.close()
         if use_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
     elapsed = max(1e-6, time.perf_counter() - started)
-    final_stage_name = (
-        curriculum_stages[stage_idx].name
-        if cfg.enable_curriculum
-        else f"{active_mode.match_format.value}:{active_mode.difficulty.value}"
-    )
+    if cfg.enable_multi_env:
+        final_stage_name = f"multi_env_p{multi_phase}"
+    elif cfg.enable_curriculum:
+        final_stage_name = curriculum_stages[stage_idx].name
+    else:
+        final_stage_name = f"{active_mode.match_format.value}:{active_mode.difficulty.value}"
     return TrainSummary(
         total_steps=global_step,
         updates=num_updates,

@@ -52,8 +52,24 @@ def test_adversarial_boss_share_reward_is_zero_sum_and_rewards_mvp_on_victory() 
     )
     # Competitive share + rank bonus must sum to 0.0 across all 4 seats
     assert sum(o.competitive_bonus for o in win.values()) == pytest.approx(0.0, abs=1e-6)
-    # Even 4th place in a victory beats being eliminated in defeat
-    assert win[3].terminal_reward >= 0.0
+    # Strict lexicographic priority: worst victory (0% share, 4th) beats best defeat
+    worst_win = compute_terminal_boss_rewards(
+        victory=True,
+        seat_boss_damages={0: 2_000_000.0, 1: 1_500_000.0, 2: 500_000.0, 3: 0.0},
+        seat_alive={0: True, 1: True, 2: True, 3: True},
+        boss_pool_max_hp=4_000_000.0,
+        cfg=cfg,
+    )[3]
+    best_defeat = compute_terminal_boss_rewards(
+        victory=False,
+        seat_boss_damages={0: 3_999_999.0, 1: 0.0, 2: 0.0, 3: 0.0},
+        seat_alive={0: True, 1: True, 2: True, 3: True},
+        boss_pool_max_hp=4_000_000.0,
+        cfg=cfg,
+    )[0]
+    assert cfg.lp_loss_penalty == 0.0
+    assert cfg.perfect_round_bonus == 0.0
+    assert worst_win.terminal_reward > best_defeat.terminal_reward + 2.0
 
 
 def test_adversarial_boss_share_handles_ties_fairly() -> None:
