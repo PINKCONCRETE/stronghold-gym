@@ -41,6 +41,8 @@ class ModeConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    game_version: str = "act3autochess@V3_1"
+    mode_id: str | None = None
     difficulty: DifficultyMode = DifficultyMode.ULTIMATE
     match_format: MatchFormat = MatchFormat.ALLIANCE
     num_seats: int = Field(default=4, ge=1, le=4)

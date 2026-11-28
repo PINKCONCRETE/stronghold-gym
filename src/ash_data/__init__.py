@@ -13,6 +13,7 @@ from ash_data.ir import (
     WaveSpec,
 )
 from ash_data.pipeline import compile_from_ir_sources, load_ir, save_ir
+from ash_data.stronghold_loader import load_stronghold_protocol_dir
 
 __all__ = [
     "BondSpec",
@@ -28,6 +29,7 @@ __all__ = [
     "compile_from_ir_sources",
     "diff_ir",
     "load_ir",
+    "load_stronghold_protocol_dir",
     "render_diff_markdown",
     "save_ir",
 ]

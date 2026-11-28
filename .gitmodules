@@ -1,0 +1,3 @@
+[submodule "third_party/stronghold-protocol"]
+	path = third_party/stronghold-protocol
+	url = https://github.com/sganggs/Stronghold-Protocol.git

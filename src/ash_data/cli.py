@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ash_data.diff import diff_ir, render_diff_markdown
 from ash_data.pipeline import compile_from_ir_sources, load_ir, save_ir
+from ash_data.stronghold_loader import load_stronghold_protocol_dir
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,6 +22,14 @@ def build_parser() -> argparse.ArgumentParser:
     compile_cmd.add_argument("--output", type=Path, required=True)
     compile_cmd.add_argument("--game-version", required=True)
     compile_cmd.add_argument("--source-commit", default="local")
+
+    sp_cmd = sub.add_parser(
+        "load-sp",
+        help="Compile a Stronghold-Protocol data directory into validated IR.",
+    )
+    sp_cmd.add_argument("--data-dir", type=Path, required=True)
+    sp_cmd.add_argument("--output", type=Path, required=True)
+    sp_cmd.add_argument("--game-version", default=None)
 
     diff_cmd = sub.add_parser("diff", help="Diff two compiled IR files and scan mechanic coverage.")
     diff_cmd.add_argument("--old-ir", type=Path, required=True)
@@ -39,6 +48,17 @@ def main(argv: list[str] | None = None) -> None:
         )
         save_ir(ir, args.output)
         print(f"Compiled IR for {ir.game_version} -> {args.output}")
+    elif args.command == "load-sp":
+        ir = load_stronghold_protocol_dir(
+            data_dir=args.data_dir,
+            game_version=args.game_version,
+        )
+        save_ir(ir, args.output)
+        print(
+            f"Loaded Stronghold-Protocol IR {ir.game_version} "
+            f"({len(ir.operators)} ops, {len(ir.enemies)} enemies, {len(ir.equips)} items) "
+            f"-> {args.output}"
+        )
     elif args.command == "diff":
         old_ir = load_ir(args.old_ir)
         new_ir = load_ir(args.new_ir)

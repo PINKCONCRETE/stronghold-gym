@@ -39,8 +39,8 @@ class NodeIpcBackend:
     ``server/sim/``) with ~0.5 GB RAM per worker process.
     """
 
-    def __init__(self, worker_script: Path, node_binary: str = "node") -> None:
-        self._worker_script = worker_script
+    def __init__(self, worker_script: Path | None = None, node_binary: str = "node") -> None:
+        self._worker_script = worker_script or default_rl_bridge_script()
         self._node_binary = node_binary
         self._proc: subprocess.Popen[str] | None = None
 
@@ -54,6 +54,7 @@ class NodeIpcBackend:
             [self._node_binary, str(self._worker_script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
         )
@@ -67,9 +68,13 @@ class NodeIpcBackend:
         proc.stdin.flush()
         raw_line = proc.stdout.readline()
         if not raw_line:
-            msg = "Node simulation worker terminated unexpectedly."
+            stderr_text = proc.stderr.read() if proc.stderr is not None else ""
+            msg = f"Node simulation worker terminated unexpectedly. stderr={stderr_text.strip()}"
             raise RuntimeError(msg)
         response: dict[str, Any] = json.loads(raw_line)
+        if "error" in response:
+            msg = f"Node worker error: {response['error']}"
+            raise RuntimeError(msg)
         return response
 
     def reset(
@@ -95,9 +100,20 @@ class NodeIpcBackend:
 
     def close(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
+            try:
+                if self._proc.stdin is not None:
+                    self._proc.stdin.write('{"cmd":"close"}\n')
+                    self._proc.stdin.flush()
+            except OSError:
+                pass
             self._proc.terminate()
             self._proc.wait(timeout=5)
         self._proc = None
+
+
+def default_rl_bridge_script() -> Path:
+    """Return the bundled Node.js headless RL bridge script path."""
+    return Path(__file__).resolve().parent / "node_worker" / "rl_bridge.mjs"
 
 
 class InMemoryMockBackend:
