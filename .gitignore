@@ -1,0 +1,50 @@
+# Python & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node & JS caches
+node_modules/
+.npm/
+
+# Local game data caches & compiled IR (NEVER commit official Hypergryph game data/assets)
+.cache/
+data/raw/
+data/compiled/
+assets/official/
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.webp
+
+# RL training artifacts & checkpoints
+runs/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+
+# Local secrets & configs
+.env
+.env.*
+local_config.yaml
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

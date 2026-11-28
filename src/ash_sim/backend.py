@@ -1,0 +1,187 @@
+"""Pluggable simulation backend protocol and Node.js IPC worker bridge."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, Protocol
+
+from ash_core.config import ModeConfig
+from ash_core.schema import ActionKind, GamePhase, StrongholdAction, StrongholdState
+
+
+class SimBackend(Protocol):
+    """Abstract headless backend decoupling RL loops from JS/Rust/Python sim internals."""
+
+    def reset(
+        self,
+        *,
+        seed: int,
+        mode: ModeConfig,
+    ) -> tuple[StrongholdState, dict[ActionKind, bool]]:
+        """Reset simulation episode with deterministic RNG seed."""
+
+    def step(
+        self,
+        action: StrongholdAction,
+    ) -> tuple[StrongholdState, float, bool, dict[ActionKind, bool], dict[str, Any]]:
+        """Advance simulation by one discrete decision step."""
+
+    def close(self) -> None:
+        """Release worker resources."""
+
+
+class NodeIpcBackend:
+    """JSON-line stdin/stdout IPC bridge to a headless Node.js deterministic sim worker.
+
+    Designed to host the UI-stripped deterministic core (e.g., ``Stronghold-Protocol``
+    ``server/sim/``) with ~0.5 GB RAM per worker process.
+    """
+
+    def __init__(self, worker_script: Path, node_binary: str = "node") -> None:
+        self._worker_script = worker_script
+        self._node_binary = node_binary
+        self._proc: subprocess.Popen[str] | None = None
+
+    def _ensure_started(self) -> subprocess.Popen[str]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        if not self._worker_script.exists():
+            msg = f"Node simulation worker script not found: {self._worker_script}"
+            raise FileNotFoundError(msg)
+        self._proc = subprocess.Popen(
+            [self._node_binary, str(self._worker_script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        return self._proc
+
+    def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
+        proc = self._ensure_started()
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        proc.stdin.write(json.dumps(payload) + "\n")
+        proc.stdin.flush()
+        raw_line = proc.stdout.readline()
+        if not raw_line:
+            msg = "Node simulation worker terminated unexpectedly."
+            raise RuntimeError(msg)
+        response: dict[str, Any] = json.loads(raw_line)
+        return response
+
+    def reset(
+        self,
+        *,
+        seed: int,
+        mode: ModeConfig,
+    ) -> tuple[StrongholdState, dict[ActionKind, bool]]:
+        resp = self._rpc({"cmd": "reset", "seed": seed, "mode": mode.model_dump()})
+        state = StrongholdState.model_validate(resp["state"])
+        mask = {ActionKind(k): bool(v) for k, v in resp["action_mask"].items()}
+        return state, mask
+
+    def step(
+        self,
+        action: StrongholdAction,
+    ) -> tuple[StrongholdState, float, bool, dict[ActionKind, bool], dict[str, Any]]:
+        resp = self._rpc({"cmd": "step", "action": action.model_dump()})
+        state = StrongholdState.model_validate(resp["state"])
+        mask = {ActionKind(k): bool(v) for k, v in resp["action_mask"].items()}
+        info: dict[str, Any] = resp.get("info", {})
+        return state, float(resp["reward"]), bool(resp["terminated"]), mask, info
+
+    def close(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+            self._proc.wait(timeout=5)
+        self._proc = None
+
+
+class InMemoryMockBackend:
+    """Fast deterministic stub backend used in M0 unit & invariant tests."""
+
+    def __init__(self) -> None:
+        self._mode = ModeConfig()
+        self._state = StrongholdState(round_index=1, gold=10, hp=20, team_hp_total=80)
+
+    def _mask_for(self, state: StrongholdState) -> dict[ActionKind, bool]:
+        return {
+            ActionKind.NOOP: True,
+            ActionKind.REFRESH_SHOP: state.gold >= 2 and state.phase == GamePhase.PREP,
+            ActionKind.UPGRADE_SHOP: state.gold >= state.upgrade_cost
+            and state.shop_level < 6
+            and state.phase == GamePhase.PREP,
+            ActionKind.START_BATTLE: state.phase == GamePhase.PREP,
+        }
+
+    def reset(
+        self,
+        *,
+        seed: int,
+        mode: ModeConfig,
+    ) -> tuple[StrongholdState, dict[ActionKind, bool]]:
+        _ = seed
+        self._mode = mode
+        self._state = StrongholdState(
+            round_index=1,
+            regulation_level=mode.regulation_level,
+            is_ultimate=mode.difficulty.value == "ultimate",
+            is_alliance=mode.match_format.value == "alliance",
+            phase=GamePhase.PREP,
+            is_boss_round=False,
+            gold=10,
+            shop_level=1,
+            upgrade_cost=4,
+            hp=20,
+            team_hp_total=20 * mode.num_seats,
+            remaining_seconds=mode.prep_seconds,
+        )
+        return self._state, self._mask_for(self._state)
+
+    def step(
+        self,
+        action: StrongholdAction,
+    ) -> tuple[StrongholdState, float, bool, dict[ActionKind, bool], dict[str, Any]]:
+        s = self._state
+        reward = 0.0
+        terminated = False
+
+        if action.kind == ActionKind.REFRESH_SHOP and s.gold >= 2:
+            s = s.model_copy(update={"gold": s.gold - 2})
+        elif (
+            action.kind == ActionKind.UPGRADE_SHOP and s.gold >= s.upgrade_cost and s.shop_level < 6
+        ):
+            s = s.model_copy(
+                update={
+                    "gold": s.gold - s.upgrade_cost,
+                    "shop_level": s.shop_level + 1,
+                    "upgrade_cost": s.upgrade_cost + 4,
+                }
+            )
+        elif action.kind == ActionKind.START_BATTLE:
+            next_round = s.round_index + 1
+            terminated = next_round > self._mode.total_rounds
+            reward = 1.0 if terminated else 0.1
+            s = s.model_copy(
+                update={
+                    "round_index": min(next_round, self._mode.total_rounds),
+                    "is_boss_round": next_round in (7, self._mode.total_rounds),
+                    "gold": s.gold + 6,
+                    "phase": GamePhase.MATCH_END if terminated else GamePhase.PREP,
+                }
+            )
+
+        self._state = s
+        return (
+            s,
+            reward,
+            terminated,
+            self._mask_for(s),
+            {"enemy_speed": self._mode.enemy_speed_multiplier(s.round_index)},
+        )
+
+    def close(self) -> None:
+        return None
