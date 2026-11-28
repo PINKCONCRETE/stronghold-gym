@@ -72,6 +72,7 @@ const PROF_INDEX = {
 const FACTION_KEYS = ['SPECIAL', 'FLY', 'TIMES', 'ELEMENT', 'DOT', 'INVISIBLE', 'REFLECTION'];
 
 const MAX_PREP_STEPS_PER_ROUND = 36;
+const MAX_BATTLE_HANDLER_ERRORS = 200;
 const NUM_BOND_SLOTS = 26;
 const NUM_SHOP_SLOTS = 5;
 const NUM_CHOICE_SLOTS = 64;
@@ -326,6 +327,20 @@ function createPhaseTickBattleClass(tickCfg, captureCfg) {
         this._captureRecFrame();
       }
       if (this.finished) this._finalizeRec();
+    }
+
+    _handlerError(label, owner, e, internal = false) {
+      super._handlerError(label, owner, e, internal);
+      // Upstream BattleHooks only caps `internal === true` errors; a recursive content-hook
+      // storm (e.g. hookDepth) can otherwise fire millions of times in one battle.
+      if (this.errorCount > MAX_BATTLE_HANDLER_ERRORS && !this.finished && !this._forcing) {
+        this._forcing = true;
+        try {
+          this.forceEnd('timeout');
+        } catch {
+          if (typeof this._hardFinish === 'function') this._hardFinish('timeout');
+        }
+      }
     }
 
     forceEnd(reason) {
@@ -1809,6 +1824,16 @@ function handleStep(msg) {
       battle_ticks_recorded: battleTickLog.slice(-4),
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
+      ...(match.simErrors > 0 && match.simErrorLog?.size
+        ? {
+            sim_error_samples: [...match.simErrorLog.values()].slice(0, 3).map((entry) => ({
+              label: String(entry.label || ''),
+              who: String(entry.who || ''),
+              message: String(entry.message || ''),
+              count: Number(entry.count || 0),
+            })),
+          }
+        : {}),
       ...(terminalByPid
         ? {
             seat_terminal_rewards: seatTerminalRewards,
