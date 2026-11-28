@@ -93,12 +93,14 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         controlled_seats: Sequence[int] = (0,),
         backend: NodeIpcBackend | None = None,
         strict_mask: bool = True,
+        include_viz: bool = False,
     ) -> None:
         super().__init__()
         self._mode = mode or ModeConfig()
         self._controlled_seats = tuple(controlled_seats)
         self._backend = backend or NodeIpcBackend()
         self._strict_mask = strict_mask
+        self._include_viz = include_viz
         self.action_space = spaces.Discrete(NUM_RICH_ACTIONS)
         self.observation_space = build_rich_obs_space()
         self._last_rich_mask: NDArray[np.int8] = np.zeros(NUM_RICH_ACTIONS, dtype=np.int8)
@@ -117,6 +119,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
                 "seed": effective_seed,
                 "mode": self._mode.model_dump(),
                 "controlled_seats": list(self._controlled_seats),
+                "include_viz": self._include_viz,
             }
         )
         obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])

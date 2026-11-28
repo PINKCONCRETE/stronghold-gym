@@ -77,6 +77,7 @@ let prepStepsBySeat = new Map();
 let lastDigestBySeat = new Map();
 let commandBlockedStateBySeat = new Map();
 let equipBlockedStateBySeat = new Map();
+let includeViz = false;
 let currentModeCfg = null;
 let battleTickLog = [];
 
@@ -627,6 +628,85 @@ function buildRichObservation(pid, kind) {
     teammateMask.push(1);
   }
 
+  const viz = includeViz
+    ? {
+        stage_id: String(match.stageId || ''),
+        boss_name: String(match.gd.boss(pub.bossId)?.name || pub.bossId || ''),
+        band_name: String(match.gd.band(own.bandId)?.name || own.bandId || ''),
+        tiles: [...ps.deployMap()].map(([key, terrain]) => {
+          const [r, c] = key.split(',').map(Number);
+          return [r, c, String(terrain)];
+        }),
+        shop: (own.shop?.slots || []).slice(0, 5).map((s, idx) => {
+          if (!s) return { slot: idx, empty: true };
+          const rec = s.kind === 'chess' ? match.gd.chess(s.id) : match.gd.item(s.id);
+          return {
+            slot: idx,
+            empty: false,
+            id: String(s.id),
+            name: String(rec?.name || s.id),
+            tier: Number(match.gd.tierOf(s.id) || rec?.tier || 1),
+            cost: Number(s.price || 0),
+            is_item: s.kind === 'item',
+            sold: Boolean(s.sold),
+            frozen: Boolean(s.frozen),
+          };
+        }),
+        bench: (own.hand || []).filter(Boolean).map((p, idx) => {
+          const rec = p.kind === 'chess' ? match.gd.chess(p.id) : match.gd.item(p.id);
+          return {
+            idx,
+            kind: p.kind,
+            name: String(rec?.name || p.id),
+            tier: Number(match.gd.tierOf(p.id) || 1),
+            golden: Boolean(rec?.isGolden),
+            prof: String(rec?.profession || ''),
+          };
+        }),
+        board: (own.board || []).filter(Boolean).map((p) => {
+          const rec = match.gd.chess(p.id);
+          return {
+            name: String(rec?.name || p.id),
+            tier: Number(match.gd.tierOf(p.id) || 1),
+            golden: Boolean(rec?.isGolden),
+            row: Number(p.row),
+            col: Number(p.col),
+            dir: String(p.dir || 'RIGHT').toUpperCase(),
+            prof: String(rec?.profession || ''),
+            items: (p.items || []).map((it) => String(match.gd.item(it.id)?.name || it.id)),
+          };
+        }),
+        bonds: (own.bonds || [])
+          .filter((b) => b && Number(b.count || 0) > 0)
+          .map((b) => ({
+            name: String(match.gd.bond(b.bondId)?.name || b.bondId),
+            count: Number(b.count || 0),
+            tier: Number(b.tier || 0),
+            layers: Number(b.layers || 0),
+          }))
+          .sort((a, b) => b.tier - a.tier || b.count - a.count)
+          .slice(0, 8),
+        choices: optionActions.map((a, idx) => ({
+          idx,
+          text: String(a.text || a.id),
+        })),
+        players: (pub.players || []).map((pl) => ({
+          seat: Number(pl.seat || 0),
+          name: String(pl.name || pl.playerId),
+          is_self: pl.playerId === pid,
+          band: String(match.gd.band(pl.bandId)?.name || pl.bandId || '-'),
+          lp: Math.max(0, Number(pl.lp || 0)),
+          alive: Boolean(pl.alive),
+          level: Number(pl.level || 1),
+          units: Number(pl.deployCount || 0),
+          bonds: (pl.bonds || [])
+            .filter((b) => b && Number(b.tier || 0) > 0)
+            .map((b) => String(match.gd.bond(b.bondId)?.name || b.bondId))
+            .slice(0, 3),
+        })),
+      }
+    : null;
+
   return {
     state,
     legacyMask,
@@ -642,6 +722,7 @@ function buildRichObservation(pid, kind) {
       teammate_tokens: teammateTokens,
       teammate_mask: teammateMask,
     },
+    viz,
     actionsCount: actions.length,
   };
 }
@@ -794,6 +875,7 @@ function handleReset(msg) {
   prepStepsBySeat = new Map();
   commandBlockedStateBySeat = new Map();
   equipBlockedStateBySeat = new Map();
+  includeViz = Boolean(msg.include_viz);
   battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
@@ -880,6 +962,7 @@ function handleReset(msg) {
       legal_intents_count: obs.actionsCount,
       boss_fps: Number(currentModeCfg?.tick_rate?.boss_fps ?? 20),
       normal_fps: Number(currentModeCfg?.tick_rate?.normal_fps ?? 30),
+      ...(obs.viz ? { viz: obs.viz } : {}),
     },
   };
 }
@@ -947,6 +1030,7 @@ function handleStep(msg) {
       battle_ticks_recorded: battleTickLog.slice(-4),
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
+      ...(obs.viz ? { viz: obs.viz } : {}),
     },
   };
 }
