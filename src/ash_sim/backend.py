@@ -77,6 +77,10 @@ class NodeIpcBackend:
             raise RuntimeError(msg)
         return response
 
+    def rpc_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Public raw JSON-line RPC call for rich-tensor and multi-seat environments."""
+        return self._rpc(payload)
+
     def reset(
         self,
         *,

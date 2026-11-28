@@ -11,3 +11,4 @@
 | M-05 | 同盟模拟限时与轮选 | 休整期 **70 秒**；机变阶段 **6 选 1**，4 人顺位轮选（首人 **30 秒**，其余 **16 秒**） | `ash_core.config` + `arknights_harness.base.timer_guard` | 已在双仓库契约中对齐 |
 | M-06 | 同盟联防与最终领袖轮 | 非完美作战触发未失守队友进入**联防阶段**（联防不叠盟约层数）；最终领袖轮全队目标生命**合并** | `ash_sim.env` / Node 后端 | 待 M2 接入无头 Node 后端后补全联防回归单测 |
 | M-07 | 共享卡池与装备二合一 | 联机高星干员共享卡池（买断扣减、售出/战败回流）；每名干员最多佩戴 **2 件装备**，2 件同名初始装备自动合并进阶 | `ash_data.ir` + `ash_sim` | 已建 Schema 校验，待对接版本卡池生成表 |
+| M-08 | 上游 V3_1 干员技能异常 | 实测 `act3autochess@V3_1` `coop ABYSS` seed=7 下游运行发现上游引擎 `chess_char_2_10_a` 在 `skill.onTick` 报 `Cannot read properties of undefined (reading 'init')`（原生 `legacy` 同样触发，Battle 异常隔离捕获未崩溃） | `third_party/stronghold-protocol` | 已复现记录，后续跟踪上游修复或在补丁层隔离 |

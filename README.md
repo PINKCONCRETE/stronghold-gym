@@ -21,17 +21,27 @@
 ## 快速开始
 
 ```bash
-# 安装核心与开发检查工具（无头 Linux 训练机与 Windows 本机通用）
+# 1. 安装核心、数据管线、仿真与开发检查工具
 uv sync --extra sim --extra data --extra dev
 
-# 如需 PyTorch 训练环境
-uv sync --extra sim --extra data --extra rl --extra dev
+# 2. 安装 PyTorch（Windows RTX 4060 或 Linux 4x B20Z 均建议使用对应 CUDA 源）
+uv pip install torch --index-url https://download.pytorch.org/whl/cu128
 
-# 检查本机 / 训练机算力（CPU/RAM、Node.js、RTX 4060 或 4x B20Z CUDA 兼容性）
+# 3. 检查本机 / 训练机算力（CPU/RAM、Node.js、RTX 4060 或 4x B20Z CUDA 兼容性）
 uv run ash-check-compute
 
-# 运行代码审查门禁与全部单测
+# 4. 评测 Random vs Heuristic 基线（《卫戍协议·规程·序列Ⅰ》4 人终极同盟模拟，常规 30 帧 / Boss 20 帧）
+uv run ash-bench --game-version act3autochess@V3_1 --difficulty ultimate --match-format alliance --seeds 5
+
+# 5. 本机 RTX 4060 启动 Entity Transformer + Masked PPO 训练（并行 Node.js 无头仿真池）
+uv run ash-train --num-envs 8 --num-steps 64 --total-timesteps 200000 --boss-fps 20
+
+# 6. 4x B20Z Linux 多卡服务器启动 PyTorch DDP 训练（每张卡配 16 个 CPU Node worker，共 64 路并发对局）
+torchrun --nproc_per_node=4 -m ash_rl.train --num-envs 16 --num-steps 128 --minibatch-size 256 --total-timesteps 5000000 --boss-fps 20 --boss-jitter
+
+# 7. 运行代码审查门禁与全部单测
 uv run ruff check src tests
+uv run ruff format --check src tests
 uv run mypy src tests
 uv run pytest
 ```

@@ -1,6 +1,12 @@
 #!/usr/bin/env node
-// Headless Node.js NDJSON IPC bridge driving Stronghold-Protocol's deterministic engine
-// (server/sim/ + server/match/) directly for Python Gymnasium/PettingZoo RL workers.
+// Headless Node.js NDJSON IPC bridge (v2) driving Stronghold-Protocol's deterministic engine
+// (server/sim/ + server/match/) directly for Python Gymnasium & PettingZoo RL workers.
+//
+// Features:
+//   - Supports both legacy 11-action compatibility mode and rich 44-action entity mode
+//   - Zero-intrusion PhaseTickBattle subclass: 30 FPS normal/unite + configurable 20 FPS Boss/Hidden
+//   - Regulation commands (g.command), 4 spatial layout variants, explicit slot buy/sell/deploy
+//   - Multi-seat control (1..4 seats for PettingZoo Alliance MARL) alongside built-in AI teammates
 //
 // License: GNU GPL-3.0-or-later (derived integration over sganggs/Stronghold-Protocol).
 
@@ -18,29 +24,85 @@ const { Match } = await import(modUrl('server/match/Match.js'));
 const { VirtualScheduler } = await import(modUrl('server/match/scheduler.js'));
 const { getVersionData } = await import(modUrl('server/data.js'));
 const { aiDigest } = await import(modUrl('server/match/aiDigest.js'));
+const { Battle } = await import(modUrl('server/sim/Battle.js'));
+const {
+  arrange,
+  botUseCommand,
+  equipItems,
+  LAYOUT_PARAMS,
+  planLayout,
+  REHEARSAL_VARIANTS,
+} = await import(modUrl('server/match/bot.js'));
+const { commandSkill } = await import(modUrl('server/match/bandCommands.js'));
 const { officialModeId } = await import(modUrl('shared/versions.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 
 const DIR_MAP = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' };
-
 const DIFF_MAP = {
   standard: 'FUNNY',
   hazard: 'NORMAL',
   extreme: 'HARD',
   ultimate: 'ABYSS',
 };
+const PROF_INDEX = {
+  PIONEER: 1,
+  WARRIOR: 2,
+  TANK: 3,
+  SNIPER: 4,
+  CASTER: 5,
+  MEDIC: 6,
+  SUPPORT: 7,
+  SPECIAL: 8,
+};
 
 const SILENT_LOG = { info() {}, debug() {}, warn() {}, error() {} };
+const MAX_PREP_STEPS_PER_ROUND = 36;
+const NUM_RICH_ACTIONS = 44;
+
+// Four deterministic spatial layout presets: balanced, front-hold, kill-zone, boss-burst
+const LAYOUT_PRESETS = [
+  LAYOUT_PARAMS,
+  REHEARSAL_VARIANTS?.[1] || { ...LAYOUT_PARAMS, hold: 8, secondHold: 2 },
+  REHEARSAL_VARIANTS?.[2] || { ...LAYOUT_PARAMS, kill: 4, hold: 2 },
+  REHEARSAL_VARIANTS?.[3] || { ...LAYOUT_PARAMS, kill: 6, healHold: 2 },
+];
 
 let match = null;
 let summary = null;
-let controlledId = 'p_0';
-let lastRound = 1;
-let lastLp = 28;
-let lastDigest = null;
+let controlledIds = ['p_0'];
+let activePlayerId = 'p_0';
+let lastRoundBySeat = new Map();
+let lastLpBySeat = new Map();
+let prepStepsBySeat = new Map();
+let lastDigestBySeat = new Map();
 let currentModeCfg = null;
-let stepInPrep = 0;
-const MAX_PREP_STEPS_PER_ROUND = 40;
+let battleTickLog = [];
+
+function createPhaseTickBattleClass(tickCfg) {
+  const normalFps = Math.max(10, Math.min(60, Number(tickCfg?.normal_fps ?? 30)));
+  const bossFps = Math.max(10, Math.min(60, Number(tickCfg?.boss_fps ?? 20)));
+  const enableJitter = Boolean(tickCfg?.enable_boss_frame_drop_jitter);
+  const jitterMin = Math.max(5, Math.min(bossFps, Number(tickCfg?.jitter_min_fps ?? 15)));
+
+  return class PhaseTickBattle extends Battle {
+    constructor(opts = {}) {
+      super(opts);
+      const isBoss = this.kind === 'boss' || this.kind === 'hidden';
+      let effectiveFps = isBoss ? bossFps : normalFps;
+      if (isBoss && enableJitter && this.rng) {
+        const span = Math.max(1, bossFps - jitterMin + 1);
+        effectiveFps = jitterMin + Math.floor(this.rng() * span);
+      }
+      this.dt = 1 / effectiveFps;
+      this.effectiveFps = effectiveFps;
+      battleTickLog.push({
+        round: this.round,
+        kind: this.kind,
+        fps: effectiveFps,
+      });
+    }
+  };
+}
 
 function mapPhase(m, kind) {
   if (summary) return 'match_end';
@@ -54,43 +116,54 @@ function mapPhase(m, kind) {
 }
 
 function decisionKind(m, ps) {
-  if (!m || !ps || summary) return null;
+  if (!m || !ps || summary || !ps.alive) return null;
   if (m.phase === PHASE.BAND_DRAFT && m.draftTurn() === ps.playerId) return 'band';
   if (m.phase === PHASE.SP_DRAFT && m.spTurn() === ps.playerId) return 'card';
   if (m.phase === PHASE.PREP && ps.alive && !ps.ready) return 'prep';
   return null;
 }
 
-function advanceUntilDecision(maxVirtualSteps = 500000) {
+function advanceUntilDecision(maxVirtualSteps = 600000) {
   if (!match) return null;
-  const p0 = match.players.get(controlledId);
   for (let i = 0; i < maxVirtualSteps; i++) {
-    if (summary || !p0 || !p0.alive) return null;
+    if (summary) return null;
 
-    if (match.phase === PHASE.INFO_CHECK && !p0.infoReady) {
-      if (match.bondChoice?.picked === null) {
-        match.handle(controlledId, {
-          t: 'g.bondGroup',
-          idx: 0,
-          setupRevision: match.setupRevision,
-        });
-      }
-      match.handle(controlledId, {
-        t: 'g.infoReady',
-        setupRevision: match.setupRevision,
-      });
-    } else if (match.phase === PHASE.CUSTOM_CHECK && p0.diyBring == null) {
-      if (typeof match._diyChoice === 'function') {
-        match.handle(controlledId, { t: 'g.diyBring', slots: match._diyChoice(p0) });
+    // Auto-handle boilerplate setup confirmations for every controlled seat
+    for (const pid of controlledIds) {
+      const ps = match.players.get(pid);
+      if (!ps || !ps.alive) continue;
+      if (match.phase === PHASE.INFO_CHECK && !ps.infoReady) {
+        if (match.bondChoice?.picked === null) {
+          match.handle(pid, {
+            t: 'g.bondGroup',
+            idx: 0,
+            setupRevision: match.setupRevision,
+          });
+        }
+        match.handle(pid, { t: 'g.infoReady', setupRevision: match.setupRevision });
+      } else if (match.phase === PHASE.CUSTOM_CHECK && ps.diyBring == null) {
+        if (typeof match._diyChoice === 'function') {
+          match.handle(pid, { t: 'g.diyBring', slots: match._diyChoice(ps) });
+        }
       }
     }
 
-    const kind = decisionKind(match, p0);
-    if (kind) {
-      if (kind === 'prep' && match.round !== lastRound) {
-        stepInPrep = 0;
+    // Return the first controlled seat that has a pending decision
+    for (const pid of controlledIds) {
+      const ps = match.players.get(pid);
+      const kind = decisionKind(match, ps);
+      if (kind) {
+        activePlayerId = pid;
+        const prevRound = lastRoundBySeat.get(pid) ?? 1;
+        if (kind === 'prep' && match.round !== prevRound) {
+          prepStepsBySeat.set(pid, 0);
+        }
+        return { playerId: pid, kind };
       }
-      return kind;
+    }
+
+    if (controlledIds.every((pid) => !match.players.get(pid)?.alive)) {
+      return null;
     }
 
     if (!match.sched.runNext()) break;
@@ -98,44 +171,190 @@ function advanceUntilDecision(maxVirtualSteps = 500000) {
   return null;
 }
 
-function buildMaskAndDigest(kind) {
-  const p0 = match.players.get(controlledId);
+function hashId(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000.0;
+}
+
+function buildOptionIntents(kind, actions) {
+  if (kind === 'band') {
+    return actions.filter((a) => a.intent?.t === 'g.band').slice(0, 6);
+  }
+  if (kind === 'card') {
+    return actions.filter((a) => a.intent?.t === 'g.choice').slice(0, 6);
+  }
+  const choices = actions.filter(
+    (a) =>
+      a.intent?.t === 'g.reward' || a.intent?.t === 'g.choice' || a.intent?.t === 'g.offer'
+  );
+  return choices.slice(0, 6);
+}
+
+function canUseRegulationCommand(ps) {
+  try {
+    if (!ps?.command || match.phase !== PHASE.PREP) return false;
+    const skill = commandSkill(ps);
+    if (!skill) return false;
+    const rec = ps.command.records?.[skill.effectId];
+    if (!rec) return false;
+    if (skill.limitType === 'ROUND_RESET' && rec.used >= (skill.limitCnt || 1)) return false;
+    if (skill.limitType === 'ALL_LIMIT' && rec.totalUsed >= (skill.limitCnt || 1)) return false;
+    if (rec.readyRound && match.round < rec.readyRound) return false;
+    if ((rec.currentCost ?? skill.cost ?? 0) > ps.funds) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applyLayoutVariant(m, ps, variantIdx) {
+  try {
+    if (variantIdx === 0) {
+      arrange(m, ps);
+      return { ok: true };
+    }
+    const preset = LAYOUT_PRESETS[variantIdx] || LAYOUT_PARAMS;
+    const pieces = [...ps.allChess()];
+    if (!pieces.length) return { ok: false, error: 'NO_UNITS' };
+    const plan = planLayout(m, ps, pieces, preset);
+    if (!plan || !plan.size) {
+      arrange(m, ps);
+      return { ok: true };
+    }
+    // Clear existing board slots into hand if room permits, then apply planned coordinates
+    for (const [uid, entry] of plan.entries()) {
+      const target = entry && typeof entry === 'object' ? entry : null;
+      if (!target || !Number.isInteger(target.row) || !Number.isInteger(target.col)) continue;
+      m.handle(ps.playerId, {
+        t: 'g.move',
+        uid,
+        to: { area: 'board', row: target.row, col: target.col },
+        dir: target.dir || 'RIGHT',
+      });
+    }
+    return { ok: true };
+  } catch {
+    try {
+      arrange(m, ps);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'LAYOUT_FAILED' };
+    }
+  }
+}
+
+function buildRichObservation(pid, kind) {
+  const ps = match.players.get(pid);
   const pub = match.publicView();
-  const own = p0.privateView();
-  const digest = kind ? aiDigest(match, p0, kind, pub, own) : null;
-  lastDigest = digest;
+  const own = ps.privateView();
+  const digest = kind ? aiDigest(match, ps, kind, pub, own) : null;
+  lastDigestBySeat.set(pid, digest);
 
   const actions = digest?.actions || [];
+  const stepInPrep = prepStepsBySeat.get(pid) ?? 0;
+  const allowPrepEdit = kind === 'prep' && stepInPrep < MAX_PREP_STEPS_PER_ROUND;
   const hasType = (t) => actions.some((a) => a.intent?.t === t);
 
-  const mask = {
-    noop: true,
-    refresh_shop: kind === 'prep' && hasType('g.refresh') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    upgrade_shop: kind === 'prep' && hasType('g.levelUp') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    toggle_freeze: kind === 'prep' && hasType('g.freeze') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    buy_slot: kind === 'prep' && hasType('g.buy') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    sell_unit: kind === 'prep' && hasType('g.sell') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    equip_item: kind === 'prep' && hasType('g.equip') && stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    deploy_unit:
-      kind === 'prep' &&
-      actions.some((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'board') &&
-      stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    retreat_unit:
-      kind === 'prep' &&
-      actions.some((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'hand') &&
-      stepInPrep < MAX_PREP_STEPS_PER_ROUND,
-    pick_adaptation:
-      (kind === 'band' && hasType('g.band')) ||
-      (kind === 'card' && hasType('g.choice')) ||
-      (kind === 'prep' && (hasType('g.reward') || hasType('g.choice') || hasType('g.offer'))),
-    start_battle: kind === 'prep' && (own.canReady || hasType('g.ready')),
-  };
-
-  // Ensure at least one progressing action is legal if prep is gated by reward/personalChoice
-  if (kind === 'prep' && !mask.start_battle && !mask.pick_adaptation) {
-    mask.start_battle = true;
+  const optionActions = buildOptionIntents(kind, actions);
+  const ownedBaseCounts = new Map();
+  const ownedBondCounts = new Map();
+  for (const b of own.bonds || []) {
+    if (b?.bondId) ownedBondCounts.set(b.bondId, Number(b.count || 0));
+  }
+  for (const p of [...(own.hand || []), ...(own.board || [])].filter(Boolean)) {
+    if (p.kind === 'chess') {
+      const base = match.gd.baseIdOf(p.id);
+      ownedBaseCounts.set(base, (ownedBaseCounts.get(base) || 0) + (match.gd.isGolden(p.id) ? 3 : 1));
+    }
   }
 
+  // ---- Legacy 11-action mask ----
+  const legacyMask = {
+    noop: true,
+    refresh_shop: allowPrepEdit && hasType('g.refresh'),
+    upgrade_shop: allowPrepEdit && hasType('g.levelUp'),
+    toggle_freeze: allowPrepEdit && hasType('g.freeze'),
+    buy_slot: allowPrepEdit && hasType('g.buy'),
+    sell_unit: allowPrepEdit && hasType('g.sell'),
+    equip_item: allowPrepEdit && hasType('g.equip'),
+    deploy_unit:
+      allowPrepEdit &&
+      actions.some((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'board'),
+    retreat_unit:
+      allowPrepEdit &&
+      actions.some((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'hand'),
+    pick_adaptation: optionActions.length > 0,
+    start_battle: kind === 'prep' && (own.canReady || hasType('g.ready')),
+  };
+  if (kind === 'prep' && !legacyMask.start_battle && !legacyMask.pick_adaptation) {
+    legacyMask.start_battle = true;
+  }
+
+  // ---- Rich 44-action mask ----
+  const richMask = new Array(NUM_RICH_ACTIONS).fill(0);
+  if (allowPrepEdit) {
+    for (let slot = 0; slot < 5; slot++) {
+      if (actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === slot)) {
+        richMask[slot] = 1;
+      }
+    }
+    if (hasType('g.refresh')) richMask[5] = 1;
+    if (hasType('g.levelUp')) richMask[6] = 1;
+    if (hasType('g.freeze')) richMask[7] = 1;
+
+    const handPieces = (own.hand || []).slice(0, 10);
+    for (let i = 0; i < handPieces.length; i++) {
+      const piece = handPieces[i];
+      if (!piece) continue;
+      if (actions.some((a) => (a.intent?.t === 'g.sell' || a.intent?.t === 'g.destroy') && a.intent.uid === piece.uid)) {
+        richMask[8 + i] = 1;
+      }
+    }
+    const boardPieces = (own.board || []).slice(0, 8);
+    for (let i = 0; i < boardPieces.length; i++) {
+      const piece = boardPieces[i];
+      if (!piece) continue;
+      if (actions.some((a) => a.intent?.t === 'g.sell' && a.intent.uid === piece.uid)) {
+        richMask[18 + i] = 1;
+      }
+    }
+    if (canUseRegulationCommand(ps)) richMask[32] = 1;
+    if (hasType('g.equip')) richMask[33] = 1;
+    if ((own.hand || []).some((p) => p?.kind === 'chess') || (own.board || []).length > 0) {
+      for (let v = 0; v < 4; v++) richMask[34 + v] = 1;
+    }
+    for (let i = 0; i < Math.min(5, handPieces.length); i++) {
+      const piece = handPieces[i];
+      if (
+        piece?.kind === 'chess' &&
+        actions.some(
+          (a) =>
+            a.intent?.t === 'g.move' &&
+            a.intent.uid === piece.uid &&
+            a.intent?.to?.area === 'board'
+        )
+      ) {
+        richMask[38 + i] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < Math.min(6, optionActions.length); i++) {
+    richMask[26 + i] = 1;
+  }
+  if (kind === 'prep' && (own.canReady || hasType('g.ready') || optionActions.length === 0)) {
+    richMask[43] = 1;
+  }
+  if (!richMask.some((x) => x === 1)) {
+    richMask[43] = 1;
+  }
+
+  // ---- Structured StrongholdState ----
   const shopSlots = (own.shop?.slots || []).slice(0, 5).map((s, idx) => ({
     slot_index: idx,
     entity_id: s?.id ?? null,
@@ -156,25 +375,26 @@ function buildMaskAndDigest(kind) {
     equipment_ids: (p.items || []).slice(0, 2).map((it) => String(it.id)),
   });
 
-  const benchUnits = (own.hand || [])
-    .filter((p) => p && p.kind === 'chess')
-    .map((p) => toOp(p, false));
-  const boardUnits = (own.board || [])
-    .filter((p) => p && p.kind === 'chess')
-    .map((p) => toOp(p, true));
-
+  const benchUnits = (own.hand || []).filter((p) => p && p.kind === 'chess').map((p) => toOp(p, false));
+  const boardUnits = (own.board || []).filter((p) => p && p.kind === 'chess').map((p) => toOp(p, true));
   const itemInventory = [
     ...(own.hand || []).filter((p) => p && p.kind === 'item'),
     ...(own.temp || []).filter((p) => p && p.kind === 'item'),
   ].map((p) => String(p.id));
 
   const activeBonds = {};
+  let maxBondTier = 0;
+  let totalLayers = 0;
   for (const b of own.bonds || []) {
-    if (b && b.bondId) activeBonds[String(b.bondId)] = Number(b.count || 0);
+    if (b?.bondId) {
+      activeBonds[String(b.bondId)] = Number(b.count || 0);
+      maxBondTier = Math.max(maxBondTier, Number(b.tier || 0));
+      totalLayers += Number(b.layers || 0);
+    }
   }
 
   const teammates = (pub.players || [])
-    .filter((pl) => pl.playerId !== controlledId)
+    .filter((pl) => pl.playerId !== pid)
     .map((pl) => ({
       seat_index: Number(pl.seat || 0),
       hp: Math.max(0, Number(pl.lp || 0)),
@@ -186,23 +406,18 @@ function buildMaskAndDigest(kind) {
     .filter((pl) => pl.alive)
     .reduce((acc, pl) => acc + Math.max(0, Number(pl.lp || 0)), 0);
 
-  const adaptationChoices =
-    kind === 'card'
-      ? (pub.sp?.cards || []).map((c) => String(c.id || c.name || c.idx))
-      : kind === 'band'
-        ? actions.filter((a) => a.intent?.t === 'g.band').map((a) => String(a.intent.bandId))
-        : [];
-
   const roundIndex = Math.max(1, Number(pub.round || 1));
   const bossRound = Number(match.gd.bossRound || 14);
+  const isBossRound = roundIndex >= bossRound;
+  const phaseName = mapPhase(match, kind);
 
   const state = {
     round_index: roundIndex,
     regulation_level: Number(currentModeCfg?.regulation_level ?? 20),
     is_ultimate: String(currentModeCfg?.difficulty || 'ultimate') === 'ultimate',
     is_alliance: String(currentModeCfg?.match_format || 'alliance') === 'alliance',
-    phase: mapPhase(match, kind),
-    is_boss_round: roundIndex >= bossRound,
+    phase: phaseName,
+    is_boss_round: isBossRound,
     gold: Math.max(0, Number(own.funds || 0)),
     shop_level: Math.max(1, Math.min(6, Number(own.shop?.level || 1))),
     upgrade_cost: Math.max(0, Number(own.shop?.upgradePrice || 0)),
@@ -216,84 +431,338 @@ function buildMaskAndDigest(kind) {
     board_units: boardUnits,
     item_inventory: itemInventory,
     active_bonds: activeBonds,
-    adaptation_choices: adaptationChoices,
+    adaptation_choices: optionActions.map((a) => String(a.text || a.id)),
     teammates,
   };
 
-  return { state, mask, actionsCount: actions.length };
+  // ---- Fixed-shape Entity Tensors (for Entity Transformer + Masked PPO) ----
+  const tickCfg = currentModeCfg?.tick_rate || {};
+  const effectiveFps = isBossRound ? Number(tickCfg.boss_fps ?? 20) : Number(tickCfg.normal_fps ?? 30);
+  const enemySpeedMul =
+    state.is_ultimate && roundIndex >= Number(currentModeCfg?.ultimate_speed_scale_from_round ?? 3)
+      ? Number(currentModeCfg?.ultimate_enemy_speed_multiplier ?? 1.15)
+      : 1.0;
+
+  const globalVec = [
+    roundIndex / 15.0,
+    isBossRound ? 1.0 : 0.0,
+    state.is_ultimate ? 1.0 : 0.0,
+    state.is_alliance ? 1.0 : 0.0,
+    phaseName === 'strategy_select' ? 1.0 : 0.0,
+    phaseName === 'adaptation_draft' ? 1.0 : 0.0,
+    phaseName === 'prep' ? 1.0 : 0.0,
+    phaseName === 'combat' ? 1.0 : 0.0,
+    phaseName === 'coop_defense' ? 1.0 : 0.0,
+    phaseName === 'match_end' ? 1.0 : 0.0,
+    Math.min(2.0, state.gold / 50.0),
+    state.shop_level / 6.0,
+    Math.min(2.0, state.upgrade_cost / 15.0),
+    Number(own.shop?.refreshPrice || 1) / 5.0,
+    own.shop?.frozen ? 1.0 : 0.0,
+    Math.min(2.0, state.hp / 45.0),
+    Math.min(2.0, teamHpTotal / 180.0),
+    boardUnits.length / 8.0,
+    state.deploy_limit / 8.0,
+    benchUnits.length / 10.0,
+    Math.min(1.0, itemInventory.length / 8.0),
+    Math.min(1.0, roundIndex / Math.max(1, bossRound)),
+    enemySpeedMul / 1.5,
+    effectiveFps / 30.0,
+    stepInPrep / MAX_PREP_STEPS_PER_ROUND,
+    (state.remaining_seconds || 0) / 70.0,
+    richMask[32], // can_use_command
+    optionActions.length > 0 ? 1.0 : 0.0,
+    own.shop?.rewardOffer ? 1.0 : 0.0,
+    Math.min(1.0, Object.keys(activeBonds).length / 10.0),
+    Math.min(1.0, maxBondTier / 4.0),
+    Math.min(2.0, totalLayers / 100.0),
+  ];
+
+  // shop_tokens: 5 x 16
+  const shopTokens = [];
+  const shopMask = [];
+  for (let i = 0; i < 5; i++) {
+    const s = own.shop?.slots?.[i];
+    if (!s || s.sold) {
+      shopTokens.push(new Array(16).fill(0.0));
+      shopMask.push(0);
+      continue;
+    }
+    const rec = s.kind === 'chess' ? match.gd.chess(s.id) : match.gd.item(s.id);
+    const tier = Number(match.gd.tierOf(s.id) || rec?.tier || 1);
+    const price = Number(s.price || 0);
+    const base = s.kind === 'chess' ? match.gd.baseIdOf(s.id) : s.id;
+    const ownedCopies = ownedBaseCounts.get(base) || 0;
+    const bonds = rec?.bonds || [];
+    const bondHits = bonds.reduce((acc, bId) => acc + (ownedBondCounts.get(bId) || 0), 0);
+    shopTokens.push([
+      1.0,
+      s.kind === 'item' ? 1.0 : 0.0,
+      s.frozen ? 1.0 : 0.0,
+      tier / 6.0,
+      price / 6.0,
+      price <= state.gold ? 1.0 : 0.0,
+      rec?.isGolden ? 1.0 : 0.0,
+      (PROF_INDEX[rec?.profession] || 0) / 8.0,
+      rec?.canHitFly ? 1.0 : 0.0,
+      rec?.position === 'RANGED' ? 1.0 : 0.0,
+      Math.min(1.0, ownedCopies / 3.0),
+      ownedCopies >= 2 ? 1.0 : 0.0, // completes merge!
+      Math.min(1.0, bondHits / 8.0),
+      bonds.length / 4.0,
+      hashId(base),
+      richMask[i],
+    ]);
+    shopMask.push(1);
+  }
+
+  // unit_tokens: 18 x 20 (0..9 bench, 10..17 board)
+  const unitTokens = [];
+  const unitMask = [];
+  const encodeUnit = (p, deployed, sellActionIdx) => {
+    if (!p) {
+      unitTokens.push(new Array(20).fill(0.0));
+      unitMask.push(0);
+      return;
+    }
+    const isChess = p.kind === 'chess';
+    const rec = isChess ? match.gd.chess(p.id) : match.gd.item(p.id);
+    const stats = rec?.stats || {};
+    const base = isChess ? match.gd.baseIdOf(p.id) : p.id;
+    const bonds = rec?.bonds || [];
+    const bondHits = bonds.reduce((acc, bId) => acc + (ownedBondCounts.get(bId) || 0), 0);
+    const dir = String(p.dir || 'RIGHT').toUpperCase();
+    unitTokens.push([
+      1.0,
+      isChess ? 1.0 : 0.0,
+      deployed ? 1.0 : 0.0,
+      Number(match.gd.tierOf(p.id) || 1) / 6.0,
+      rec?.isGolden ? 1.0 : 0.0,
+      ((p.items || []).length) / 2.0,
+      deployed && Number.isInteger(p.row) ? p.row / 15.0 : 0.0,
+      deployed && Number.isInteger(p.col) ? p.col / 15.0 : 0.0,
+      dir === 'RIGHT' ? 1.0 : 0.0,
+      dir === 'UP' ? 1.0 : 0.0,
+      dir === 'DOWN' ? 1.0 : 0.0,
+      dir === 'LEFT' ? 1.0 : 0.0,
+      Math.min(2.0, Number(stats.maxHp || 0) / 5000.0),
+      Math.min(2.0, Number(stats.atk || 0) / 1500.0),
+      Math.min(2.0, Number(stats.def || 0) / 1000.0),
+      Math.min(1.0, Number(stats.blockCnt || 0) / 4.0),
+      rec?.canHitFly ? 1.0 : 0.0,
+      Math.min(1.0, (ownedBaseCounts.get(base) || 0) / 3.0),
+      Math.min(1.0, bondHits / 8.0),
+      richMask[sellActionIdx] || 0,
+    ]);
+    unitMask.push(1);
+  };
+
+  for (let i = 0; i < 10; i++) encodeUnit(own.hand?.[i] || null, false, 8 + i);
+  for (let i = 0; i < 8; i++) encodeUnit(own.board?.[i] || null, true, 18 + i);
+
+  // choice_tokens: 6 x 12
+  const choiceTokens = [];
+  const choiceMask = [];
+  for (let i = 0; i < 6; i++) {
+    const act = optionActions[i];
+    if (!act) {
+      choiceTokens.push(new Array(12).fill(0.0));
+      choiceMask.push(0);
+      continue;
+    }
+    const t = act.intent?.t || '';
+    const card =
+      kind === 'card'
+        ? pub.sp?.cards?.find((c) => c.idx === act.intent?.idx)
+        : own.personalChoice?.cards?.[act.intent?.idx];
+    choiceTokens.push([
+      1.0,
+      t === 'g.band' ? 1.0 : 0.0,
+      t === 'g.choice' && kind === 'card' ? 1.0 : 0.0,
+      t === 'g.reward' ? 1.0 : 0.0,
+      t === 'g.choice' && kind === 'prep' ? 1.0 : 0.0,
+      t === 'g.offer' ? 1.0 : 0.0,
+      Number(card?.price || 0) / 10.0,
+      Number(card?.tier || 1) / 6.0,
+      Number(card?.killChance ?? 0.5),
+      card?.kind === 'bounty' ? 1.0 : 0.0,
+      hashId(act.text),
+      richMask[26 + i],
+    ]);
+    choiceMask.push(1);
+  }
+
+  // teammate_tokens: 3 x 10
+  const myBondSet = new Set(Object.keys(activeBonds));
+  const teammateTokens = [];
+  const teammateMask = [];
+  const otherPlayers = (pub.players || []).filter((pl) => pl.playerId !== pid).slice(0, 3);
+  for (let i = 0; i < 3; i++) {
+    const pl = otherPlayers[i];
+    if (!pl) {
+      teammateTokens.push(new Array(10).fill(0.0));
+      teammateMask.push(0);
+      continue;
+    }
+    const tBonds = (pl.bonds || []).map((b) => b.bondId).filter(Boolean);
+    const overlap = tBonds.filter((b) => myBondSet.has(b)).length;
+    teammateTokens.push([
+      1.0,
+      pl.alive ? 1.0 : 0.0,
+      Math.min(2.0, Number(pl.lp || 0) / 45.0),
+      Number(pl.level || 1) / 6.0,
+      Number(pl.deployCount || 0) / 8.0,
+      Math.min(1.0, tBonds.length / 6.0),
+      Math.min(1.0, overlap / 4.0),
+      Number(pl.pendingLp || 0) / 10.0,
+      Number(pl.uniteLeft || 0) / 10.0,
+      hashId(pl.bandId || ''),
+    ]);
+    teammateMask.push(1);
+  }
+
+  return {
+    state,
+    legacyMask,
+    richMask,
+    tensors: {
+      global_vec: globalVec,
+      shop_tokens: shopTokens,
+      shop_mask: shopMask,
+      unit_tokens: unitTokens,
+      unit_mask: unitMask,
+      choice_tokens: choiceTokens,
+      choice_mask: choiceMask,
+      teammate_tokens: teammateTokens,
+      teammate_mask: teammateMask,
+    },
+    actionsCount: actions.length,
+  };
 }
 
-function executeAction(action) {
-  const kind = decisionKind(match, match.players.get(controlledId));
-  if (!kind) return { ok: false, reason: 'no_decision_pending' };
+function executeRichAction(pid, actionId) {
+  const ps = match.players.get(pid);
+  const kind = decisionKind(match, ps);
+  if (!kind) return { ok: false, error: 'NO_DECISION' };
+  const actions = lastDigestBySeat.get(pid)?.actions || [];
+  const own = ps.privateView();
 
-  const actions = lastDigest?.actions || [];
-  const k = action.kind;
-  let intent = null;
+  if (kind === 'prep') {
+    prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
+  }
 
-  if (k === 'pick_adaptation') {
-    const preferred =
-      actions.find((a) => a.intent?.t === 'g.band') ||
-      actions.find((a) => a.intent?.t === 'g.choice') ||
-      actions.find((a) => a.intent?.t === 'g.reward') ||
-      actions.find((a) => a.intent?.t === 'g.offer');
-    intent = preferred?.intent ?? null;
-  } else if (k === 'buy_slot') {
-    const wanted = action.slot_index;
-    const matchSlot =
-      wanted != null
-        ? actions.find((a) => a.intent?.t === 'g.buy' && a.intent.slot === wanted)
-        : actions.find((a) => a.intent?.t === 'g.buy');
-    intent = matchSlot?.intent ?? null;
-  } else if (k === 'refresh_shop') {
-    intent = { t: 'g.refresh' };
-  } else if (k === 'upgrade_shop') {
-    intent = { t: 'g.levelUp' };
-  } else if (k === 'toggle_freeze') {
-    intent = { t: 'g.freeze' };
-  } else if (k === 'sell_unit') {
-    intent = actions.find((a) => a.intent?.t === 'g.sell')?.intent ?? null;
-  } else if (k === 'equip_item') {
-    intent = actions.find((a) => a.intent?.t === 'g.equip')?.intent ?? null;
-  } else if (k === 'deploy_unit') {
-    intent =
-      actions.find((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'board')?.intent ??
-      null;
-  } else if (k === 'retreat_unit') {
-    intent =
-      actions.find((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'hand')?.intent ??
-      null;
-  } else if (k === 'start_battle') {
-    // Auto-clear any blocking personalChoice / rewardOffer before pressing ready
-    const p0 = match.players.get(controlledId);
+  if (actionId >= 0 && actionId < 5) {
+    return match.handle(pid, { t: 'g.buy', slot: actionId });
+  }
+  if (actionId === 5) return match.handle(pid, { t: 'g.refresh' });
+  if (actionId === 6) return match.handle(pid, { t: 'g.levelUp' });
+  if (actionId === 7) return match.handle(pid, { t: 'g.freeze' });
+  if (actionId >= 8 && actionId < 18) {
+    const piece = own.hand?.[actionId - 8];
+    if (!piece) return { ok: false, error: 'EMPTY_BENCH_SLOT' };
+    const t = piece.kind === 'item' ? 'g.destroy' : 'g.sell';
+    return match.handle(pid, { t, uid: piece.uid });
+  }
+  if (actionId >= 18 && actionId < 26) {
+    const piece = own.board?.[actionId - 18];
+    if (!piece) return { ok: false, error: 'EMPTY_BOARD_SLOT' };
+    return match.handle(pid, { t: 'g.sell', uid: piece.uid });
+  }
+  if (actionId >= 26 && actionId < 32) {
+    const options = buildOptionIntents(kind, actions);
+    const chosen = options[actionId - 26];
+    if (!chosen) return { ok: false, error: 'INVALID_OPTION' };
+    return match.handle(pid, chosen.intent);
+  }
+  if (actionId === 32) {
+    try {
+      botUseCommand(match, ps, false);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'COMMAND_FAILED' };
+    }
+  }
+  if (actionId === 33) {
+    try {
+      equipItems(match, ps);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'EQUIP_FAILED' };
+    }
+  }
+  if (actionId >= 34 && actionId < 38) {
+    return applyLayoutVariant(match, ps, actionId - 34);
+  }
+  if (actionId >= 38 && actionId < 43) {
+    const piece = own.hand?.[actionId - 38];
+    if (!piece) return { ok: false, error: 'EMPTY_BENCH_SLOT' };
+    const moveAct = actions.find(
+      (a) => a.intent?.t === 'g.move' && a.intent.uid === piece.uid && a.intent?.to?.area === 'board'
+    );
+    if (!moveAct) return { ok: false, error: 'NO_LEGAL_TILE' };
+    return match.handle(pid, moveAct.intent);
+  }
+  if (actionId === 43) {
+    // Auto-clear any blocking personal choices / rewards so ready succeeds cleanly
     let guard = 0;
-    while (guard++ < 8 && !p0.ready) {
-      const own = p0.privateView();
-      if (own.personalChoice) {
-        match.handle(controlledId, {
-          t: 'g.choice',
-          idx: 0,
-          choiceId: own.personalChoice.id,
-        });
-      } else if (own.shop?.rewardOffer?.slots?.some((s) => s && !s.sold)) {
-        const idx = own.shop.rewardOffer.slots.findIndex((s) => s && !s.sold);
-        match.handle(controlledId, { t: 'g.reward', idx });
+    while (guard++ < 8 && !ps.ready) {
+      const cur = ps.privateView();
+      if (cur.personalChoice) {
+        match.handle(pid, { t: 'g.choice', idx: 0, choiceId: cur.personalChoice.id });
+      } else if (cur.shop?.rewardOffer?.slots?.some((s) => s && !s.sold)) {
+        const idx = cur.shop.rewardOffer.slots.findIndex((s) => s && !s.sold);
+        match.handle(pid, { t: 'g.reward', idx });
       } else {
         break;
       }
     }
-    intent = { t: 'g.ready', ready: true };
+    return match.handle(pid, { t: 'g.ready', ready: true });
+  }
+  return { ok: false, error: 'UNKNOWN_ACTION_ID' };
+}
+
+function executeLegacyAction(pid, action) {
+  const ps = match.players.get(pid);
+  const kind = decisionKind(match, ps);
+  if (!kind) return { ok: false, error: 'NO_DECISION' };
+  const actions = lastDigestBySeat.get(pid)?.actions || [];
+  const k = action.kind;
+  let intent = null;
+
+  if (k === 'pick_adaptation') {
+    const preferred = buildOptionIntents(kind, actions)[0];
+    intent = preferred?.intent ?? null;
+  } else if (k === 'buy_slot') {
+    const wanted = action.slot_index;
+    const slotAct =
+      wanted != null
+        ? actions.find((a) => a.intent?.t === 'g.buy' && a.intent.slot === wanted)
+        : actions.find((a) => a.intent?.t === 'g.buy');
+    intent = slotAct?.intent ?? null;
+  } else if (k === 'refresh_shop') intent = { t: 'g.refresh' };
+  else if (k === 'upgrade_shop') intent = { t: 'g.levelUp' };
+  else if (k === 'toggle_freeze') intent = { t: 'g.freeze' };
+  else if (k === 'sell_unit') intent = actions.find((a) => a.intent?.t === 'g.sell')?.intent ?? null;
+  else if (k === 'equip_item') intent = actions.find((a) => a.intent?.t === 'g.equip')?.intent ?? null;
+  else if (k === 'deploy_unit') {
+    intent =
+      actions.find((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'board')?.intent ?? null;
+  } else if (k === 'retreat_unit') {
+    intent =
+      actions.find((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'hand')?.intent ?? null;
+  } else if (k === 'start_battle') {
+    return executeRichAction(pid, 43);
   } else if (k === 'noop') {
-    if (kind === 'band') {
-      intent = actions.find((a) => a.intent?.t === 'g.band')?.intent ?? null;
-    } else if (kind === 'card') {
-      intent = actions.find((a) => a.intent?.t === 'g.choice')?.intent ?? null;
+    if (kind === 'band' || kind === 'card') {
+      intent = buildOptionIntents(kind, actions)[0]?.intent ?? null;
     }
   }
 
-  if (kind === 'prep') stepInPrep += 1;
+  if (kind === 'prep') {
+    prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
+  }
   if (!intent) return { ok: true, noop: true };
-  return match.handle(controlledId, intent);
+  return match.handle(pid, intent);
 }
 
 function handleReset(msg) {
@@ -302,8 +771,11 @@ function handleReset(msg) {
     match = null;
   }
   summary = null;
-  lastDigest = null;
-  stepInPrep = 0;
+  lastDigestBySeat = new Map();
+  lastRoundBySeat = new Map();
+  lastLpBySeat = new Map();
+  prepStepsBySeat = new Map();
+  battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
   const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
@@ -313,20 +785,31 @@ function handleReset(msg) {
   const numSeats = isAlliance ? Math.max(1, Math.min(4, Number(currentModeCfg.num_seats || 4))) : 1;
   const seed = Number.isInteger(msg.seed) ? msg.seed : 1;
 
+  const requestedSeats = Array.isArray(msg.controlled_seats) && msg.controlled_seats.length
+    ? msg.controlled_seats.map(Number).filter((s) => s >= 0 && s < numSeats)
+    : [0];
+  const controlledSet = new Set(requestedSeats.length ? requestedSeats : [0]);
+
   const data = getVersionData(gameVersion, { log: SILENT_LOG });
   const resolvedModeId =
     currentModeCfg.mode_id || officialModeId(data.config, roomMode, difficulty);
 
-  const seats = [{ seat: 0, playerId: 'p_0', name: 'RL-0', isBot: false, connected: true }];
-  for (let i = 1; i < numSeats; i++) {
+  const seats = [];
+  controlledIds = [];
+  for (let i = 0; i < numSeats; i++) {
+    const isControlled = controlledSet.has(i);
+    const pid = isControlled ? `p_${i}` : `ai_${i}`;
+    if (isControlled) controlledIds.push(pid);
     seats.push({
       seat: i,
-      playerId: `ai_${i}`,
-      name: `AI-${i + 1}`,
-      isBot: true,
+      playerId: pid,
+      name: isControlled ? `RL-${i}` : `AI-${i + 1}`,
+      isBot: !isControlled,
       connected: true,
     });
   }
+
+  const PhaseTickBattle = createPhaseTickBattleClass(currentModeCfg.tick_rate);
 
   match = new Match({
     roomCode: 'RL',
@@ -339,6 +822,7 @@ function handleReset(msg) {
     data,
     log: SILENT_LOG,
     scheduler: new VirtualScheduler(),
+    BattleClass: PhaseTickBattle,
     clientCombat: false,
     battleContent: 'full',
     botRehearsal: 0,
@@ -351,64 +835,97 @@ function handleReset(msg) {
   });
 
   match.start();
-  const kind = advanceUntilDecision();
-  const p0 = match.players.get(controlledId);
-  lastRound = Math.max(1, Number(match.round || 1));
-  lastLp = Math.max(0, Number(p0?.lp || 0));
+  const next = advanceUntilDecision();
+  const pid = next?.playerId || controlledIds[0];
+  const kind = next?.kind || null;
+  for (const cid of controlledIds) {
+    const ps = match.players.get(cid);
+    lastRoundBySeat.set(cid, Math.max(1, Number(match.round || 1)));
+    lastLpBySeat.set(cid, Math.max(0, Number(ps?.lp || 0)));
+    prepStepsBySeat.set(cid, 0);
+  }
 
-  const { state, mask, actionsCount } = buildMaskAndDigest(kind);
+  const obs = buildRichObservation(pid, kind);
   return {
-    state,
-    action_mask: mask,
+    active_seat: Number(match.players.get(pid)?.seat || 0),
+    state: obs.state,
+    action_mask: obs.legacyMask,
+    rich_action_mask: obs.richMask,
+    tensors: obs.tensors,
     info: {
       game_version: gameVersion,
       mode_id: resolvedModeId,
       stage_id: match.stageId,
       boss_id: match.bossId,
       decision_kind: kind,
-      legal_intents_count: actionsCount,
+      legal_intents_count: obs.actionsCount,
+      boss_fps: Number(currentModeCfg?.tick_rate?.boss_fps ?? 20),
+      normal_fps: Number(currentModeCfg?.tick_rate?.normal_fps ?? 30),
     },
   };
 }
 
 function handleStep(msg) {
   if (!match) throw new Error('Match not initialized; call reset first.');
-  const execRes = executeAction(msg.action || { kind: 'noop' });
-  const kind = advanceUntilDecision();
-  const p0 = match.players.get(controlledId);
+  const actingPid = activePlayerId;
+  const execRes =
+    msg.rich_action_id != null
+      ? executeRichAction(actingPid, Number(msg.rich_action_id))
+      : executeLegacyAction(actingPid, msg.action || { kind: 'noop' });
+
+  const next = advanceUntilDecision();
+  const nextPid = next?.playerId || actingPid;
+  const ps = match.players.get(actingPid);
   const nowRound = Math.max(1, Number(match.round || 1));
-  const nowLp = Math.max(0, Number(p0?.lp || 0));
+  const nowLp = Math.max(0, Number(ps?.lp || 0));
+  const prevRound = lastRoundBySeat.get(actingPid) ?? 1;
+  const prevLp = lastLpBySeat.get(actingPid) ?? nowLp;
 
   let reward = 0.0;
-  if (nowRound > lastRound) {
-    reward += 0.1 * (nowRound - lastRound);
+  if (nowRound > prevRound) {
+    reward += 0.15 * (nowRound - prevRound);
+    if (nowLp === prevLp) reward += 0.05; // perfect defense bonus
   }
-  if (nowLp < lastLp) {
-    reward -= 0.02 * (lastLp - nowLp);
+  if (nowLp < prevLp) {
+    reward -= 0.03 * (prevLp - nowLp);
+  }
+  if (!execRes?.ok && !execRes?.noop) {
+    reward -= 0.01;
   }
 
-  const terminated = Boolean(summary) || !p0?.alive || kind === null;
+  const terminated = Boolean(summary) || next === null;
   if (terminated) {
-    if (summary?.victory) reward += 1.0;
-    else if (!p0?.alive) reward -= 1.0;
+    if (summary?.victory) reward += 2.0;
+    else if (!ps?.alive) reward -= 1.0;
+    const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
+    if (pSummary?.stats?.bossDamage > 0 && match.bossPool?.maxHp > 0) {
+      reward += Math.min(1.0, pSummary.stats.bossDamage / match.bossPool.maxHp);
+    }
   }
 
-  lastRound = nowRound;
-  lastLp = nowLp;
+  lastRoundBySeat.set(actingPid, nowRound);
+  lastLpBySeat.set(actingPid, nowLp);
 
-  const { state, mask, actionsCount } = buildMaskAndDigest(terminated ? null : kind);
+  const obs = buildRichObservation(nextPid, terminated ? null : next?.kind || null);
+  const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
   return {
-    state,
+    active_seat: Number(match.players.get(nextPid)?.seat || 0),
+    state: obs.state,
     reward,
     terminated,
-    action_mask: mask,
+    action_mask: obs.legacyMask,
+    rich_action_mask: obs.richMask,
+    tensors: obs.tensors,
     info: {
       exec_ok: Boolean(execRes?.ok),
       exec_error: execRes?.error ?? null,
-      decision_kind: kind,
-      legal_intents_count: actionsCount,
+      decision_kind: next?.kind ?? null,
+      legal_intents_count: obs.actionsCount,
       victory: summary ? Boolean(summary.victory) : null,
       rounds_passed: summary ? Number(summary.roundsPassed || 0) : nowRound - 1,
+      boss_damage: Number(pSummary?.stats?.bossDamage || 0),
+      damage_dealt: Number(pSummary?.stats?.dmgDealt || 0),
+      battle_ticks_recorded: battleTickLog.slice(-4),
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
     },

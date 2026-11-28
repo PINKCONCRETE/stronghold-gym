@@ -1,0 +1,234 @@
+"""Rich 44-action entity Gymnasium env and parallel Node.js worker pool."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+from numpy.typing import NDArray
+
+from ash_core.actions import (
+    CHOICE_FEAT_DIM,
+    GLOBAL_DIM,
+    NUM_CHOICE_SLOTS,
+    NUM_RICH_ACTIONS,
+    NUM_SHOP_SLOTS,
+    NUM_TEAMMATE_SLOTS,
+    NUM_UNIT_SLOTS,
+    SHOP_FEAT_DIM,
+    TEAMMATE_FEAT_DIM,
+    UNIT_FEAT_DIM,
+)
+from ash_core.config import ModeConfig
+from ash_sim.backend import NodeIpcBackend
+
+
+def build_rich_obs_space() -> spaces.Dict:
+    """Return the fixed-shape Dict observation space for Entity Transformer policies."""
+    return spaces.Dict(
+        {
+            "global_vec": spaces.Box(low=-10.0, high=10.0, shape=(GLOBAL_DIM,), dtype=np.float32),
+            "shop_tokens": spaces.Box(
+                low=-10.0,
+                high=10.0,
+                shape=(NUM_SHOP_SLOTS, SHOP_FEAT_DIM),
+                dtype=np.float32,
+            ),
+            "shop_mask": spaces.MultiBinary(NUM_SHOP_SLOTS),
+            "unit_tokens": spaces.Box(
+                low=-10.0,
+                high=10.0,
+                shape=(NUM_UNIT_SLOTS, UNIT_FEAT_DIM),
+                dtype=np.float32,
+            ),
+            "unit_mask": spaces.MultiBinary(NUM_UNIT_SLOTS),
+            "choice_tokens": spaces.Box(
+                low=-10.0,
+                high=10.0,
+                shape=(NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM),
+                dtype=np.float32,
+            ),
+            "choice_mask": spaces.MultiBinary(NUM_CHOICE_SLOTS),
+            "teammate_tokens": spaces.Box(
+                low=-10.0,
+                high=10.0,
+                shape=(NUM_TEAMMATE_SLOTS, TEAMMATE_FEAT_DIM),
+                dtype=np.float32,
+            ),
+            "teammate_mask": spaces.MultiBinary(NUM_TEAMMATE_SLOTS),
+            "action_mask": spaces.MultiBinary(NUM_RICH_ACTIONS),
+        }
+    )
+
+
+def _pack_tensors(raw: dict[str, Any], rich_mask: list[int]) -> dict[str, NDArray[Any]]:
+    return {
+        "global_vec": np.asarray(raw["global_vec"], dtype=np.float32),
+        "shop_tokens": np.asarray(raw["shop_tokens"], dtype=np.float32),
+        "shop_mask": np.asarray(raw["shop_mask"], dtype=np.int8),
+        "unit_tokens": np.asarray(raw["unit_tokens"], dtype=np.float32),
+        "unit_mask": np.asarray(raw["unit_mask"], dtype=np.int8),
+        "choice_tokens": np.asarray(raw["choice_tokens"], dtype=np.float32),
+        "choice_mask": np.asarray(raw["choice_mask"], dtype=np.int8),
+        "teammate_tokens": np.asarray(raw["teammate_tokens"], dtype=np.float32),
+        "teammate_mask": np.asarray(raw["teammate_mask"], dtype=np.int8),
+        "action_mask": np.asarray(rich_mask, dtype=np.int8),
+    }
+
+
+class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
+    """High-fidelity 44-action entity-centric Gymnasium env for Stronghold Protocol: Regulation.
+
+    Supports single-seat training against built-in Alliance teammates (``controlled_seats=(0,)``)
+    or sequential multi-seat turn stepping (``controlled_seats=(0, 1, 2, 3)``).
+    """
+
+    def __init__(
+        self,
+        mode: ModeConfig | None = None,
+        controlled_seats: Sequence[int] = (0,),
+        backend: NodeIpcBackend | None = None,
+        strict_mask: bool = True,
+    ) -> None:
+        super().__init__()
+        self._mode = mode or ModeConfig()
+        self._controlled_seats = tuple(controlled_seats)
+        self._backend = backend or NodeIpcBackend()
+        self._strict_mask = strict_mask
+        self.action_space = spaces.Discrete(NUM_RICH_ACTIONS)
+        self.observation_space = build_rich_obs_space()
+        self._last_rich_mask: NDArray[np.int8] = np.zeros(NUM_RICH_ACTIONS, dtype=np.int8)
+
+    def reset(
+        self,
+        *,
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
+        super().reset(seed=seed)
+        effective_seed = 0 if seed is None else int(seed)
+        resp = self._backend.rpc_raw(
+            {
+                "cmd": "reset",
+                "seed": effective_seed,
+                "mode": self._mode.model_dump(),
+                "controlled_seats": list(self._controlled_seats),
+            }
+        )
+        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        self._last_rich_mask = obs["action_mask"]
+        info = dict(resp.get("info", {}))
+        info["active_seat"] = int(resp.get("active_seat", 0))
+        info["raw_state"] = resp["state"]
+        return obs, info
+
+    def step(
+        self, action: np.int64 | int
+    ) -> tuple[dict[str, NDArray[Any]], float, bool, bool, dict[str, Any]]:
+        act_id = int(action)
+        if not (0 <= act_id < NUM_RICH_ACTIONS):
+            msg = f"Action {act_id} out of range [0, {NUM_RICH_ACTIONS})."
+            raise ValueError(msg)
+        if self._strict_mask and int(self._last_rich_mask[act_id]) == 0:
+            msg = f"Illegal action {act_id} rejected by rich action_mask."
+            raise ValueError(msg)
+        resp = self._backend.rpc_raw({"cmd": "step", "rich_action_id": act_id})
+        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        self._last_rich_mask = obs["action_mask"]
+        info = dict(resp.get("info", {}))
+        info["active_seat"] = int(resp.get("active_seat", 0))
+        info["raw_state"] = resp["state"]
+        return obs, float(resp["reward"]), bool(resp["terminated"]), False, info
+
+    def close(self) -> None:
+        self._backend.close()
+
+
+class ParallelNodeVecEnv:
+    """Thread-dispatched pool of independent headless Node.js worker processes.
+
+    Each worker owns its own Node.js OS process (~0.5 GB RAM, zero Python GIL contention
+    during JS 30/20-FPS battle simulation), enabling linear CPU scaling on 20-core laptops
+    and 64–128 core multi-GPU servers.
+    """
+
+    def __init__(
+        self,
+        num_envs: int,
+        mode: ModeConfig | None = None,
+        base_seed: int = 1,
+        controlled_seats: Sequence[int] = (0,),
+    ) -> None:
+        if num_envs < 1:
+            msg = "num_envs must be >= 1"
+            raise ValueError(msg)
+        self.num_envs = num_envs
+        self._mode = mode or ModeConfig()
+        self._base_seed = base_seed
+        self._episode_counter = 0
+        self._envs = [
+            StrongholdRichEnv(mode=self._mode, controlled_seats=controlled_seats)
+            for _ in range(num_envs)
+        ]
+        self._pool = ThreadPoolExecutor(max_workers=num_envs)
+        self.single_observation_space = self._envs[0].observation_space
+        self.single_action_space = self._envs[0].action_space
+
+    def _next_seed(self) -> int:
+        seed = self._base_seed + self._episode_counter
+        self._episode_counter += 1
+        return seed
+
+    @staticmethod
+    def _stack_obs(obs_list: list[dict[str, NDArray[Any]]]) -> dict[str, NDArray[Any]]:
+        keys = obs_list[0].keys()
+        return {k: np.stack([o[k] for o in obs_list], axis=0) for k in keys}
+
+    def reset(self) -> tuple[dict[str, NDArray[Any]], list[dict[str, Any]]]:
+        seeds = [self._next_seed() for _ in range(self.num_envs)]
+        results = list(
+            self._pool.map(
+                lambda pair: pair[0].reset(seed=pair[1]),
+                zip(self._envs, seeds, strict=True),
+            )
+        )
+        obs_list = [r[0] for r in results]
+        infos = [r[1] for r in results]
+        return self._stack_obs(obs_list), infos
+
+    def step(
+        self, actions: Sequence[int] | NDArray[np.int64]
+    ) -> tuple[
+        dict[str, NDArray[Any]],
+        NDArray[np.float32],
+        NDArray[np.bool_],
+        NDArray[np.bool_],
+        list[dict[str, Any]],
+    ]:
+        def _step_one(
+            idx: int,
+        ) -> tuple[dict[str, NDArray[Any]], float, bool, bool, dict[str, Any]]:
+            obs, reward, terminated, truncated, info = self._envs[idx].step(int(actions[idx]))
+            if terminated or truncated:
+                final_info = dict(info)
+                new_obs, reset_info = self._envs[idx].reset(seed=self._next_seed())
+                reset_info["final_info"] = final_info
+                return new_obs, reward, terminated, truncated, reset_info
+            return obs, reward, terminated, truncated, info
+
+        results = list(self._pool.map(_step_one, range(self.num_envs)))
+        obs_list = [r[0] for r in results]
+        rewards = np.asarray([r[1] for r in results], dtype=np.float32)
+        terminateds = np.asarray([r[2] for r in results], dtype=np.bool_)
+        truncateds = np.asarray([r[3] for r in results], dtype=np.bool_)
+        infos = [r[4] for r in results]
+        return self._stack_obs(obs_list), rewards, terminateds, truncateds, infos
+
+    def close(self) -> None:
+        for env in self._envs:
+            env.close()
+        self._pool.shutdown(wait=True)

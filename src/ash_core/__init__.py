@@ -1,5 +1,33 @@
 """Core schemas and mode/tick configurations for stronghold-gym."""
 
+from ash_core.actions import (
+    ACTION_AUTO_EQUIP,
+    ACTION_BUY_BASE,
+    ACTION_DEPLOY_BENCH_BASE,
+    ACTION_END_PREP_READY,
+    ACTION_FREEZE,
+    ACTION_LAYOUT_BASE,
+    ACTION_PICK_OPTION_BASE,
+    ACTION_REFRESH,
+    ACTION_SELL_BENCH_BASE,
+    ACTION_SELL_BOARD_BASE,
+    ACTION_UPGRADE,
+    ACTION_USE_COMMAND,
+    CHOICE_FEAT_DIM,
+    GLOBAL_DIM,
+    NUM_BENCH_SLOTS,
+    NUM_BOARD_SLOTS,
+    NUM_CHOICE_SLOTS,
+    NUM_LAYOUT_VARIANTS,
+    NUM_RICH_ACTIONS,
+    NUM_SHOP_SLOTS,
+    NUM_TEAMMATE_SLOTS,
+    NUM_UNIT_SLOTS,
+    SHOP_FEAT_DIM,
+    TEAMMATE_FEAT_DIM,
+    UNIT_FEAT_DIM,
+    describe_rich_action,
+)
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TickRateConfig
 from ash_core.schema import (
     ActionKind,
@@ -15,6 +43,31 @@ from ash_core.schema import (
 )
 
 __all__ = [
+    "ACTION_AUTO_EQUIP",
+    "ACTION_BUY_BASE",
+    "ACTION_DEPLOY_BENCH_BASE",
+    "ACTION_END_PREP_READY",
+    "ACTION_FREEZE",
+    "ACTION_LAYOUT_BASE",
+    "ACTION_PICK_OPTION_BASE",
+    "ACTION_REFRESH",
+    "ACTION_SELL_BENCH_BASE",
+    "ACTION_SELL_BOARD_BASE",
+    "ACTION_UPGRADE",
+    "ACTION_USE_COMMAND",
+    "CHOICE_FEAT_DIM",
+    "GLOBAL_DIM",
+    "NUM_BENCH_SLOTS",
+    "NUM_BOARD_SLOTS",
+    "NUM_CHOICE_SLOTS",
+    "NUM_LAYOUT_VARIANTS",
+    "NUM_RICH_ACTIONS",
+    "NUM_SHOP_SLOTS",
+    "NUM_TEAMMATE_SLOTS",
+    "NUM_UNIT_SLOTS",
+    "SHOP_FEAT_DIM",
+    "TEAMMATE_FEAT_DIM",
+    "UNIT_FEAT_DIM",
     "ActionKind",
     "DifficultyMode",
     "Direction",
@@ -29,5 +82,6 @@ __all__ = [
     "StrongholdState",
     "TeammateState",
     "TickRateConfig",
+    "describe_rich_action",
 ]
 __version__ = "0.1.0"
