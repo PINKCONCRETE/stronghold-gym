@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -117,18 +118,25 @@ def _run_node_json(sp_root: Path, script_rel: str, args: list[str]) -> Any | Non
     script_path = sp_root / script_rel
     if not script_path.exists():
         return None
-    proc = subprocess.run(
-        [node_exe, str(script_path), *args],
-        cwd=sp_root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=60,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
+    # Redirect stdout to a regular temp file rather than a 64 KiB pipe: Node.js scripts that
+    # call `process.exit(...)` immediately after `console.log` truncate pipe output on Linux,
+    # whereas regular-file stdout writes are synchronous across Linux, macOS, and Windows.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout_f:
+        proc = subprocess.run(
+            [node_exe, str(script_path), *args],
+            cwd=sp_root,
+            stdout=stdout_f,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=60,
+        )
+        stdout_f.seek(0)
+        raw_out = stdout_f.read().strip()
+    if proc.returncode != 0 or not raw_out:
         return None
-    return json.loads(proc.stdout)
+    return json.loads(raw_out)
 
 
 def audit_stronghold_version(
