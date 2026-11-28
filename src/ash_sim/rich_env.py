@@ -1,4 +1,4 @@
-"""Rich 44-action entity Gymnasium env and parallel Node.js worker pool."""
+"""Full-information v2 107-action entity Gymnasium env and parallel Node.js worker pool."""
 
 from __future__ import annotations
 
@@ -12,9 +12,13 @@ from gymnasium import spaces
 from numpy.typing import NDArray
 
 from ash_core.actions import (
+    BOND_FEAT_DIM,
     CHOICE_FEAT_DIM,
+    ENTITY_VOCAB_SIZE,
     GLOBAL_DIM,
+    NUM_BOND_SLOTS,
     NUM_CHOICE_SLOTS,
+    NUM_GLOBAL_IDS,
     NUM_RICH_ACTIONS,
     NUM_SHOP_SLOTS,
     NUM_TEAMMATE_SLOTS,
@@ -28,29 +32,39 @@ from ash_sim.backend import NodeIpcBackend
 
 
 def build_rich_obs_space() -> spaces.Dict:
-    """Return the fixed-shape Dict observation space for Entity Transformer policies."""
+    """Return the fixed-shape v2 Full-Information Dict observation space."""
     return spaces.Dict(
         {
             "global_vec": spaces.Box(low=-10.0, high=10.0, shape=(GLOBAL_DIM,), dtype=np.float32),
+            "global_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_GLOBAL_IDS,), dtype=np.int64
+            ),
+            "bond_tokens": spaces.Box(
+                low=-10.0, high=10.0, shape=(NUM_BOND_SLOTS, BOND_FEAT_DIM), dtype=np.float32
+            ),
+            "bond_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_BOND_SLOTS,), dtype=np.int64
+            ),
+            "bond_mask": spaces.MultiBinary(NUM_BOND_SLOTS),
             "shop_tokens": spaces.Box(
-                low=-10.0,
-                high=10.0,
-                shape=(NUM_SHOP_SLOTS, SHOP_FEAT_DIM),
-                dtype=np.float32,
+                low=-10.0, high=10.0, shape=(NUM_SHOP_SLOTS, SHOP_FEAT_DIM), dtype=np.float32
+            ),
+            "shop_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_SHOP_SLOTS,), dtype=np.int64
             ),
             "shop_mask": spaces.MultiBinary(NUM_SHOP_SLOTS),
             "unit_tokens": spaces.Box(
-                low=-10.0,
-                high=10.0,
-                shape=(NUM_UNIT_SLOTS, UNIT_FEAT_DIM),
-                dtype=np.float32,
+                low=-10.0, high=10.0, shape=(NUM_UNIT_SLOTS, UNIT_FEAT_DIM), dtype=np.float32
+            ),
+            "unit_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_UNIT_SLOTS,), dtype=np.int64
             ),
             "unit_mask": spaces.MultiBinary(NUM_UNIT_SLOTS),
             "choice_tokens": spaces.Box(
-                low=-10.0,
-                high=10.0,
-                shape=(NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM),
-                dtype=np.float32,
+                low=-10.0, high=10.0, shape=(NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM), dtype=np.float32
+            ),
+            "choice_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_CHOICE_SLOTS,), dtype=np.int64
             ),
             "choice_mask": spaces.MultiBinary(NUM_CHOICE_SLOTS),
             "teammate_tokens": spaces.Box(
@@ -58,6 +72,9 @@ def build_rich_obs_space() -> spaces.Dict:
                 high=10.0,
                 shape=(NUM_TEAMMATE_SLOTS, TEAMMATE_FEAT_DIM),
                 dtype=np.float32,
+            ),
+            "teammate_ids": spaces.Box(
+                low=0, high=ENTITY_VOCAB_SIZE - 1, shape=(NUM_TEAMMATE_SLOTS,), dtype=np.int64
             ),
             "teammate_mask": spaces.MultiBinary(NUM_TEAMMATE_SLOTS),
             "action_mask": spaces.MultiBinary(NUM_RICH_ACTIONS),
@@ -68,23 +85,31 @@ def build_rich_obs_space() -> spaces.Dict:
 def _pack_tensors(raw: dict[str, Any], rich_mask: list[int]) -> dict[str, NDArray[Any]]:
     return {
         "global_vec": np.asarray(raw["global_vec"], dtype=np.float32),
+        "global_ids": np.asarray(raw["global_ids"], dtype=np.int64),
+        "bond_tokens": np.asarray(raw["bond_tokens"], dtype=np.float32),
+        "bond_ids": np.asarray(raw["bond_ids"], dtype=np.int64),
+        "bond_mask": np.asarray(raw["bond_mask"], dtype=np.int8),
         "shop_tokens": np.asarray(raw["shop_tokens"], dtype=np.float32),
+        "shop_ids": np.asarray(raw["shop_ids"], dtype=np.int64),
         "shop_mask": np.asarray(raw["shop_mask"], dtype=np.int8),
         "unit_tokens": np.asarray(raw["unit_tokens"], dtype=np.float32),
+        "unit_ids": np.asarray(raw["unit_ids"], dtype=np.int64),
         "unit_mask": np.asarray(raw["unit_mask"], dtype=np.int8),
         "choice_tokens": np.asarray(raw["choice_tokens"], dtype=np.float32),
+        "choice_ids": np.asarray(raw["choice_ids"], dtype=np.int64),
         "choice_mask": np.asarray(raw["choice_mask"], dtype=np.int8),
         "teammate_tokens": np.asarray(raw["teammate_tokens"], dtype=np.float32),
+        "teammate_ids": np.asarray(raw["teammate_ids"], dtype=np.int64),
         "teammate_mask": np.asarray(raw["teammate_mask"], dtype=np.int8),
         "action_mask": np.asarray(rich_mask, dtype=np.int8),
     }
 
 
 class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
-    """High-fidelity 44-action entity-centric Gymnasium env for Stronghold Protocol: Regulation.
+    """High-fidelity 107-action entity-centric Gymnasium env for Stronghold Protocol: Regulation.
 
-    Supports single-seat training against built-in Alliance teammates (``controlled_seats=(0,)``)
-    or sequential multi-seat turn stepping (``controlled_seats=(0, 1, 2, 3)``).
+    Supports dynamic curriculum mode updates via ``set_mode(new_mode)`` without restarting the
+    underlying Node.js worker process, plus ``teammate_visibility='full'|'blind'`` ablation.
     """
 
     def __init__(
@@ -109,6 +134,10 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         self.observation_space = build_rich_obs_space()
         self._last_rich_mask: NDArray[np.int8] = np.zeros(NUM_RICH_ACTIONS, dtype=np.int8)
 
+    def set_mode(self, mode: ModeConfig) -> None:
+        """Update the ModeConfig used on subsequent ``reset()`` calls (for curriculum/shaping)."""
+        self._mode = mode
+
     def reset(
         self,
         *,
@@ -116,6 +145,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         options: dict[str, Any] | None = None,
     ) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
         super().reset(seed=seed)
+        if options and isinstance(options.get("mode"), ModeConfig):
+            self._mode = options["mode"]
         effective_seed = 0 if seed is None else int(seed)
         resp = self._backend.rpc_raw(
             {
@@ -160,9 +191,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
 class ParallelNodeVecEnv:
     """Thread-dispatched pool of independent headless Node.js worker processes.
 
-    Each worker owns its own Node.js OS process (~0.5 GB RAM, zero Python GIL contention
-    during JS 30/20-FPS battle simulation), enabling linear CPU scaling on 20-core laptops
-    and 64–128 core multi-GPU servers.
+    Supports live curriculum stage promotion & annealed shaping updates across all workers.
     """
 
     def __init__(
@@ -180,10 +209,16 @@ class ParallelNodeVecEnv:
         self._mode = mode or ModeConfig()
         self._base_seed = base_seed
         self._episode_counter = 0
-        pool = list(teammate_pool) if teammate_pool else [self._mode.teammate_strategies]
+        self._pool_strategies = (
+            list(teammate_pool) if teammate_pool else [self._mode.teammate_strategies]
+        )
         self._envs = [
             StrongholdRichEnv(
-                mode=self._mode.model_copy(update={"teammate_strategies": pool[i % len(pool)]}),
+                mode=self._mode.model_copy(
+                    update={
+                        "teammate_strategies": self._pool_strategies[i % len(self._pool_strategies)]
+                    }
+                ),
                 controlled_seats=controlled_seats,
             )
             for i in range(num_envs)
@@ -191,6 +226,18 @@ class ParallelNodeVecEnv:
         self._pool = ThreadPoolExecutor(max_workers=num_envs)
         self.single_observation_space = self._envs[0].observation_space
         self.single_action_space = self._envs[0].action_space
+
+    def set_mode(self, mode: ModeConfig) -> None:
+        """Update every worker's ModeConfig for its next episode reset (curriculum/shaping)."""
+        self._mode = mode
+        for i, env in enumerate(self._envs):
+            env.set_mode(
+                mode.model_copy(
+                    update={
+                        "teammate_strategies": self._pool_strategies[i % len(self._pool_strategies)]
+                    }
+                )
+            )
 
     def _next_seed(self) -> int:
         seed = self._base_seed + self._episode_counter

@@ -1,0 +1,137 @@
+"""Tests for v2 full-info obs, full-vs-blind ablation, solo_rapid curriculum, and 4B presets."""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+from ash_core.actions import ACTION_PICK_OPTION_BASE, NUM_RICH_ACTIONS
+from ash_core.config import (
+    DEFAULT_CURRICULUM_STAGES,
+    ModeConfig,
+    TeammateVisibility,
+)
+from ash_rl.baselines import HeuristicStrongholdPolicy
+from ash_rl.models import StrongholdEntityPolicy, obs_numpy_to_torch
+from ash_sim.rich_env import StrongholdRichEnv
+
+
+def test_full_vs_blind_teammate_visibility_ablation_is_leak_free() -> None:
+    """Blind mode zeroes every teammate token and derived teammate column with identical shapes."""
+    full_env = StrongholdRichEnv(
+        mode=ModeConfig(teammate_visibility=TeammateVisibility.FULL),
+    )
+    blind_env = StrongholdRichEnv(
+        mode=ModeConfig(teammate_visibility=TeammateVisibility.BLIND),
+    )
+    try:
+        obs_full, info_full = full_env.reset(seed=7)
+        obs_blind, info_blind = blind_env.reset(seed=7)
+
+        assert info_full["teammate_visibility"] == "full"
+        assert info_blind["teammate_visibility"] == "blind"
+        assert set(obs_full.keys()) == set(obs_blind.keys())
+        for key in obs_full:
+            assert obs_full[key].shape == obs_blind[key].shape
+
+        # Opening band draft must expose > 6 Regulation bands (zero truncation!)
+        band_options = int(obs_full["action_mask"][ACTION_PICK_OPTION_BASE:NUM_RICH_ACTIONS].sum())
+        assert band_options > 20
+
+        # Step into prep so teammates have picked bands & active states
+        pol = HeuristicStrongholdPolicy()
+        rng = np.random.default_rng(1)
+        for _ in range(3):
+            obs_full, _, done_f, _, _ = full_env.step(pol.select_action(obs_full, rng))
+            obs_blind, _, done_b, _, _ = blind_env.step(pol.select_action(obs_blind, rng))
+            if done_f or done_b:
+                break
+
+        # Full sees 3 Alliance teammates; Blind strictly masks and zeroes all teammate channels
+        assert int(obs_full["teammate_mask"].sum()) == 3
+        assert np.abs(obs_full["teammate_tokens"]).sum() > 0.0
+
+        assert int(obs_blind["teammate_mask"].sum()) == 0
+        assert float(np.abs(obs_blind["teammate_tokens"]).sum()) == 0.0
+        assert int(np.abs(obs_blind["teammate_ids"]).sum()) == 0
+        assert float(np.abs(obs_blind["bond_tokens"][:, 11:13]).sum()) == 0.0
+        assert float(np.abs(obs_blind["shop_tokens"][:, 26]).sum()) == 0.0
+        assert float(np.abs(obs_blind["choice_tokens"][:, 16:18]).sum()) == 0.0
+    finally:
+        full_env.close()
+        blind_env.close()
+
+
+def test_stage0_solo_rapid_curriculum_rollout() -> None:
+    """Curriculum Stage 0 (mode_single_funny, 9-round rapid solo) runs cleanly in V3_1."""
+    stage0 = DEFAULT_CURRICULUM_STAGES[0]
+    mode = ModeConfig(
+        match_format=stage0.match_format,
+        difficulty=stage0.difficulty,
+        mode_id=stage0.mode_id,
+        num_seats=stage0.num_seats,
+    )
+    env = StrongholdRichEnv(mode=mode)
+    pol = HeuristicStrongholdPolicy()
+    rng = np.random.default_rng(7)
+    try:
+        obs, info = env.reset(seed=7)
+        assert info["mode_id"] == "mode_single_funny"
+        assert int(obs["teammate_mask"].sum()) == 0
+        for _ in range(12):
+            obs, _, done, _, _ = env.step(pol.select_action(obs, rng))
+            if done:
+                break
+    finally:
+        env.close()
+
+
+def test_pointer_moe_and_dual_critic_gradients() -> None:
+    """Sparse MoE Pointer Transformer produces valid masked logits, dual values, and gradients."""
+    env = StrongholdRichEnv(mode=ModeConfig())
+    try:
+        obs, _ = env.reset(seed=7)
+    finally:
+        env.close()
+
+    model = StrongholdEntityPolicy(
+        d_model=64,
+        nhead=4,
+        num_layers=2,
+        dim_feedforward=128,
+        id_embed_dim=16,
+        num_experts=4,
+        top_k=2,
+        moe_ffn_dim=128,
+    )
+    assert model.active_param_count() < model.param_count()
+
+    batched = {k: np.expand_dims(v, axis=0) for k, v in obs.items()}
+    t_obs = obs_numpy_to_torch(batched, torch.device("cpu"))
+    act, logp, ent, v_coop, v_comp, aux = model.get_action_and_detailed_values(t_obs)
+    assert act.shape == (1,)
+    assert int(obs["action_mask"][int(act.item())]) == 1
+    assert aux.item() > 0.0
+
+    loss = -logp.mean() + 0.5 * (v_coop.pow(2).mean() + v_comp.pow(2).mean()) + 0.01 * aux
+    loss.backward()  # type: ignore[no-untyped-call]
+    grad_norms = [p.grad.abs().sum().item() for p in model.parameters() if p.grad is not None]
+    assert len(grad_norms) > 0 and sum(grad_norms) > 0.0
+    _ = ent
+
+
+def test_4b_presets_param_counts_on_meta_device() -> None:
+    """Verify moe_4b (~4.1B total / ~630M active) and dense_4b (~4.1B) without RAM allocation."""
+    with torch.device("meta"):
+        moe_4b = StrongholdEntityPolicy(preset="moe_4b")
+        dense_4b = StrongholdEntityPolicy(preset="dense_4b")
+        tiny_1m = StrongholdEntityPolicy(preset="tiny_1m")
+
+    moe_total = moe_4b.param_count()
+    moe_active = moe_4b.active_param_count()
+    dense_total = dense_4b.param_count()
+
+    assert 3_800_000_000 <= moe_total <= 4_400_000_000
+    assert 500_000_000 <= moe_active <= 800_000_000
+    assert 3_800_000_000 <= dense_total <= 4_400_000_000
+    assert tiny_1m.param_count() < 2_000_000

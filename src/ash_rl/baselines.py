@@ -69,10 +69,19 @@ class HeuristicStrongholdPolicy:
         # 1. Resolve band draft / SP 6-pick-1 / merge rewards / personal choices first
         choice_scores: list[tuple[float, int]] = []
         choice_tokens = obs["choice_tokens"]
-        for i in range(6):
+        for i in range(choice_tokens.shape[0]):
             act = ACTION_PICK_OPTION_BASE + i
-            if mask[act] > 0:
-                score = float(choice_tokens[i, 7]) + float(choice_tokens[i, 8])
+            if act < mask.shape[0] and mask[act] > 0:
+                # Band LP + synergy + tier + killChance + merge/bond hit
+                score = (
+                    2.0 * float(choice_tokens[i, 7])
+                    + 1.5 * float(choice_tokens[i, 16])
+                    + float(choice_tokens[i, 11])
+                    + float(choice_tokens[i, 12])
+                    + 2.0 * float(choice_tokens[i, 18])
+                    + float(choice_tokens[i, 19])
+                    - 2.0 * float(choice_tokens[i, 9])
+                )
                 choice_scores.append((score, act))
         if choice_scores:
             choice_scores.sort(key=lambda x: x[0], reverse=True)
@@ -83,9 +92,9 @@ class HeuristicStrongholdPolicy:
             return ACTION_USE_COMMAND
 
         # 3. Buy highest-synergy / merge-completing affordable shop slot
-        board_count = round(float(g[17]) * 8.0)
-        deploy_cap = max(1, round(float(g[18]) * 8.0))
-        bench_count = round(float(g[19]) * 10.0)
+        board_count = round(float(g[19]) * 8.0)
+        deploy_cap = max(1, round(float(g[20]) * 8.0))
+        bench_count = round(float(g[21]) * 10.0)
         need_bodies = (board_count + bench_count) < deploy_cap
         shop_tokens = obs["shop_tokens"]
         best_buy: tuple[float, int] | None = None
@@ -94,10 +103,13 @@ class HeuristicStrongholdPolicy:
                 continue
             is_item = float(shop_tokens[slot, 1]) > 0.5
             tier = float(shop_tokens[slot, 3])
-            merge_hit = float(shop_tokens[slot, 11])
-            bond_hits = float(shop_tokens[slot, 12])
-            copies = float(shop_tokens[slot, 10])
-            score = 3.0 * merge_hit + 1.5 * bond_hits + 0.8 * copies + 0.6 * tier
+            copies = float(shop_tokens[slot, 18])
+            merge_hit = float(shop_tokens[slot, 19])
+            bond_hits = float(shop_tokens[slot, 20])
+            advances_tier = float(shop_tokens[slot, 21])
+            score = (
+                3.5 * merge_hit + 2.0 * advances_tier + 1.5 * bond_hits + 0.8 * copies + 0.6 * tier
+            )
             if is_item:
                 score += 0.2 if not need_bodies else -0.5
             elif need_bodies:

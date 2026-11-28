@@ -1,4 +1,4 @@
-"""Simulation mode and tick-rate configuration models."""
+"""Simulation mode, curriculum, teammate-visibility ablation, and reward configuration models."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class DifficultyMode(StrEnum):
     """Stronghold Protocol difficulty protocol."""
 
+    FAST = "fast"
     STANDARD = "standard"
     HAZARD = "hazard"
     EXTREME = "extreme"
@@ -22,6 +23,13 @@ class MatchFormat(StrEnum):
     SOLO_RAPID = "solo_rapid"
     SOLO_STANDARD = "solo_standard"
     ALLIANCE = "alliance"
+
+
+class TeammateVisibility(StrEnum):
+    """Controlled ablation switch for Alliance teammate observability."""
+
+    FULL = "full"
+    BLIND = "blind"
 
 
 class TickRateConfig(BaseModel):
@@ -37,11 +45,15 @@ class TickRateConfig(BaseModel):
 
 
 class RewardConfig(BaseModel):
-    """Victory-gated cooperative-competitive reward configuration.
+    """Victory-gated cooperative-competitive reward configuration with annealed shaping.
 
     Cooperative gate: the team MUST clear the Final Assault (``victory=True``) before any
     adversarial Boss DPS share or MVP ranking bonus is awarded. On defeat, competitive
     bonuses are strictly zero so agents never grief teammates into a team wipe.
+
+    Early exploration shaping (expiring-gold usage, golden merges) is scaled by
+    ``shaping_scale`` (1.0 -> 0.0 over curriculum/training) so late-stage RL optimizes
+    purely for Victory + Zero-Sum Boss DPS Share MVP.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -54,6 +66,68 @@ class RewardConfig(BaseModel):
     defeat_boss_progress_weight: float = Field(default=0.5, ge=0.0)
     adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
     adversarial_rank_bonuses: tuple[float, float, float, float] = (1.2, 0.3, -0.3, -1.2)
+    shaping_scale: float = Field(default=1.0, ge=0.0, le=1.0)
+    shaping_merge_bonus: float = Field(default=0.08, ge=0.0)
+    shaping_unspent_gold_penalty: float = Field(default=0.01, ge=0.0)
+
+
+class CurriculumStage(BaseModel):
+    """Single stage in the zero-prior automatic difficulty ladder."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    match_format: MatchFormat
+    difficulty: DifficultyMode
+    mode_id: str | None = None
+    num_seats: int = Field(default=4, ge=1, le=4)
+    promote_win_rate: float = Field(default=0.55, ge=0.0, le=1.0)
+    min_episodes: int = Field(default=24, ge=1)
+
+
+DEFAULT_CURRICULUM_STAGES: tuple[CurriculumStage, ...] = (
+    CurriculumStage(
+        name="stage0_solo_rapid",
+        match_format=MatchFormat.SOLO_RAPID,
+        difficulty=DifficultyMode.FAST,
+        mode_id="mode_single_funny",
+        num_seats=1,
+        promote_win_rate=0.60,
+        min_episodes=24,
+    ),
+    CurriculumStage(
+        name="stage1_alliance_standard",
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.STANDARD,
+        num_seats=4,
+        promote_win_rate=0.60,
+        min_episodes=32,
+    ),
+    CurriculumStage(
+        name="stage2_alliance_hazard",
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.HAZARD,
+        num_seats=4,
+        promote_win_rate=0.55,
+        min_episodes=32,
+    ),
+    CurriculumStage(
+        name="stage3_alliance_extreme",
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.EXTREME,
+        num_seats=4,
+        promote_win_rate=0.50,
+        min_episodes=40,
+    ),
+    CurriculumStage(
+        name="stage4_alliance_ultimate",
+        match_format=MatchFormat.ALLIANCE,
+        difficulty=DifficultyMode.ULTIMATE,
+        num_seats=4,
+        promote_win_rate=1.0,
+        min_episodes=100,
+    ),
+)
 
 
 class ModeConfig(BaseModel):
@@ -77,6 +151,7 @@ class ModeConfig(BaseModel):
     coop_defense_grants_bond_stacks: bool = False
     merge_team_hp_on_final_boss: bool = True
     teammate_strategies: tuple[str, ...] = ("legacy",)
+    teammate_visibility: TeammateVisibility = TeammateVisibility.FULL
     tick_rate: TickRateConfig = Field(default_factory=TickRateConfig)
     reward: RewardConfig = Field(default_factory=RewardConfig)
 

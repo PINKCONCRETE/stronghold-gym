@@ -23,19 +23,12 @@ class _TorchCheckpointPolicy:
     def __init__(self, checkpoint_path: Path, deterministic: bool = False) -> None:
         import torch
 
-        from ash_rl.models import StrongholdEntityPolicy
+        from ash_rl.models import load_policy_from_checkpoint
 
         self._torch = torch
         self._deterministic = deterministic
         self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        payload = torch.load(checkpoint_path, map_location=self._device, weights_only=False)
-        ppo_cfg = payload.get("ppo_cfg", {})
-        self._model = StrongholdEntityPolicy(
-            d_model=int(ppo_cfg.get("d_model", 128)),
-            nhead=int(ppo_cfg.get("nhead", 4)),
-            num_layers=int(ppo_cfg.get("num_layers", 2)),
-        ).to(self._device)
-        self._model.load_state_dict(payload["model_state_dict"])
+        self._model = load_policy_from_checkpoint(checkpoint_path, self._device)
         self._model.eval()
 
     def select_action(self, obs: dict[str, NDArray[Any]], rng: np.random.Generator) -> int:

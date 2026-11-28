@@ -1,4 +1,4 @@
-"""CLI entry points for Masked PPO training (single-GPU / DDP) and cross-play benchmarking."""
+"""CLI entry points for scaling Masked PPO training (4060 / 4x B20Z) and ablation benchmarks."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from ash_core.config import (
     MatchFormat,
     ModeConfig,
     RewardConfig,
+    TeammateVisibility,
     TickRateConfig,
 )
 from ash_rl.baselines import (
@@ -18,6 +19,7 @@ from ash_rl.baselines import (
     RichPolicy,
     evaluate_policy,
 )
+from ash_rl.models import MODEL_PRESETS
 from ash_rl.visualizer import _TorchCheckpointPolicy
 
 _CROSS_PLAY_LINEUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -40,6 +42,7 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
         match_format=MatchFormat(args.match_format),
         num_seats=args.num_seats,
         teammate_strategies=_parse_teammates(getattr(args, "teammates", "legacy")),
+        teammate_visibility=TeammateVisibility(getattr(args, "teammate_visibility", "full")),
         tick_rate=TickRateConfig(
             normal_fps=args.normal_fps,
             boss_fps=args.boss_fps,
@@ -55,7 +58,7 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
 def main_train(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="ash-train",
-        description="Train Entity Transformer Masked PPO on Stronghold Protocol: Regulation.",
+        description="Train Pointer Entity Transformer Masked PPO (RTX 4060 -> 4x B20Z 4B).",
     )
     parser.add_argument("--game-version", default="act3autochess@V3_1")
     parser.add_argument(
@@ -70,6 +73,30 @@ def main_train(argv: list[str] | None = None) -> None:
         default="mixed",
         help="Teammate strategy pool (legacy, ioleta, adaptive, ioleta-adaptive, mixed).",
     )
+    parser.add_argument(
+        "--teammate-visibility",
+        default="full",
+        choices=[v.value for v in TeammateVisibility],
+        help="Ablation switch: 'full' (see teammates) vs 'blind' (zero teammate info).",
+    )
+    parser.add_argument(
+        "--model-preset",
+        default="tiny_1m",
+        choices=[*sorted(MODEL_PRESETS.keys()), "custom"],
+        help="Scaling preset: tiny_1m, base_15m, large_120m, xl_600m, moe_4b, dense_4b.",
+    )
+    parser.add_argument("--d-model", type=int, default=128)
+    parser.add_argument("--nhead", type=int, default=4)
+    parser.add_argument("--num-layers", type=int, default=2)
+    parser.add_argument("--no-bf16", action="store_true")
+    parser.add_argument("--grad-checkpoint", action="store_true")
+    parser.add_argument(
+        "--curriculum",
+        action="store_true",
+        help="Auto-curriculum ladder: solo_rapid -> standard -> hazard -> extreme -> ultimate.",
+    )
+    parser.add_argument("--curriculum-start", type=int, default=0, choices=[0, 1, 2, 3, 4])
+    parser.add_argument("--shaping-anneal-frac", type=float, default=0.35)
     parser.add_argument("--normal-fps", type=int, default=30)
     parser.add_argument("--boss-fps", type=int, default=20)
     parser.add_argument("--boss-jitter", action="store_true")
@@ -78,12 +105,14 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--num-steps", type=int, default=64)
     parser.add_argument("--minibatch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--d-model", type=int, default=128)
+    parser.add_argument("--ent-coef", type=float, default=0.015)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--victory-bonus", type=float, default=2.0)
     parser.add_argument("--boss-share-weight", type=float, default=4.0)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--save-every-updates", type=int, default=25)
+    parser.add_argument("--tb-dir", type=Path, default=None)
     parser.add_argument("--checkpoint-dir", type=Path, default=Path("runs/ppo_v3_1"))
     args = parser.parse_args(argv)
 
@@ -96,10 +125,21 @@ def main_train(argv: list[str] | None = None) -> None:
             num_steps=args.num_steps,
             minibatch_size=args.minibatch_size,
             learning_rate=args.lr,
+            ent_coef=args.ent_coef,
+            model_preset=args.model_preset,
             d_model=args.d_model,
+            nhead=args.nhead,
+            num_layers=args.num_layers,
+            use_bf16=not args.no_bf16,
+            grad_checkpointing=args.grad_checkpoint,
+            enable_curriculum=args.curriculum,
+            curriculum_start_stage=args.curriculum_start,
+            shaping_anneal_frac=args.shaping_anneal_frac,
+            save_every_updates=args.save_every_updates,
             seed=args.seed,
             device=args.device,
             resume_from=args.resume,
+            tb_log_dir=args.tb_dir,
             checkpoint_dir=args.checkpoint_dir,
         ),
         mode_cfg=_build_mode(args),
@@ -110,7 +150,7 @@ def main_train(argv: list[str] | None = None) -> None:
 def main_bench(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="ash-bench",
-        description="Benchmark baselines or PPO checkpoints (with optional diverse cross-play).",
+        description="Benchmark baselines or PPO checkpoints (cross-play & visibility ablations).",
     )
     parser.add_argument("--game-version", default="act3autochess@V3_1")
     parser.add_argument(
@@ -121,6 +161,11 @@ def main_bench(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--num-seats", type=int, default=4)
     parser.add_argument("--teammates", default="legacy")
+    parser.add_argument(
+        "--teammate-visibility",
+        default="full",
+        choices=["full", "blind", "both"],
+    )
     parser.add_argument(
         "--cross-play",
         action="store_true",
@@ -135,6 +180,12 @@ def main_bench(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed-start", type=int, default=1)
     args = parser.parse_args(argv)
 
+    vis_list = (
+        [TeammateVisibility.FULL, TeammateVisibility.BLIND]
+        if args.teammate_visibility == "both"
+        else [TeammateVisibility(args.teammate_visibility)]
+    )
+    args.teammate_visibility = vis_list[0].value
     base_mode = _build_mode(args)
     seed_list = list(range(args.seed_start, args.seed_start + args.seeds))
 
@@ -158,18 +209,22 @@ def main_bench(argv: list[str] | None = None) -> None:
         if args.cross_play
         else ((",".join(base_mode.teammate_strategies), base_mode.teammate_strategies),)
     )
-    for lineup_name, team_tuple in lineups:
-        mode = base_mode.model_copy(update={"teammate_strategies": team_tuple})
-        if args.cross_play:
-            print(f"\n=== Cross-Play Teammate Lineup: {lineup_name} ===")
-        for name, pol in policies:
-            res = evaluate_policy(pol, name, seeds=seed_list, mode=mode)
-            print(
-                f"{res.policy_name:18s} | eps={res.episodes} | win={res.win_rate * 100:5.1f}% | "
-                f"rounds={res.mean_rounds_passed:5.2f} | ret={res.mean_return:6.2f} | "
-                f"boss_dmg={res.mean_boss_damage:9.0f} | share={res.mean_boss_share * 100:4.1f}% | "
-                f"mvp={res.mvp_rate * 100:4.1f}% | sim_err={res.total_sim_errors}"
+    for vis in vis_list:
+        for lineup_name, team_tuple in lineups:
+            mode = base_mode.model_copy(
+                update={"teammate_strategies": team_tuple, "teammate_visibility": vis}
             )
+            if args.cross_play or len(vis_list) > 1:
+                print(f"\n=== Lineup: {lineup_name} | Visibility: {vis.value} ===")
+            for name, pol in policies:
+                res = evaluate_policy(pol, name, seeds=seed_list, mode=mode)
+                print(
+                    f"{res.policy_name:18s} | eps={res.episodes} | "
+                    f"win={res.win_rate * 100:5.1f}% | rounds={res.mean_rounds_passed:5.2f} | "
+                    f"ret={res.mean_return:6.2f} | boss_dmg={res.mean_boss_damage:9.0f} | "
+                    f"share={res.mean_boss_share * 100:4.1f}% | "
+                    f"mvp={res.mvp_rate * 100:4.1f}% | sim_err={res.total_sim_errors}"
+                )
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 本项目与真机接入层仓库 `arknights-harness`（Apache-2.0）分离维护：
 
-- **`stronghold-gym`（本仓库，GPL-3.0-or-later）**：负责从官方数据结构编译版本无关 IR、驱动无头确定性仿真环境（支持常规 30 帧 / Boss 阶段 20 帧配置、索敌仇恨、卡池/波次/机变生成逻辑、终极模拟 115% 移速与同盟模拟联防/血量合并），并在多卡 GPU（如 4× B20Z）或云服务器上执行大规模 RL 训练。
+- **`stronghold-gym`（本仓库，GPL-3.0-or-later）**：负责从官方数据结构编译版本无关 IR、驱动无头确定性仿真环境（支持《卫戍协议·规程·序列Ⅰ》常规 30 帧 / Boss 阶段 20 帧配置、索敌仇恨、共享卡池/波次/机变生成逻辑、终极模拟急行军移速倍率与同盟模拟联防/血量合并），并在单卡（RTX 4060）或多卡 GPU（如 4× B20Z）上执行大规模 RL 训练。
 - **`arknights-harness`（配套仓库，Apache-2.0）**：负责 MuMu 模拟器 12 + ADB 真机控制、70s/30s/16s 硬实时倒计时守卫、增量视觉感知与实机战报回流。
 
 ## 四层单向架构
@@ -46,7 +46,17 @@ uv run mypy src tests
 uv run pytest
 ```
 
-## 参考项目与机制审计
+## 致谢（Acknowledgements）
+
+本项目的离线仿真与数据管线建立在以下优秀开源项目和社区研究工作之上，特此诚挚致谢：
+
+- **[sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）：本项目最核心的仿真底座。原作者与社区贡献者不仅完整复刻了《卫戍协议：盟约》与 **《卫戍协议·规程·序列Ⅰ》（`act3autochess@V3_1`）** 的 283 个手写干员技能、61 个策略指令与 4 位新领袖，还基于客户端反汇编与实测录像还原了官方出怪算法（`RandomEnemyGenerater`）、寻路流场（`Torappu.Battle.SPFA`）、接触阻挡半径、共享卡池库存、高胜率基线人机以及完整的跨版本数据构建工具链，极大节省了本项目从零重建模拟器的工作量。
+- **[Stardust-minus/Stronghold-RL](https://github.com/Stardust-minus/Stronghold-RL)**（GPL-3.0-or-later）：在 Node↔Python IPC 桥接、Entity Transformer 建模与空间布阵打分器思路上提供了重要启发。
+- **[Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)** & **[ArknightsAssets/ArknightsGamedata](https://github.com/ArknightsAssets/ArknightsGamedata)**：长期维护的明日方舟游戏数据上游，使版本升级工作流得以持续复现。
+- **PRTS Wiki** 与 **黑蓑影卫攻略组**及社区实测录像贡献者：提供了大量高难终极模拟机制、卡池与怪组考据资料。
+
+## 参考项目、版本升级与机制审计
 
 - 全部外部开源参考、许可协议与洁净室红线见 [REFERENCES.md](REFERENCES.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 对照 PRTS Wiki 与黑蓑影卫攻略组的机制核对清单见 [docs/mechanics_diff_audit.md](docs/mechanics_diff_audit.md)。
+- 机制还原度与差异审计见 [docs/mechanics_diff_audit.md](docs/mechanics_diff_audit.md)。
+- 新赛季 / 新序列升级与数据编译流程见 [docs/version_update_workflow.md](docs/version_update_workflow.md)。

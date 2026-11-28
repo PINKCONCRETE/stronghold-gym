@@ -9,9 +9,12 @@ import numpy as np
 import pytest
 
 from ash_core.actions import (
+    BOND_FEAT_DIM,
     CHOICE_FEAT_DIM,
     GLOBAL_DIM,
+    NUM_BOND_SLOTS,
     NUM_CHOICE_SLOTS,
+    NUM_GLOBAL_IDS,
     NUM_RICH_ACTIONS,
     NUM_SHOP_SLOTS,
     NUM_TEAMMATE_SLOTS,
@@ -125,16 +128,24 @@ def test_entity_transformer_policy_forward_and_masking() -> None:
     bsz = 4
     mask = np.zeros((bsz, NUM_RICH_ACTIONS), dtype=np.int8)
     mask[:, 0] = 1
-    mask[:, 43] = 1
+    mask[:, 42] = 1
     fake_obs = {
         "global_vec": np.zeros((bsz, GLOBAL_DIM), dtype=np.float32),
+        "global_ids": np.zeros((bsz, NUM_GLOBAL_IDS), dtype=np.int64),
+        "bond_tokens": np.zeros((bsz, NUM_BOND_SLOTS, BOND_FEAT_DIM), dtype=np.float32),
+        "bond_ids": np.zeros((bsz, NUM_BOND_SLOTS), dtype=np.int64),
+        "bond_mask": np.ones((bsz, NUM_BOND_SLOTS), dtype=np.int8),
         "shop_tokens": np.zeros((bsz, NUM_SHOP_SLOTS, SHOP_FEAT_DIM), dtype=np.float32),
+        "shop_ids": np.zeros((bsz, NUM_SHOP_SLOTS), dtype=np.int64),
         "shop_mask": np.ones((bsz, NUM_SHOP_SLOTS), dtype=np.int8),
         "unit_tokens": np.zeros((bsz, NUM_UNIT_SLOTS, UNIT_FEAT_DIM), dtype=np.float32),
+        "unit_ids": np.zeros((bsz, NUM_UNIT_SLOTS), dtype=np.int64),
         "unit_mask": np.zeros((bsz, NUM_UNIT_SLOTS), dtype=np.int8),
         "choice_tokens": np.zeros((bsz, NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM), dtype=np.float32),
+        "choice_ids": np.zeros((bsz, NUM_CHOICE_SLOTS), dtype=np.int64),
         "choice_mask": np.zeros((bsz, NUM_CHOICE_SLOTS), dtype=np.int8),
         "teammate_tokens": np.zeros((bsz, NUM_TEAMMATE_SLOTS, TEAMMATE_FEAT_DIM), dtype=np.float32),
+        "teammate_ids": np.zeros((bsz, NUM_TEAMMATE_SLOTS), dtype=np.int64),
         "teammate_mask": np.ones((bsz, NUM_TEAMMATE_SLOTS), dtype=np.int8),
         "action_mask": mask,
     }
@@ -144,4 +155,4 @@ def test_entity_transformer_policy_forward_and_masking() -> None:
     assert logprob.shape == (bsz,)
     assert entropy.shape == (bsz,)
     assert value.shape == (bsz,)
-    assert all(int(a) in (0, 43) for a in action.tolist())
+    assert all(int(a) in (0, 42) for a in action.tolist())

@@ -21,9 +21,22 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ash_core.actions import (
+    ACTION_AUTO_EQUIP,
+    ACTION_DEPLOY_BENCH_BASE,
+    ACTION_DESTROY_EQUIP_BASE,
+    ACTION_END_PREP_READY,
+    ACTION_FREEZE,
+    ACTION_PICK_OPTION_BASE,
+    ACTION_REFRESH,
+    ACTION_SELL_BENCH_BASE,
+    ACTION_SELL_BOARD_BASE,
+    ACTION_UPGRADE,
+    BOND_FEAT_DIM,
     CHOICE_FEAT_DIM,
     GLOBAL_DIM,
+    NUM_BOND_SLOTS,
     NUM_CHOICE_SLOTS,
+    NUM_GLOBAL_IDS,
     NUM_RICH_ACTIONS,
     NUM_SHOP_SLOTS,
     NUM_TEAMMATE_SLOTS,
@@ -35,13 +48,13 @@ from ash_core.actions import (
 from ash_rl.baselines import HeuristicStrongholdPolicy, RichPolicy
 from ash_rl.visualizer import _TorchCheckpointPolicy
 
-_OPTION_TYPES = {"g.band", "g.choice", "g.reward", "g.offer"}
+_OPTION_TYPES = {"g.band", "g.choice", "g.reward", "g.offer", "g.commandChoice"}
 
 
 def _encode_sp_observation(
     obs: dict[str, Any],
 ) -> tuple[dict[str, NDArray[Any]], dict[int, dict[str, Any]]]:
-    """Convert an sp-ai/1 observation into our 33-token entity dict + action_id->intent map."""
+    """Convert an sp-ai/1 observation into our v2 122-token entity dict + action_id->intent map."""
     pub = obs.get("public") or {}
     own = obs.get("private") or {}
     digest = obs.get("digest") or {}
@@ -50,13 +63,21 @@ def _encode_sp_observation(
     actions: list[dict[str, Any]] = list(digest.get("actions") or [])
 
     global_vec = np.zeros(GLOBAL_DIM, dtype=np.float32)
+    global_ids = np.zeros(NUM_GLOBAL_IDS, dtype=np.int64)
+    bond_tokens = np.zeros((NUM_BOND_SLOTS, BOND_FEAT_DIM), dtype=np.float32)
+    bond_ids = np.zeros(NUM_BOND_SLOTS, dtype=np.int64)
+    bond_mask = np.zeros(NUM_BOND_SLOTS, dtype=np.int8)
     shop_tokens = np.zeros((NUM_SHOP_SLOTS, SHOP_FEAT_DIM), dtype=np.float32)
+    shop_ids = np.zeros(NUM_SHOP_SLOTS, dtype=np.int64)
     shop_mask = np.zeros(NUM_SHOP_SLOTS, dtype=np.int8)
     unit_tokens = np.zeros((NUM_UNIT_SLOTS, UNIT_FEAT_DIM), dtype=np.float32)
+    unit_ids = np.zeros(NUM_UNIT_SLOTS, dtype=np.int64)
     unit_mask = np.zeros(NUM_UNIT_SLOTS, dtype=np.int8)
     choice_tokens = np.zeros((NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM), dtype=np.float32)
+    choice_ids = np.zeros(NUM_CHOICE_SLOTS, dtype=np.int64)
     choice_mask = np.zeros(NUM_CHOICE_SLOTS, dtype=np.int8)
     teammate_tokens = np.zeros((NUM_TEAMMATE_SLOTS, TEAMMATE_FEAT_DIM), dtype=np.float32)
+    teammate_ids = np.zeros(NUM_TEAMMATE_SLOTS, dtype=np.int64)
     teammate_mask = np.zeros(NUM_TEAMMATE_SLOTS, dtype=np.int8)
     action_mask = np.zeros(NUM_RICH_ACTIONS, dtype=np.int8)
     intent_map: dict[int, dict[str, Any]] = {}
@@ -80,20 +101,27 @@ def _encode_sp_observation(
     global_vec[10] = min(2.0, gold / 50.0)
     global_vec[11] = shop_level / 6.0
     global_vec[12] = min(2.0, upgrade_cost / 15.0)
-    global_vec[15] = min(2.0, hp / 45.0)
-    global_vec[17] = len(board) / 8.0
-    global_vec[18] = max(1, int(own.get("deployCap") or 8)) / 8.0
-    global_vec[19] = len(hand) / 10.0
+    global_vec[16] = min(2.0, hp / 45.0)
+    global_vec[19] = len(board) / 8.0
+    global_vec[20] = max(1, int(own.get("deployCap") or 8)) / 8.0
+    global_vec[21] = len(hand) / 10.0
 
-    # Map legal digest actions to rich action IDs
+    for idx, b in enumerate((own.get("bonds") or [])[:NUM_BOND_SLOTS]):
+        if not b:
+            continue
+        bond_mask[idx] = 1
+        bond_tokens[idx, 0] = 1.0
+        bond_tokens[idx, 3] = min(1.0, float(b.get("count") or 0) / 9.0)
+        bond_tokens[idx, 4] = min(1.0, float(b.get("tier") or 0) / 4.0)
+
     option_actions = [a for a in actions if (a.get("intent") or {}).get("t") in _OPTION_TYPES]
     for idx, act in enumerate(option_actions[:NUM_CHOICE_SLOTS]):
-        act_id = 26 + idx
+        act_id = ACTION_PICK_OPTION_BASE + idx
         action_mask[act_id] = 1
         intent_map[act_id] = dict(act["intent"])
         choice_mask[idx] = 1
         choice_tokens[idx, 0] = 1.0
-        choice_tokens[idx, 11] = 1.0
+        choice_tokens[idx, 23] = 1.0
 
     if kind == "prep":
         for act in actions:
@@ -105,22 +133,21 @@ def _encode_sp_observation(
                     action_mask[slot] = 1
                     intent_map[slot] = dict(intent)
             elif t == "g.refresh":
-                action_mask[5] = 1
-                intent_map[5] = dict(intent)
+                action_mask[ACTION_REFRESH] = 1
+                intent_map[ACTION_REFRESH] = dict(intent)
             elif t == "g.levelUp":
-                action_mask[6] = 1
-                intent_map[6] = dict(intent)
+                action_mask[ACTION_UPGRADE] = 1
+                intent_map[ACTION_UPGRADE] = dict(intent)
             elif t == "g.freeze":
-                action_mask[7] = 1
-                intent_map[7] = dict(intent)
-            elif t == "g.equip" and 33 not in intent_map:
-                action_mask[33] = 1
-                intent_map[33] = dict(intent)
+                action_mask[ACTION_FREEZE] = 1
+                intent_map[ACTION_FREEZE] = dict(intent)
+            elif t == "g.equip" and ACTION_AUTO_EQUIP not in intent_map:
+                action_mask[ACTION_AUTO_EQUIP] = 1
+                intent_map[ACTION_AUTO_EQUIP] = dict(intent)
             elif t == "g.ready":
-                action_mask[43] = 1
-                intent_map[43] = dict(intent)
+                action_mask[ACTION_END_PREP_READY] = 1
+                intent_map[ACTION_END_PREP_READY] = dict(intent)
 
-        # Populate shop tokens
         for idx, s in enumerate((shop.get("slots") or [])[:NUM_SHOP_SLOTS]):
             if not s or s.get("sold"):
                 continue
@@ -133,31 +160,34 @@ def _encode_sp_observation(
             shop_tokens[idx, 3] = tier / 6.0
             shop_tokens[idx, 4] = price / 6.0
             shop_tokens[idx, 5] = 1.0 if price <= gold else 0.0
-            shop_tokens[idx, 15] = float(action_mask[idx])
+            shop_tokens[idx, 27] = float(action_mask[idx])
 
-        # Populate bench/board unit tokens and deploy/sell mappings
         for idx, p in enumerate((own.get("hand") or [])[:10]):
             if not p:
                 continue
             unit_mask[idx] = 1
             unit_tokens[idx, 0] = 1.0
-            unit_tokens[idx, 1] = 1.0 if p.get("kind") == "chess" else 0.0
+            unit_tokens[idx, 1] = 1.0
+            unit_tokens[idx, 4] = 1.0 if p.get("kind") == "chess" else 0.0
             uid = p.get("uid")
             for act in actions:
                 intent = act.get("intent") or {}
                 if intent.get("uid") != uid:
                     continue
-                if intent.get("t") in {"g.sell", "g.destroy"} and (8 + idx) not in intent_map:
-                    action_mask[8 + idx] = 1
-                    intent_map[8 + idx] = dict(intent)
+                if (
+                    intent.get("t") in {"g.sell", "g.destroy"}
+                    and (ACTION_SELL_BENCH_BASE + idx) not in intent_map
+                ):
+                    action_mask[ACTION_SELL_BENCH_BASE + idx] = 1
+                    intent_map[ACTION_SELL_BENCH_BASE + idx] = dict(intent)
                 elif (
                     idx < 5
                     and intent.get("t") == "g.move"
                     and (intent.get("to") or {}).get("area") == "board"
-                    and (38 + idx) not in intent_map
+                    and (ACTION_DEPLOY_BENCH_BASE + idx) not in intent_map
                 ):
-                    action_mask[38 + idx] = 1
-                    intent_map[38 + idx] = dict(intent)
+                    action_mask[ACTION_DEPLOY_BENCH_BASE + idx] = 1
+                    intent_map[ACTION_DEPLOY_BENCH_BASE + idx] = dict(intent)
 
         for idx, p in enumerate((own.get("board") or [])[:8]):
             if not p:
@@ -165,10 +195,37 @@ def _encode_sp_observation(
             slot = 10 + idx
             unit_mask[slot] = 1
             unit_tokens[slot, 0] = 1.0
-            unit_tokens[slot, 1] = 1.0
             unit_tokens[slot, 2] = 1.0
+            unit_tokens[slot, 4] = 1.0
+            uid = p.get("uid")
+            for act in actions:
+                intent = act.get("intent") or {}
+                if (
+                    intent.get("uid") == uid
+                    and intent.get("t") == "g.sell"
+                    and (ACTION_SELL_BOARD_BASE + idx) not in intent_map
+                ):
+                    action_mask[ACTION_SELL_BOARD_BASE + idx] = 1
+                    intent_map[ACTION_SELL_BOARD_BASE + idx] = dict(intent)
 
-    # Populate teammate tokens
+        for idx, p in enumerate((own.get("temp") or [])[:5]):
+            if not p:
+                continue
+            slot = 18 + idx
+            unit_mask[slot] = 1
+            unit_tokens[slot, 0] = 1.0
+            unit_tokens[slot, 3] = 1.0
+            uid = p.get("uid")
+            for act in actions:
+                intent = act.get("intent") or {}
+                if (
+                    intent.get("uid") == uid
+                    and intent.get("t") == "g.destroy"
+                    and (ACTION_DESTROY_EQUIP_BASE + idx) not in intent_map
+                ):
+                    action_mask[ACTION_DESTROY_EQUIP_BASE + idx] = 1
+                    intent_map[ACTION_DESTROY_EQUIP_BASE + idx] = dict(intent)
+
     own_pid = own.get("playerId")
     others = [pl for pl in (pub.get("players") or []) if pl.get("playerId") != own_pid]
     for idx, pl in enumerate(others[:NUM_TEAMMATE_SLOTS]):
@@ -176,21 +233,29 @@ def _encode_sp_observation(
         teammate_tokens[idx, 0] = 1.0
         teammate_tokens[idx, 1] = 1.0 if pl.get("alive") else 0.0
         teammate_tokens[idx, 2] = min(2.0, float(pl.get("lp") or 0) / 45.0)
-        teammate_tokens[idx, 3] = float(pl.get("level") or 1) / 6.0
-        teammate_tokens[idx, 4] = float(pl.get("deployCount") or 0) / 8.0
+        teammate_tokens[idx, 4] = float(pl.get("level") or 1) / 6.0
+        teammate_tokens[idx, 5] = float(pl.get("deployCount") or 0) / 8.0
 
     if not np.any(action_mask):
-        action_mask[43] = 1
+        action_mask[ACTION_END_PREP_READY] = 1
 
     packed: dict[str, NDArray[Any]] = {
         "global_vec": global_vec,
+        "global_ids": global_ids,
+        "bond_tokens": bond_tokens,
+        "bond_ids": bond_ids,
+        "bond_mask": bond_mask,
         "shop_tokens": shop_tokens,
+        "shop_ids": shop_ids,
         "shop_mask": shop_mask,
         "unit_tokens": unit_tokens,
+        "unit_ids": unit_ids,
         "unit_mask": unit_mask,
         "choice_tokens": choice_tokens,
+        "choice_ids": choice_ids,
         "choice_mask": choice_mask,
         "teammate_tokens": teammate_tokens,
+        "teammate_ids": teammate_ids,
         "teammate_mask": teammate_mask,
         "action_mask": action_mask,
     }
