@@ -33,7 +33,7 @@ const {
   planLayout,
   REHEARSAL_VARIANTS,
 } = await import(modUrl('server/match/bot.js'));
-const { commandSkill } = await import(modUrl('server/match/bandCommands.js'));
+const { commandSkill, commandView } = await import(modUrl('server/match/bandCommands.js'));
 const { officialModeId } = await import(modUrl('shared/versions.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 
@@ -75,6 +75,8 @@ let lastRoundBySeat = new Map();
 let lastLpBySeat = new Map();
 let prepStepsBySeat = new Map();
 let lastDigestBySeat = new Map();
+let commandBlockedStateBySeat = new Map();
+let equipBlockedStateBySeat = new Map();
 let currentModeCfg = null;
 let battleTickLog = [];
 
@@ -195,17 +197,19 @@ function buildOptionIntents(kind, actions) {
   return choices.slice(0, 6);
 }
 
+function seatStateKey(ps) {
+  const handCount = (ps?.hand || []).filter(Boolean).length;
+  const tempCount = (ps?.temp || []).filter(Boolean).length;
+  return `${match?.round || 0}:${ps?.funds || 0}:${ps?.board?.size || 0}:${handCount}:${tempCount}`;
+}
+
 function canUseRegulationCommand(ps) {
   try {
     if (!ps?.command || match.phase !== PHASE.PREP) return false;
+    if (commandBlockedStateBySeat.get(ps.playerId) === seatStateKey(ps)) return false;
     const skill = commandSkill(ps);
-    if (!skill) return false;
-    const rec = ps.command.records?.[skill.effectId];
-    if (!rec) return false;
-    if (skill.limitType === 'ROUND_RESET' && rec.used >= (skill.limitCnt || 1)) return false;
-    if (skill.limitType === 'ALL_LIMIT' && rec.totalUsed >= (skill.limitCnt || 1)) return false;
-    if (rec.readyRound && match.round < rec.readyRound) return false;
-    if ((rec.currentCost ?? skill.cost ?? 0) > ps.funds) return false;
+    const view = commandView(ps);
+    if (!skill || !view?.usable || !view.targets?.length) return false;
     return true;
   } catch {
     return false;
@@ -324,7 +328,9 @@ function buildRichObservation(pid, kind) {
       }
     }
     if (canUseRegulationCommand(ps)) richMask[32] = 1;
-    if (hasType('g.equip')) richMask[33] = 1;
+    if (hasType('g.equip') && equipBlockedStateBySeat.get(pid) !== seatStateKey(ps)) {
+      richMask[33] = 1;
+    }
     if ((own.hand || []).some((p) => p?.kind === 'chess') || (own.board || []).length > 0) {
       for (let v = 0; v < 4; v++) richMask[34 + v] = 1;
     }
@@ -676,17 +682,28 @@ function executeRichAction(pid, actionId) {
   }
   if (actionId === 32) {
     try {
-      botUseCommand(match, ps, false);
+      const ok = Boolean(botUseCommand(match, ps, false) || botUseCommand(match, ps, true));
+      if (!ok) {
+        commandBlockedStateBySeat.set(pid, seatStateKey(ps));
+        return { ok: false, error: 'COMMAND_NO_TARGET' };
+      }
       return { ok: true };
     } catch {
+      commandBlockedStateBySeat.set(pid, seatStateKey(ps));
       return { ok: false, error: 'COMMAND_FAILED' };
     }
   }
   if (actionId === 33) {
+    const beforeKey = seatStateKey(ps);
     try {
       equipItems(match, ps);
+      if (seatStateKey(ps) === beforeKey) {
+        equipBlockedStateBySeat.set(pid, beforeKey);
+        return { ok: false, error: 'EQUIP_NO_CHANGE' };
+      }
       return { ok: true };
     } catch {
+      equipBlockedStateBySeat.set(pid, beforeKey);
       return { ok: false, error: 'EQUIP_FAILED' };
     }
   }
@@ -775,6 +792,8 @@ function handleReset(msg) {
   lastRoundBySeat = new Map();
   lastLpBySeat = new Map();
   prepStepsBySeat = new Map();
+  commandBlockedStateBySeat = new Map();
+  equipBlockedStateBySeat = new Map();
   battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
