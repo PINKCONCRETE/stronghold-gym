@@ -57,6 +57,7 @@ dev = [
 ash-data = "ash_data.cli:main"
 ash-check-compute = "ash_rl.diagnostics:main"
 ash-train = "ash_rl.train:main_train"
+ash-selfplay = "ash_rl.selfplay:main_selfplay"
 ash-bench = "ash_rl.train:main_bench"
 ash-viz = "ash_rl.visualizer:main"
 ash-serve-ai = "ash_rl.serve_sp_ai:main"

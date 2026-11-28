@@ -1763,19 +1763,26 @@ function handleStep(msg) {
   const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
   const myTerm = terminalByPid?.[actingPid] || null;
   const seatTerminalRewards = {};
+  const seatCoopTerminalRewards = {};
+  const seatCompTerminalRewards = {};
   const seatBossShares = {};
   const seatBossRanks = {};
+  const seatIsMvp = {};
   if (terminalByPid) {
     for (const entry of Object.values(terminalByPid)) {
       const key = `seat_${entry.seat}`;
       seatTerminalRewards[key] = entry.terminalReward;
+      seatCoopTerminalRewards[key] = entry.terminalReward - entry.competitiveBonus;
+      seatCompTerminalRewards[key] = entry.competitiveBonus;
       seatBossShares[key] = entry.bossShare;
       seatBossRanks[key] = entry.bossRank;
+      seatIsMvp[key] = Boolean(entry.isMvp);
     }
   }
   const flushedBattles = recordedBattlesBuffer.length ? recordedBattlesBuffer.splice(0) : null;
   const omitLegacy = fastObs && !includeViz;
   return {
+    acting_seat: Number(psBefore?.seat ?? 0),
     active_seat: Number(match.players.get(nextPid)?.seat || 0),
     state: omitLegacy ? null : obs.state,
     reward,
@@ -1786,6 +1793,7 @@ function handleStep(msg) {
     info: {
       exec_ok: Boolean(execRes?.ok),
       exec_error: execRes?.error ?? null,
+      acting_seat: Number(psBefore?.seat ?? 0),
       decision_kind: next?.kind ?? null,
       legal_intents_count: obs.actionsCount,
       coop_reward: coopReward,
@@ -1804,8 +1812,11 @@ function handleStep(msg) {
       ...(terminalByPid
         ? {
             seat_terminal_rewards: seatTerminalRewards,
+            seat_coop_terminal_rewards: seatCoopTerminalRewards,
+            seat_comp_terminal_rewards: seatCompTerminalRewards,
             seat_boss_shares: seatBossShares,
             seat_boss_ranks: seatBossRanks,
+            seat_is_mvp: seatIsMvp,
           }
         : {}),
       ...(obs.viz ? { viz: obs.viz } : {}),

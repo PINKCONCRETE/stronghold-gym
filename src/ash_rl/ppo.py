@@ -60,6 +60,7 @@ class PPOConfig:
     curriculum_start_stage: int = 0
     shaping_anneal_frac: float = 0.35
     save_every_updates: int = 25
+    max_snapshots_on_disk: int = 16
     seed: int = 42
     checkpoint_dir: Path = Path("runs/ppo_v3_1")
     tb_log_dir: Path | None = None
@@ -838,14 +839,30 @@ def train_masked_ppo(
                         stage_idx,
                     )
                 if cfg.save_every_updates > 0 and update % cfg.save_every_updates == 0:
+                    snap_dir = cfg.checkpoint_dir / "snapshots"
                     _save_checkpoint(
-                        cfg.checkpoint_dir / "snapshots" / f"step_{global_step}.pt",
+                        snap_dir / f"step_{global_step}.pt",
                         policy,
                         cfg,
                         active_mode,
                         global_step,
                         stage_idx,
                     )
+                    if cfg.max_snapshots_on_disk > 0 and snap_dir.exists():
+                        snaps = sorted(
+                            snap_dir.glob("*.pt"),
+                            key=lambda p: (p.stat().st_mtime, p.name),
+                        )
+                        if len(snaps) > cfg.max_snapshots_on_disk:
+                            keep = (
+                                {snaps[0], *snaps[-(cfg.max_snapshots_on_disk - 1) :]}
+                                if cfg.max_snapshots_on_disk > 1
+                                else {snaps[-1]}
+                            )
+                            for p in snaps:
+                                if p not in keep:
+                                    with contextlib.suppress(OSError):
+                                        p.unlink()
 
         if rank == 0:
             ckpt_path = cfg.checkpoint_dir / "latest.pt"

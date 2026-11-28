@@ -125,6 +125,7 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--round-clear-bonus", type=float, default=0.05)
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--save-every-updates", type=int, default=25)
+    parser.add_argument("--max-snapshots-on-disk", type=int, default=16)
     parser.add_argument("--tb-dir", type=Path, default=None)
     parser.add_argument("--checkpoint-dir", type=Path, default=Path("runs/ppo_v3_1"))
     args = parser.parse_args(argv)
@@ -152,6 +153,7 @@ def main_train(argv: list[str] | None = None) -> None:
             curriculum_start_stage=args.curriculum_start,
             shaping_anneal_frac=args.shaping_anneal_frac,
             save_every_updates=args.save_every_updates,
+            max_snapshots_on_disk=args.max_snapshots_on_disk,
             seed=args.seed,
             device=args.device,
             resume_from=args.resume,
