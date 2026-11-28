@@ -155,6 +155,8 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
                 "cmd": "reset",
                 "seed": effective_seed,
                 "mode": self._mode.model_dump(),
+                "loadout": self._mode.resolved_loadout(),
+                "diy": self._mode.resolved_diy(),
                 "controlled_seats": list(self._controlled_seats),
                 "include_viz": self._include_viz,
                 "fast_obs": self._fast_obs,

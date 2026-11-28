@@ -25,6 +25,8 @@ GPUS="4"
 DEADLINE_HOURS="12"
 MAX_SNAPS="16"
 SAVE_EVERY="100"
+LOADOUT_PRESET="meta_v3_1"
+DIY_PRESET="meta_v3_1"
 PARALLEL_ABLATION="1"
 RUN_ROOT="runs/b20z_selfplay"
 
@@ -43,6 +45,8 @@ while [[ $# -gt 0 ]]; do
     --deadline-hours) DEADLINE_HOURS="$2"; shift 2 ;;
     --max-snapshots) MAX_SNAPS="$2"; shift 2 ;;
     --save-every) SAVE_EVERY="$2"; shift 2 ;;
+    --loadout-preset) LOADOUT_PRESET="$2"; shift 2 ;;
+    --diy-preset) DIY_PRESET="$2"; shift 2 ;;
     --parallel) PARALLEL_ABLATION="1"; shift 1 ;;
     --sequential) PARALLEL_ABLATION="0"; shift 1 ;;
     --run-root) RUN_ROOT="$2"; shift 2 ;;
@@ -94,6 +98,8 @@ run_variant() {
     --game-version act3autochess@V3_1 \
     --model-preset "${PRESET}" \
     --teammate-visibility "${vis}" \
+    --loadout-preset "${LOADOUT_PRESET}" \
+    --diy-preset "${DIY_PRESET}" \
     --boss-fps 20 \
     --boss-jitter \
     --total-timesteps "${TIMESTEPS}" \

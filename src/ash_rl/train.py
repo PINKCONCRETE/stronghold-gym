@@ -13,6 +13,7 @@ from ash_core.config import (
     TeammateVisibility,
     TickRateConfig,
 )
+from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
 from ash_rl.baselines import (
     HeuristicStrongholdPolicy,
     RandomMaskedPolicy,
@@ -43,6 +44,8 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
         num_seats=args.num_seats,
         teammate_strategies=_parse_teammates(getattr(args, "teammates", "legacy")),
         teammate_visibility=TeammateVisibility(getattr(args, "teammate_visibility", "full")),
+        loadout_preset=str(getattr(args, "loadout_preset", "default")),
+        diy_preset=str(getattr(args, "diy_preset", "none")),
         tick_rate=TickRateConfig(
             normal_fps=args.normal_fps,
             boss_fps=args.boss_fps,
@@ -81,6 +84,18 @@ def main_train(argv: list[str] | None = None) -> None:
         default="full",
         choices=[v.value for v in TeammateVisibility],
         help="Ablation switch: 'full' (see teammates) vs 'blind' (zero teammate info).",
+    )
+    parser.add_argument(
+        "--loadout-preset",
+        default="default",
+        choices=sorted(LOADOUT_PRESETS.keys()),
+        help="Skill/module preset: 'default' or 'meta_v3_1' (weishu/PRTS meta skills).",
+    )
+    parser.add_argument(
+        "--diy-preset",
+        default="none",
+        choices=sorted(DIY_PRESETS.keys()),
+        help="Outer-aid DIY roster preset: 'none' or 'meta_v3_1' (12-op roster + RL CUSTOM_CHECK).",
     )
     parser.add_argument(
         "--model-preset",

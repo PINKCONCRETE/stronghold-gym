@@ -49,6 +49,7 @@ const {
   REHEARSAL_VARIANTS,
 } = await import(modUrl('server/match/bot.js'));
 const { commandSkill, commandView } = await import(modUrl('server/match/bandCommands.js'));
+const { diySlot } = await import(modUrl('shared/diy.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 
 const DIR_MAP = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' };
@@ -113,6 +114,7 @@ let lastDigestBySeat = new Map();
 let commandBlockedStateBySeat = new Map();
 let equipBlockedStateBySeat = new Map();
 let layoutBlockedStateBySeat = new Map();
+let pendingDiyBringBySeat = new Map();
 let includeViz = false;
 let fastObs = false;
 let recordBattleFrames = false;
@@ -353,9 +355,39 @@ function createPhaseTickBattleClass(tickCfg, captureCfg) {
   };
 }
 
+function legalRemainingDiySlots(ps) {
+  if (!match || !ps || match.phase !== PHASE.CUSTOM_CHECK || ps.diyBring != null) return [];
+  const limits = match.gd?.diyBringLimits;
+  if (!limits || !ps.diy || !Object.keys(ps.diy).length) return [];
+  const picked = pendingDiyBringBySeat.get(ps.playerId) || [];
+  const pickedSet = new Set(picked);
+  const bannedSet = new Set(
+    typeof match._diyBannedSlots === 'function' ? match._diyBannedSlots(ps) : []
+  );
+  const tierCount = {};
+  for (const sid of picked) {
+    const t = diySlot(sid, match.gd.raw)?.tier ?? 0;
+    tierCount[t] = (tierCount[t] || 0) + 1;
+  }
+  const out = [];
+  for (const slotId of Object.keys(ps.diy)) {
+    if (pickedSet.has(slotId) || bannedSet.has(slotId)) continue;
+    const info = diySlot(slotId, match.gd.raw);
+    const tier = info?.tier ?? 0;
+    const cap = Number(limits[tier] ?? limits[String(tier)] ?? 0);
+    if (cap > 0 && (tierCount[tier] || 0) >= cap) continue;
+    if (cap <= 0) continue;
+    const rec = ps._diyRecords?.get(slotId) || null;
+    out.push({ slotId, tier, pick: ps.diy[slotId], rec });
+  }
+  return out;
+}
+
 function mapPhase(m, kind) {
   if (summary) return 'match_end';
-  if (kind === 'band' || m.phase === PHASE.BAND_DRAFT) return 'strategy_select';
+  if (kind === 'band' || kind === 'diy' || m.phase === PHASE.BAND_DRAFT || m.phase === PHASE.CUSTOM_CHECK) {
+    return 'strategy_select';
+  }
   if (kind === 'card' || m.phase === PHASE.SP_DRAFT) return 'adaptation_draft';
   if (m.phase === PHASE.PREP) return 'prep';
   if (m.phase === PHASE.UNITE) return 'coop_defense';
@@ -367,6 +399,9 @@ function mapPhase(m, kind) {
 function decisionKind(m, ps) {
   if (!m || !ps || summary || !ps.alive) return null;
   if (m.phase === PHASE.BAND_DRAFT && m.draftTurn() === ps.playerId) return 'band';
+  if (m.phase === PHASE.CUSTOM_CHECK && ps.diyBring == null && legalRemainingDiySlots(ps).length > 0) {
+    return 'diy';
+  }
   if (m.phase === PHASE.SP_DRAFT && m.spTurn() === ps.playerId) return 'card';
   if (m.phase === PHASE.PREP && ps.alive && !ps.ready) return 'prep';
   return null;
@@ -386,8 +421,13 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
         }
         match.handle(pid, { t: 'g.infoReady', setupRevision: match.setupRevision });
       } else if (match.phase === PHASE.CUSTOM_CHECK && ps.diyBring == null) {
-        if (typeof match._diyChoice === 'function') {
-          match.handle(pid, { t: 'g.diyBring', slots: match._diyChoice(ps) });
+        if (legalRemainingDiySlots(ps).length === 0) {
+          const pending = pendingDiyBringBySeat.get(pid);
+          if (pending && pending.length > 0) {
+            match.handle(pid, { t: 'g.diyBring', slots: pending });
+          } else if (typeof match._diyChoice === 'function') {
+            match.handle(pid, { t: 'g.diyBring', slots: match._diyChoice(ps) });
+          }
         }
       }
     }
@@ -497,7 +537,7 @@ function buildRichObservation(pid, kind) {
   const ps = match.players.get(pid);
   const pub = match.publicView();
   const own = ps.privateView();
-  const digest = kind ? aiDigest(match, ps, kind, pub, own) : null;
+  const digest = kind && kind !== 'diy' ? aiDigest(match, ps, kind, pub, own) : null;
   lastDigestBySeat.set(pid, digest);
 
   const isBlind = String(currentModeCfg?.teammate_visibility || 'full') === 'blind';
@@ -505,7 +545,16 @@ function buildRichObservation(pid, kind) {
   const stepInPrep = prepStepsBySeat.get(pid) ?? 0;
   const allowPrepEdit = kind === 'prep' && stepInPrep < MAX_PREP_STEPS_PER_ROUND;
   const hasType = (t) => actions.some((a) => a.intent?.t === t);
-  const optionActions = buildOptionIntents(kind, actions);
+  const diyOptions = kind === 'diy' ? legalRemainingDiySlots(ps) : [];
+  const optionActions =
+    kind === 'diy'
+      ? diyOptions.slice(0, NUM_CHOICE_SLOTS).map((opt) => ({
+          id: opt.slotId,
+          text: opt.pick?.charId || opt.slotId,
+          intent: { t: 'g.diySlot', slotId: opt.slotId, charId: opt.pick?.charId, tier: opt.tier },
+          diyOpt: opt,
+        }))
+      : buildOptionIntents(kind, actions);
   const curStateKey = seatStateKey(ps);
 
   // Owned copies & bonds
@@ -685,6 +734,9 @@ function buildRichObservation(pid, kind) {
 
   for (let i = 0; i < Math.min(NUM_CHOICE_SLOTS, optionActions.length); i++) {
     richMask[ACTION_PICK_OPTION_BASE + i] = 1;
+  }
+  if (kind === 'diy') {
+    richMask[ACTION_END_PREP_READY] = 1;
   }
   if (kind === 'prep' && (own.canReady || hasType('g.ready') || optionActions.length === 0)) {
     richMask[ACTION_END_PREP_READY] = 1;
@@ -1117,6 +1169,8 @@ function buildRichObservation(pid, kind) {
     const intent = act.intent || {};
     const t = intent.t || '';
     const isBand = t === 'g.band';
+    const isDiy = t === 'g.diySlot';
+    const diyOpt = act.diyOpt || null;
     const bandRec = isBand && intent.bandId ? match.gd.band(intent.bandId) : null;
     const card =
       kind === 'card'
@@ -1124,7 +1178,13 @@ function buildRichObservation(pid, kind) {
         : own.personalChoice?.cards?.[intent.idx];
     const rewardSlot = t === 'g.reward' ? own.shop?.rewardOffer?.slots?.[intent.idx] : null;
     const entityKey =
-      intent.bandId || rewardSlot?.id || card?.effectId || card?.id || act.text || act.id;
+      (isDiy ? intent.charId || intent.slotId : null) ||
+      intent.bandId ||
+      rewardSlot?.id ||
+      card?.effectId ||
+      card?.id ||
+      act.text ||
+      act.id;
     const bandBonds = bandRec?.bondIds || [];
     const bandDisabled = bandBonds.some((b) => disabledSet.has(b)) ? 1.0 : 0.0;
     const synergyFlag =
@@ -1135,7 +1195,14 @@ function buildRichObservation(pid, kind) {
 
     let rewardMerge = 0.0;
     let rewardBondHits = 0.0;
-    if (rewardSlot?.id) {
+    if (isDiy && diyOpt?.rec) {
+      const ownBandBonds = new Set(match.gd.band(own.bandId)?.bondIds || []);
+      const diyBonds = diyOpt.rec.bonds || [];
+      const activeHits = diyBonds.filter((b) => !disabledSet.has(b)).length;
+      const bandMatch = diyBonds.some((b) => ownBandBonds.has(b)) ? 1.0 : 0.0;
+      rewardMerge = bandMatch;
+      rewardBondHits = Math.min(1.0, activeHits / 3.0);
+    } else if (rewardSlot?.id) {
       const rBase = match.gd.baseIdOf(rewardSlot.id);
       if ((ownedBaseCounts.get(rBase) || 0) === 2) rewardMerge = 1.0;
       const rRec = match.gd.chess(rewardSlot.id);
@@ -1158,7 +1225,7 @@ function buildRichObservation(pid, kind) {
       bandRec?.skills?.length ? 1.0 : 0.0,
       bandDisabled,
       Number(card?.price || 0) / 10.0,
-      Number(card?.tier || rewardSlot?.tier || 1) / 6.0,
+      Number(diyOpt?.tier || card?.tier || rewardSlot?.tier || 1) / 6.0,
       Number(card?.killChance ?? 0.5),
       card?.kind === 'bounty' ? 1.0 : 0.0,
       card?.kind === 'item' ? 1.0 : 0.0,
@@ -1169,7 +1236,7 @@ function buildRichObservation(pid, kind) {
       rewardBondHits,
       bandRec?.modeTypeList?.includes('MULTI') ? 1.0 : 0.0,
       i / NUM_CHOICE_SLOTS,
-      0.0,
+      isDiy ? 1.0 : 0.0,
       richMask[ACTION_PICK_OPTION_BASE + i],
     ]);
     choiceIds.push(entityIdBucket(entityKey));
@@ -1346,6 +1413,25 @@ function executeRichAction(pid, actionId) {
   const actions = lastDigestBySeat.get(pid)?.actions || [];
   const own = ps.privateView();
 
+  if (kind === 'diy') {
+    const current = pendingDiyBringBySeat.get(pid) || [];
+    if (actionId === ACTION_END_PREP_READY) {
+      return match.handle(pid, { t: 'g.diyBring', slots: current });
+    }
+    if (actionId >= ACTION_PICK_OPTION_BASE && actionId < NUM_RICH_ACTIONS) {
+      const legal = legalRemainingDiySlots(ps);
+      const chosen = legal[actionId - ACTION_PICK_OPTION_BASE];
+      if (!chosen) return { ok: false, error: 'INVALID_DIY_SLOT' };
+      const updated = [...current, chosen.slotId];
+      pendingDiyBringBySeat.set(pid, updated);
+      if (legalRemainingDiySlots(ps).length === 0) {
+        return match.handle(pid, { t: 'g.diyBring', slots: updated });
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: 'INVALID_DIY_ACTION' };
+  }
+
   if (kind === 'prep') {
     prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
   }
@@ -1473,6 +1559,8 @@ function executeLegacyAction(pid, action) {
   } else if (k === 'noop') {
     if (kind === 'band' || kind === 'card') {
       intent = buildOptionIntents(kind, actions)[0]?.intent ?? null;
+    } else if (kind === 'diy') {
+      return match.handle(pid, { t: 'g.diyBring', slots: match._diyChoice(ps) });
     }
   }
 
@@ -1496,6 +1584,7 @@ function handleReset(msg) {
   commandBlockedStateBySeat = new Map();
   equipBlockedStateBySeat = new Map();
   layoutBlockedStateBySeat = new Map();
+  pendingDiyBringBySeat = new Map();
   includeViz = Boolean(msg.include_viz);
   fastObs = Boolean(msg.fast_obs);
   recordBattleFrames = Boolean(msg.record_battle_frames);
@@ -1535,6 +1624,13 @@ function handleReset(msg) {
   const resolvedDiff = data.config?.modes?.[resolvedModeId]?.difficulty || difficulty;
   const botStrategySeats = resolveTeammateStrategySeats(currentModeCfg, seed, numSeats, controlledSet);
 
+  const loadoutCfg =
+    msg.loadout && typeof msg.loadout === 'object' && Object.keys(msg.loadout).length
+      ? msg.loadout
+      : null;
+  const diyCfg =
+    msg.diy && typeof msg.diy === 'object' && Object.keys(msg.diy).length ? msg.diy : null;
+
   const seats = [];
   controlledIds = [];
   for (let i = 0; i < numSeats; i++) {
@@ -1547,6 +1643,8 @@ function handleReset(msg) {
       name: isControlled ? `RL-${i}` : `AI-${i + 1}(${botStrategySeats[String(i)] || 'legacy'})`,
       isBot: !isControlled,
       connected: true,
+      ...(isControlled && loadoutCfg ? { loadout: loadoutCfg } : {}),
+      ...(isControlled && diyCfg ? { diy: diyCfg } : {}),
     });
   }
 
@@ -1611,6 +1709,8 @@ function handleReset(msg) {
       normal_fps: Number(currentModeCfg?.tick_rate?.normal_fps ?? 30),
       teammate_strategies: botStrategySeats,
       teammate_visibility: String(currentModeCfg?.teammate_visibility || 'full'),
+      loadout_count: loadoutCfg ? Object.keys(loadoutCfg).length : 0,
+      diy_roster_count: diyCfg ? Object.keys(diyCfg).length : 0,
       ...(obs.viz ? { viz: obs.viz } : {}),
     },
   };
@@ -1824,6 +1924,7 @@ function handleStep(msg) {
       battle_ticks_recorded: battleTickLog.slice(-4),
       match_errors: match.errorCount,
       sim_errors: match.simErrors,
+      diy_bring: Array.isArray(ps?.diyBring) ? [...ps.diyBring] : [],
       ...(match.simErrors > 0 && match.simErrorLog?.size
         ? {
             sim_error_samples: [...match.simErrorLog.values()].slice(0, 3).map((entry) => ({

@@ -174,3 +174,44 @@ def test_v3_1_data_singleton_and_async_multi_env_rollout() -> None:
         assert dones.shape == (2,)
     finally:
         vec.close()
+
+
+def test_meta_loadout_and_diy_custom_check_rl_selection() -> None:
+    """meta_v3_1 loadout & 12-op DIY roster expose RL-selectable CUSTOM_CHECK picks."""
+    mode = ModeConfig(
+        game_version="act3autochess@V3_1",
+        loadout_preset="meta_v3_1",
+        diy_preset="meta_v3_1",
+    )
+    assert len(mode.resolved_loadout()) >= 10
+    diy = mode.resolved_diy()
+    assert len(diy) == 12
+    assert any(p["charId"] == "char_1035_wisdel" for p in diy.values())
+    assert any(p["charId"] == "char_1050_chen3" for p in diy.values())
+
+    env = StrongholdRichEnv(mode=mode)
+    try:
+        obs, info = env.reset(seed=7)
+        assert info["loadout_count"] == len(mode.resolved_loadout())
+        assert info["diy_roster_count"] == 12
+        assert info["decision_kind"] == "band"
+
+        # Pick first legal strategy -> must enter CUSTOM_CHECK ('diy') for RL selection
+        band_act = int(np.flatnonzero(obs["action_mask"] > 0)[0])
+        obs, _, done, _, info = env.step(band_act)
+        assert not done
+        assert info["decision_kind"] == "diy"
+
+        # Pick legal DIY outer-aid slots sequentially via choice_tokens until prep begins
+        diy_steps = 0
+        while info.get("decision_kind") == "diy" and diy_steps < 6:
+            choice_acts = np.flatnonzero(obs["action_mask"][ACTION_PICK_OPTION_BASE:] > 0)
+            assert len(choice_acts) > 0
+            obs, _, done, _, info = env.step(ACTION_PICK_OPTION_BASE + int(choice_acts[0]))
+            diy_steps += 1
+        assert not done
+        assert diy_steps >= 1
+        assert info["decision_kind"] in ("prep", "card")
+        assert len(info["diy_bring"]) == diy_steps
+    finally:
+        env.close()

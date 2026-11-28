@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ash_core.loadouts import resolve_diy_config, resolve_loadout_config
 
 
 class DifficultyMode(StrEnum):
@@ -244,8 +247,20 @@ class ModeConfig(BaseModel):
     merge_team_hp_on_final_boss: bool = True
     teammate_strategies: tuple[str, ...] = ("legacy",)
     teammate_visibility: TeammateVisibility = TeammateVisibility.FULL
+    loadout_preset: str = "default"
+    diy_preset: str = "none"
+    loadout_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    diy_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     tick_rate: TickRateConfig = Field(default_factory=TickRateConfig)
     reward: RewardConfig = Field(default_factory=RewardConfig)
+
+    def resolved_loadout(self) -> dict[str, dict[str, Any]]:
+        """Return effective operator skill/module loadout map passed to Stronghold-Protocol."""
+        return resolve_loadout_config(self.loadout_preset, self.loadout_overrides)
+
+    def resolved_diy(self) -> dict[str, dict[str, Any]]:
+        """Return effective 5★/6★ DIY outer-aid slot map passed to Stronghold-Protocol."""
+        return resolve_diy_config(self.diy_preset, self.diy_overrides)
 
     def enemy_speed_multiplier(self, round_index: int) -> float:
         """Return effective enemy movement-speed multiplier for a round."""

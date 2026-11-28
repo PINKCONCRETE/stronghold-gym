@@ -34,6 +34,7 @@ from ash_core.config import (
     TeammateVisibility,
     TickRateConfig,
 )
+from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
 from ash_rl.models import (
     MODEL_PRESETS,
     StrongholdEntityPolicy,
@@ -911,6 +912,16 @@ def main_selfplay(argv: list[str] | None = None) -> None:
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
+        "--loadout-preset",
+        default="default",
+        choices=sorted(LOADOUT_PRESETS.keys()),
+    )
+    parser.add_argument(
+        "--diy-preset",
+        default="none",
+        choices=sorted(DIY_PRESETS.keys()),
+    )
+    parser.add_argument(
         "--model-preset",
         default="large_120m",
         choices=[*sorted(MODEL_PRESETS.keys()), "custom"],
@@ -958,6 +969,8 @@ def main_selfplay(argv: list[str] | None = None) -> None:
         num_seats=4,
         teammate_strategies=("mixed",),
         teammate_visibility=TeammateVisibility(args.teammate_visibility),
+        loadout_preset=args.loadout_preset,
+        diy_preset=args.diy_preset,
         tick_rate=TickRateConfig(
             normal_fps=args.normal_fps,
             boss_fps=args.boss_fps,

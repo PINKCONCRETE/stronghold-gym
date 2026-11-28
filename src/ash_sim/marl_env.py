@@ -62,6 +62,8 @@ class StrongholdAllianceAECEnv:
                 "cmd": "reset",
                 "seed": int(seed),
                 "mode": self._mode.model_dump(),
+                "loadout": self._mode.resolved_loadout(),
+                "diy": self._mode.resolved_diy(),
                 "controlled_seats": list(self._seats),
                 "fast_obs": self._fast_obs,
             }
@@ -214,6 +216,8 @@ class AsyncSelfPlayVecEnv:
                 "cmd": "reset",
                 "seed": seed,
                 "mode": spec.mode.model_dump(),
+                "loadout": spec.mode.resolved_loadout(),
+                "diy": spec.mode.resolved_diy(),
                 "controlled_seats": list(spec.controlled_seats),
                 "fast_obs": self._fast_obs,
             }
