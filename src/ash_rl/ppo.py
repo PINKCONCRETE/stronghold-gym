@@ -36,16 +36,18 @@ class PPOConfig:
     total_timesteps: int = 50_000
     num_envs: int = 4
     num_steps: int = 64
-    learning_rate: float = 3e-4
+    learning_rate: float = 1e-4
+    min_lr_ratio: float = 0.20
     gamma: float = 0.995
     gae_lambda: float = 0.95
     clip_coef: float = 0.2
+    target_kl: float = 0.02
     vf_coef: float = 0.5
     ent_coef: float = 0.015
     ent_coef_final: float = 0.003
     moe_aux_coef: float = 0.01
     max_grad_norm: float = 0.5
-    update_epochs: int = 4
+    update_epochs: int = 3
     minibatch_size: int = 64
     model_preset: str = "tiny_1m"
     d_model: int = 128
@@ -55,10 +57,12 @@ class PPOConfig:
     grad_checkpointing: bool = False
     enable_curriculum: bool = False
     enable_multi_env: bool = False
-    multi_env_phase2_frac: float = 0.50
+    multi_env_phase2_frac: float = 0.40
     use_async_env: bool = True
     curriculum_start_stage: int = 0
-    shaping_anneal_frac: float = 0.35
+    shaping_anneal_frac: float = 0.25
+    deadline_hours: float = 0.0
+    target_ultimate_win_rate: float = 0.0
     save_every_updates: int = 25
     max_snapshots_on_disk: int = 16
     seed: int = 42
@@ -205,10 +209,14 @@ def _record_episode_buckets(
     mvp_int: int,
 ) -> None:
     targets: list[str] = []
-    if "ultimate" in env_label:
+    if env_label == "alliance:ultimate":
         targets.extend(["ultimate", "alliance_all"])
-    elif "alliance" in env_label:
+    elif env_label.startswith("alliance"):
         targets.append("alliance_all")
+    elif env_label == "solo:ultimate":
+        targets.extend(["solo_ultimate", "solo_14"])
+    elif env_label.startswith("solo:"):
+        targets.append("solo_14")
     elif "solo_rapid" in env_label:
         targets.append("solo_rapid")
     for bucket in targets:
@@ -342,9 +350,11 @@ def train_masked_ppo(
     stage_wins: list[int] = []
     bucket_stats: dict[str, dict[str, list[float]]] = {
         b: {"rounds": [], "wins": [], "shares": [], "mvps": []}
-        for b in ("ultimate", "alliance_all", "solo_rapid")
+        for b in ("ultimate", "alliance_all", "solo_ultimate", "solo_14", "solo_rapid")
     }
     best_score = -1e9
+    best_ult_score = -1e9
+    updates_completed = 0
 
     started = time.perf_counter()
     global_step = 0
@@ -358,8 +368,11 @@ def train_masked_ppo(
 
     try:
         for update in range(1, num_updates + 1):
+            updates_completed = update
             progress = (update - 1.0) / max(1, num_updates)
-            optimizer.param_groups[0]["lr"] = max(1e-6, (1.0 - progress) * cfg.learning_rate)
+            min_lr = max(1e-6, cfg.learning_rate * max(0.0, min(1.0, cfg.min_lr_ratio)))
+            lr_now = max(min_lr, (1.0 - progress) * cfg.learning_rate)
+            optimizer.param_groups[0]["lr"] = lr_now
             ent_coef_now = cfg.ent_coef + (cfg.ent_coef_final - cfg.ent_coef) * progress
 
             if cfg.shaping_anneal_frac > 0:
@@ -667,9 +680,16 @@ def train_masked_ppo(
             v_loss_val = 0.0
             ent_val = 0.0
             aux_val = 0.0
+            approx_kl_val = 0.0
+            clipfrac_val = 0.0
+            epochs_run = 0
 
             model.train()
             for _ in range(cfg.update_epochs):
+                epochs_run += 1
+                epoch_kl_sum = 0.0
+                epoch_clip_sum = 0.0
+                epoch_count = 0
                 np.random.shuffle(inds)
                 for start in range(0, n_samples, mb_size):
                     mb_inds = inds[start : start + mb_size]
@@ -729,10 +749,28 @@ def train_masked_ppo(
                     nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
                     optimizer.step()
 
+                    with torch.no_grad():
+                        mb_n = int(mb_inds.shape[0])
+                        mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
+                        mb_clip = float(((ratio - 1.0).abs() > cfg.clip_coef).float().mean().item())
+                        epoch_kl_sum += mb_kl * mb_n
+                        epoch_clip_sum += mb_clip * mb_n
+                        epoch_count += mb_n
+
                     pg_loss_val = float(pg_loss.item())
                     v_loss_val = float(v_loss.item())
                     ent_val = float(entropy_loss.item())
                     aux_val = float(moe_aux.item())
+
+                approx_kl_val = epoch_kl_sum / max(1, epoch_count)
+                clipfrac_val = epoch_clip_sum / max(1, epoch_count)
+                if use_ddp and dist.is_initialized():
+                    kl_t = torch.tensor([approx_kl_val, clipfrac_val], device=device)
+                    dist.all_reduce(kl_t, op=dist.ReduceOp.AVG)
+                    approx_kl_val = float(kl_t[0].item())
+                    clipfrac_val = float(kl_t[1].item())
+                if cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
+                    break
 
             if (
                 cfg.enable_curriculum
@@ -779,6 +817,9 @@ def train_masked_ppo(
 
                 ult_st = bucket_stats["ultimate"]
                 ult_extra = ""
+                u_win = 0.0
+                u_share = 0.0
+                u_r = 0.0
                 if ult_st["wins"]:
                     u_win = float(np.mean(ult_st["wins"][-20:])) * 100.0
                     u_share = float(np.mean(ult_st["shares"][-20:])) * 100.0
@@ -789,7 +830,9 @@ def train_masked_ppo(
                     f"[update {update}/{num_updates}] stage={stage_label} step={global_step} "
                     f"sps={sps:.1f} eps={len(completed_returns)} rounds={mean_r:.2f} "
                     f"win={win_r:.1f}% share={share_r:.1f}% mvp={mvp_r:.1f}%"
-                    f"{ult_extra} shaping={shaping_now:.2f} pg={pg_loss_val:.4f} "
+                    f"{ult_extra} shaping={shaping_now:.2f} lr={lr_now:.2e} "
+                    f"kl={approx_kl_val:.5f} clip={clipfrac_val * 100:.1f}% "
+                    f"ep={epochs_run}/{cfg.update_epochs} pg={pg_loss_val:.4f} "
                     f"vf={v_loss_val:.4f} ent={ent_val:.3f} aux={aux_val:.3f}"
                 )
                 if writer is not None:
@@ -800,6 +843,10 @@ def train_masked_ppo(
                     writer.add_scalar("game/mvp_rate_pct", mvp_r, global_step)
                     writer.add_scalar("curriculum/stage_idx", stage_idx, global_step)
                     writer.add_scalar("curriculum/shaping_scale", shaping_now, global_step)
+                    writer.add_scalar("loss/lr", lr_now, global_step)
+                    writer.add_scalar("loss/approx_kl", approx_kl_val, global_step)
+                    writer.add_scalar("loss/clipfrac", clipfrac_val, global_step)
+                    writer.add_scalar("loss/epochs_run", float(epochs_run), global_step)
                     writer.add_scalar("loss/policy", pg_loss_val, global_step)
                     writer.add_scalar("loss/value_dual", v_loss_val, global_step)
                     writer.add_scalar("loss/entropy", ent_val, global_step)
@@ -827,7 +874,25 @@ def train_masked_ppo(
                                 global_step,
                             )
 
-                score_now = stage_idx * 100.0 + win_r + 0.5 * share_r + 0.5 * mean_r
+                if len(ult_st["wins"]) >= 4:
+                    ult_score_now = u_win + 0.5 * u_share + 0.5 * u_r
+                    if ult_score_now > best_ult_score:
+                        best_ult_score = ult_score_now
+                        _save_checkpoint(
+                            cfg.checkpoint_dir / "best_ultimate.pt",
+                            policy,
+                            cfg,
+                            active_mode,
+                            global_step,
+                            stage_idx,
+                        )
+
+                if cfg.enable_multi_env and len(ult_st["wins"]) >= 8:
+                    # Prioritize Alliance Ultimate once sufficient Ultimate samples exist so early
+                    # solo_rapid scores cannot freeze best.pt across Phase 2.
+                    score_now = 1000.0 + u_win + 0.5 * u_share + 0.5 * u_r
+                else:
+                    score_now = stage_idx * 100.0 + win_r + 0.5 * share_r + 0.5 * mean_r
                 if completed_returns and score_now > best_score:
                     best_score = score_now
                     _save_checkpoint(
@@ -864,6 +929,34 @@ def train_masked_ppo(
                                     with contextlib.suppress(OSError):
                                         p.unlink()
 
+            stop_flag = 0
+            if rank == 0:
+                elapsed_h = (time.perf_counter() - started) / 3600.0
+                if cfg.deadline_hours > 0.0 and elapsed_h >= cfg.deadline_hours:
+                    stop_flag = 1
+                    print(
+                        f"[deadline] Reached {elapsed_h:.2f}h >= {cfg.deadline_hours:.2f}h "
+                        f"at step={global_step}; stopping cleanly."
+                    )
+                elif (
+                    cfg.target_ultimate_win_rate > 0.0
+                    and len(bucket_stats["ultimate"]["wins"]) >= 20
+                    and float(np.mean(bucket_stats["ultimate"]["wins"][-20:]))
+                    >= cfg.target_ultimate_win_rate
+                ):
+                    stop_flag = 1
+                    print(
+                        f"[early-stop] Reached target ultimate win rate "
+                        f"{float(np.mean(bucket_stats['ultimate']['wins'][-20:])) * 100:.1f}% "
+                        f">= {cfg.target_ultimate_win_rate * 100:.1f}% at step={global_step}."
+                    )
+            if use_ddp and dist.is_initialized():
+                stop_t = torch.tensor([stop_flag], device=device, dtype=torch.int64)
+                dist.broadcast(stop_t, src=0)
+                stop_flag = int(stop_t.item())
+            if stop_flag == 1:
+                break
+
         if rank == 0:
             ckpt_path = cfg.checkpoint_dir / "latest.pt"
             _save_checkpoint(ckpt_path, policy, cfg, active_mode, global_step, stage_idx)
@@ -886,7 +979,7 @@ def train_masked_ppo(
         final_stage_name = f"{active_mode.match_format.value}:{active_mode.difficulty.value}"
     return TrainSummary(
         total_steps=global_step,
-        updates=num_updates,
+        updates=updates_completed,
         episodes_completed=len(completed_returns),
         mean_ep_return=float(np.mean(completed_returns)) if completed_returns else 0.0,
         mean_rounds_passed=float(np.mean(completed_rounds)) if completed_rounds else 0.0,

@@ -72,7 +72,7 @@ const PROF_INDEX = {
 };
 const FACTION_KEYS = ['SPECIAL', 'FLY', 'TIMES', 'ELEMENT', 'DOT', 'INVISIBLE', 'REFLECTION'];
 
-const MAX_PREP_STEPS_PER_ROUND = 36;
+const MAX_PREP_STEPS_PER_ROUND = 24;
 const MAX_BATTLE_HANDLER_ERRORS = 200;
 const NUM_BOND_SLOTS = 26;
 const NUM_SHOP_SLOTS = 5;
@@ -114,6 +114,7 @@ let lastDigestBySeat = new Map();
 let commandBlockedStateBySeat = new Map();
 let equipBlockedStateBySeat = new Map();
 let layoutBlockedStateBySeat = new Map();
+let freezeBlockedShopBySeat = new Map();
 let pendingDiyBringBySeat = new Map();
 let includeViz = false;
 let fastObs = false;
@@ -478,6 +479,21 @@ function seatStateKey(ps) {
   return `${match?.round || 0}:${ps?.funds || 0}:${ps?.board?.size || 0}:${handCount}:${tempCount}`;
 }
 
+function layoutRosterKey(ps) {
+  const pieces = [...(ps?.hand || []), ...(ps?.board?.values() || [])]
+    .filter((p) => p && p.kind === 'chess')
+    .map((p) => `${p.uid}:${p.id}:${(p.items || []).length}`)
+    .sort();
+  return `${match?.round || 0}:${pieces.join(',')}`;
+}
+
+function shopFreezeKey(own) {
+  const slots = (own?.shop?.slots || [])
+    .slice(0, NUM_SHOP_SLOTS)
+    .map((s) => (s ? `${s.id}:${s.sold ? 1 : 0}` : '_'));
+  return `${match?.round || 0}:${slots.join(',')}`;
+}
+
 function countGoldenUnits(ps) {
   let n = 0;
   for (const p of [...(ps?.hand || []), ...(ps?.board?.values() || [])]) {
@@ -556,6 +572,8 @@ function buildRichObservation(pid, kind) {
         }))
       : buildOptionIntents(kind, actions);
   const curStateKey = seatStateKey(ps);
+  const curLayoutKey = layoutRosterKey(ps);
+  const curShopFreezeKey = shopFreezeKey(own);
 
   // Owned copies & bonds
   const ownedBaseCounts = new Map();
@@ -600,7 +618,9 @@ function buildRichObservation(pid, kind) {
         teammateBondPlayers.set(bId, (teammateBondPlayers.get(bId) || 0) + 1);
         teammateBondTierSum.set(bId, (teammateBondTierSum.get(bId) || 0) + Number(b.tier || 0));
       }
-      for (const piece of pl.board || []) {
+      const matePs = match.players.get(pl.playerId);
+      const mateBoard = matePs?.board ? [...matePs.board.values()] : pl.board || [];
+      for (const piece of mateBoard) {
         if (!piece?.id) continue;
         const base = match.gd.baseIdOf(piece.id);
         const copies = match.gd.isGolden(piece.id) ? 3 : 1;
@@ -672,7 +692,14 @@ function buildRichObservation(pid, kind) {
     }
     if (hasType('g.refresh')) richMask[ACTION_REFRESH] = 1;
     if (hasType('g.levelUp')) richMask[ACTION_UPGRADE] = 1;
-    if (hasType('g.freeze')) richMask[ACTION_FREEZE] = 1;
+    const hasUnsoldSlot = (own.shop?.slots || []).some((s) => s && !s.sold);
+    if (
+      hasType('g.freeze') &&
+      hasUnsoldSlot &&
+      freezeBlockedShopBySeat.get(pid) !== curShopFreezeKey
+    ) {
+      richMask[ACTION_FREEZE] = 1;
+    }
 
     const handPieces = (own.hand || []).slice(0, 10);
     for (let i = 0; i < handPieces.length; i++) {
@@ -710,7 +737,7 @@ function buildRichObservation(pid, kind) {
     const blockedLayouts = layoutBlockedStateBySeat.get(pid);
     if (hasUnits) {
       for (let v = 0; v < 4; v++) {
-        const key = `${curStateKey}:${v}`;
+        const key = `${curLayoutKey}:${v}`;
         if (!blockedLayouts || !blockedLayouts.has(key)) {
           richMask[ACTION_LAYOUT_BASE + v] = 1;
         }
@@ -1262,6 +1289,9 @@ function buildRichObservation(pid, kind) {
     const tLayers = tBonds.reduce((acc, b) => acc + Number(b.layers || 0), 0);
     const tMaxTier = tBonds.reduce((acc, b) => Math.max(acc, Number(b.tier || 0)), 0);
     const matePs = match.players.get(pl.playerId);
+    const mateBoard = matePs?.board ? [...matePs.board.values()] : pl.board || [];
+    const mateShopLevel = Number(pl.shopLevel ?? matePs?.shop?.level ?? pl.level ?? 1);
+    const mateBoardCount = Number(pl.boardCount ?? matePs?.deployCount ?? pl.deployCount ?? 0);
     const mateBossDmg = Number(matePs?.stats?.bossDamage || 0);
     const myBossDmg = Number(ps?.stats?.bossDamage || 0);
     const mateTotalDmg = Number(matePs?.stats?.dmgDealt || 0);
@@ -1271,8 +1301,8 @@ function buildRichObservation(pid, kind) {
       pl.alive ? 1.0 : 0.0,
       Math.min(2.0, Number(pl.lp || 0) / 45.0),
       Math.min(1.0, Number(pl.pendingLp || 0) / 10.0),
-      Number(pl.level || 1) / 6.0,
-      Number(pl.deployCount || 0) / 8.0,
+      mateShopLevel / 6.0,
+      mateBoardCount / 8.0,
       Math.min(1.0, tBonds.length / 8.0),
       Math.min(1.0, tMaxTier / 4.0),
       Math.min(2.0, tLayers / 100.0),
@@ -1285,7 +1315,7 @@ function buildRichObservation(pid, kind) {
       Math.max(-1.0, Math.min(1.0, (mateBossDmg - myBossDmg) / 1_000_000.0)),
       pl.bandId === 'band_goliath' ? 1.0 : 0.0,
       pl.bandId === 'band_touch' ? 1.0 : 0.0,
-      (pl.board || []).filter((u) => match.gd.isGolden(u.id)).length / 8.0,
+      mateBoard.filter((u) => match.gd.isGolden(u.id)).length / 8.0,
       Number(pl.seat || 0) / 4.0,
       pl.ready ? 1.0 : 0.0,
       0.0,
@@ -1361,20 +1391,23 @@ function buildRichObservation(pid, kind) {
           .sort((a, b) => b.tier - a.tier || b.count - a.count)
           .slice(0, 8),
         choices: optionActions.slice(0, 12).map((a, idx) => ({ idx, text: String(a.text || a.id) })),
-        players: (pub.players || []).map((pl) => ({
-          seat: Number(pl.seat || 0),
-          name: String(pl.name || pl.playerId),
-          is_self: pl.playerId === pid,
-          band: String(match.gd.band(pl.bandId)?.name || pl.bandId || '-'),
-          lp: Math.max(0, Number(pl.lp || 0)),
-          alive: Boolean(pl.alive),
-          level: Number(pl.level || 1),
-          units: Number(pl.deployCount || 0),
-          bonds: (pl.bonds || [])
-            .filter((b) => b && Number(b.tier || 0) > 0)
-            .map((b) => String(match.gd.bond(b.bondId)?.name || b.bondId))
-            .slice(0, 3),
-        })),
+        players: (pub.players || []).map((pl) => {
+          const matePs = match.players.get(pl.playerId);
+          return {
+            seat: Number(pl.seat || 0),
+            name: String(pl.name || pl.playerId),
+            is_self: pl.playerId === pid,
+            band: String(match.gd.band(pl.bandId)?.name || pl.bandId || '-'),
+            lp: Math.max(0, Number(pl.lp || 0)),
+            alive: Boolean(pl.alive),
+            level: Number(pl.shopLevel ?? matePs?.shop?.level ?? pl.level ?? 1),
+            units: Number(pl.boardCount ?? matePs?.deployCount ?? pl.deployCount ?? 0),
+            bonds: (pl.bonds || [])
+              .filter((b) => b && Number(b.tier || 0) > 0)
+              .map((b) => String(match.gd.bond(b.bondId)?.name || b.bondId))
+              .slice(0, 3),
+          };
+        }),
       }
     : null;
 
@@ -1441,7 +1474,10 @@ function executeRichAction(pid, actionId) {
   }
   if (actionId === ACTION_REFRESH) return match.handle(pid, { t: 'g.refresh' });
   if (actionId === ACTION_UPGRADE) return match.handle(pid, { t: 'g.levelUp' });
-  if (actionId === ACTION_FREEZE) return match.handle(pid, { t: 'g.freeze' });
+  if (actionId === ACTION_FREEZE) {
+    freezeBlockedShopBySeat.set(pid, shopFreezeKey(own));
+    return match.handle(pid, { t: 'g.freeze' });
+  }
   if (actionId >= ACTION_SELL_BENCH_BASE && actionId < ACTION_SELL_BOARD_BASE) {
     const piece = own.hand?.[actionId - ACTION_SELL_BENCH_BASE];
     if (!piece) return { ok: false, error: 'EMPTY_BENCH_SLOT' };
@@ -1487,7 +1523,7 @@ function executeRichAction(pid, actionId) {
   if (actionId >= ACTION_LAYOUT_BASE && actionId < ACTION_DEPLOY_BENCH_BASE) {
     const v = actionId - ACTION_LAYOUT_BASE;
     const set = layoutBlockedStateBySeat.get(pid) || new Set();
-    set.add(`${seatStateKey(ps)}:${v}`);
+    set.add(`${layoutRosterKey(ps)}:${v}`);
     layoutBlockedStateBySeat.set(pid, set);
     return applyLayoutVariant(match, ps, v);
   }
@@ -1513,6 +1549,26 @@ function executeRichAction(pid, actionId) {
         match.handle(pid, { t: 'g.reward', idx });
       } else {
         break;
+      }
+    }
+    if (currentModeCfg?.auto_assist_on_ready !== false) {
+      try {
+        const hasBenchChess = (ps.hand || []).some((p) => p && p.kind === 'chess');
+        if (hasBenchChess && ps.deployCount < ps.deployCap) {
+          arrange(match, ps);
+        }
+      } catch {
+        // Ignore arrange failure when no legal tiles exist
+      }
+      try {
+        const hasIdleItem =
+          (ps.temp || []).some((p) => p && p.kind === 'item') ||
+          (ps.hand || []).some((p) => p && p.kind === 'item');
+        if (hasIdleItem && [...ps.allChess()].length > 0) {
+          equipItems(match, ps);
+        }
+      } catch {
+        // Ignore equip failure when all equipment slots are full
       }
     }
     return match.handle(pid, { t: 'g.ready', ready: true });
@@ -1584,6 +1640,7 @@ function handleReset(msg) {
   commandBlockedStateBySeat = new Map();
   equipBlockedStateBySeat = new Map();
   layoutBlockedStateBySeat = new Map();
+  freezeBlockedShopBySeat = new Map();
   pendingDiyBringBySeat = new Map();
   includeViz = Boolean(msg.include_viz);
   fastObs = Boolean(msg.fast_obs);
@@ -1720,7 +1777,7 @@ function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
   const rc = modeCfg?.reward || {};
   const victoryBase = Number(rc.victory_base_bonus ?? 6.0);
   const elimPenalty = Number(rc.elimination_penalty ?? 1.0);
-  const defeatProgW = Number(rc.defeat_boss_progress_weight ?? 0.5);
+  const defeatProgW = Number(rc.defeat_boss_progress_weight ?? 1.5);
   const shareW = Number(rc.adversarial_boss_share_weight ?? 4.0);
   const rankTable =
     Array.isArray(rc.adversarial_rank_bonuses) && rc.adversarial_rank_bonuses.length === 4
@@ -1831,8 +1888,14 @@ function handleStep(msg) {
   let coopReward = 0.0;
   let compReward = 0.0;
 
-  if (nowRound > prevRound) {
-    coopReward += Number(rc.round_clear_bonus ?? 0.05) * (nowRound - prevRound);
+  const bossRound = Math.max(1, Number(match?.gd?.bossRound || 14));
+  if (ps?.alive && nowRound > prevRound) {
+    const baseClear = Number(rc.round_clear_bonus ?? 0.16);
+    const useConvex = rc.round_clear_convex !== false;
+    for (let r = prevRound + 1; r <= nowRound; r++) {
+      const w = useConvex ? (Math.min(r, bossRound) / bossRound) ** 2 : 1.0;
+      coopReward += baseClear * w;
+    }
     const perfectBonus = Number(rc.perfect_round_bonus ?? 0.0);
     if (perfectBonus > 0 && nowLp === prevLp) coopReward += perfectBonus;
   }
@@ -1846,12 +1909,13 @@ function handleStep(msg) {
 
   // Annealed early exploration shaping (decays to 0.0 over training)
   if (shapingScale > 0) {
-    if (goldenDelta > 0) {
-      coopReward += shapingScale * Number(rc.shaping_merge_bonus ?? 0.08) * goldenDelta;
+    const mergeBonus = Number(rc.shaping_merge_bonus ?? 0.0);
+    if (goldenDelta > 0 && mergeBonus > 0) {
+      coopReward += shapingScale * mergeBonus * goldenDelta;
     }
     if (isReadyAction && psBefore?.bandId !== 'band_cannot' && goldBefore >= 3) {
       coopReward -=
-        shapingScale * Number(rc.shaping_unspent_gold_penalty ?? 0.01) * Math.min(15, goldBefore);
+        shapingScale * Number(rc.shaping_unspent_gold_penalty ?? 0.005) * Math.min(15, goldBefore);
     }
   }
 

@@ -94,6 +94,14 @@ MODEL_PRESETS: dict[str, ModelPreset] = {
         ffn_dim=1024,
         id_embed_dim=32,
     ),
+    "medium_40m": ModelPreset(
+        name="medium_40m",
+        d_model=512,
+        nhead=8,
+        num_layers=8,
+        ffn_dim=1536,
+        id_embed_dim=40,
+    ),
     "large_120m": ModelPreset(
         name="large_120m",
         d_model=768,

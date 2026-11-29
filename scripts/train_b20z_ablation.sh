@@ -13,14 +13,19 @@
 
 set -euo pipefail
 
-PRESET="large_120m"
+PRESET="medium_40m"
 VISIBILITY="both"
-TIMESTEPS="15000000"
-NUM_ENVS_PER_GPU="12"
+TIMESTEPS="4500000"
+NUM_ENVS_PER_GPU="14"
 NUM_STEPS="128"
 MINIBATCH="512"
-UPDATE_EPOCHS="4"
-LR="1.5e-4"
+UPDATE_EPOCHS="3"
+LR="1e-4"
+TARGET_KL="0.02"
+DEADLINE_HOURS="6.0"
+TARGET_ULT_WIN="0.75"
+LOADOUT_PRESET="meta_v3_1"
+DIY_PRESET="meta_v3_1"
 GPUS="4"
 START_STAGE="0"
 GRAD_CKPT=""
@@ -38,6 +43,11 @@ while [[ $# -gt 0 ]]; do
     --minibatch) MINIBATCH="$2"; shift 2 ;;
     --update-epochs) UPDATE_EPOCHS="$2"; shift 2 ;;
     --lr) LR="$2"; shift 2 ;;
+    --target-kl) TARGET_KL="$2"; shift 2 ;;
+    --deadline-hours) DEADLINE_HOURS="$2"; shift 2 ;;
+    --target-ultimate-win-rate) TARGET_ULT_WIN="$2"; shift 2 ;;
+    --loadout-preset) LOADOUT_PRESET="$2"; shift 2 ;;
+    --diy-preset) DIY_PRESET="$2"; shift 2 ;;
     --gpus) GPUS="$2"; shift 2 ;;
     --start-stage) START_STAGE="$2"; shift 2 ;;
     --grad-checkpoint) GRAD_CKPT="--grad-checkpoint"; shift 1 ;;
@@ -80,6 +90,8 @@ run_variant() {
     --model-preset "${PRESET}" \
     --teammates mixed \
     --teammate-visibility "${vis}" \
+    --loadout-preset "${LOADOUT_PRESET}" \
+    --diy-preset "${DIY_PRESET}" \
     ${SCHEDULE_FLAG} \
     --boss-fps 20 \
     --boss-jitter \
@@ -89,11 +101,15 @@ run_variant() {
     --update-epochs "${UPDATE_EPOCHS}" \
     --minibatch-size "${MINIBATCH}" \
     --lr "${LR}" \
+    --target-kl "${TARGET_KL}" \
+    --deadline-hours "${DEADLINE_HOURS}" \
+    --target-ultimate-win-rate "${TARGET_ULT_WIN}" \
     --victory-bonus 6.0 \
+    --defeat-boss-progress-weight 1.5 \
     --boss-share-weight 4.0 \
     --lp-loss-penalty 0.0 \
     --perfect-round-bonus 0.0 \
-    --round-clear-bonus 0.05 \
+    --round-clear-bonus 0.16 \
     --save-every-updates 50 \
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \

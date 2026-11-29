@@ -5,7 +5,13 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from ash_core.actions import ACTION_PICK_OPTION_BASE, NUM_RICH_ACTIONS
+from ash_core.actions import (
+    ACTION_END_PREP_READY,
+    ACTION_FREEZE,
+    ACTION_LAYOUT_BASE,
+    ACTION_PICK_OPTION_BASE,
+    NUM_RICH_ACTIONS,
+)
 from ash_core.config import (
     DEFAULT_CURRICULUM_STAGES,
     DEFAULT_MULTI_ENV_PHASE1,
@@ -150,15 +156,16 @@ def test_v3_1_data_singleton_and_async_multi_env_rollout() -> None:
     labels = {lbl for lbl, _ in env_modes}
     assert labels == {
         "solo_rapid",
-        "alliance:standard",
-        "alliance:hazard",
-        "alliance:extreme",
+        "solo:hazard",
+        "solo:extreme",
+        "solo:ultimate",
         "alliance:ultimate",
     }
     phase2_modes = allocate_multi_env_modes(
         ModeConfig(), num_envs=10, slices=DEFAULT_MULTI_ENV_PHASE2
     )
     assert sum(1 for lbl, _ in phase2_modes if lbl == "alliance:ultimate") == 5
+    assert sum(1 for lbl, _ in phase2_modes if lbl == "solo:ultimate") == 2
 
     vec = AsyncNodeVecEnv(num_envs=2, env_modes=env_modes[:2], base_seed=31, fast_obs=True)
     try:
@@ -215,3 +222,63 @@ def test_meta_loadout_and_diy_custom_check_rl_selection() -> None:
         assert len(info["diy_bring"]) == diy_steps
     finally:
         env.close()
+
+
+def test_freeze_and_layout_repeat_guards_and_auto_assist_on_ready() -> None:
+    """Freeze & layout actions cannot be spammed per round, and Ready auto-deploys idle bench."""
+    mode = ModeConfig(
+        game_version="act3autochess@V3_1",
+        teammate_visibility=TeammateVisibility.FULL,
+        auto_assist_on_ready=True,
+    )
+    env = StrongholdRichEnv(mode=mode, include_viz=True)
+    try:
+        obs, info = env.reset(seed=101)
+        # Pick opening band
+        band_act = int(np.flatnonzero(obs["action_mask"] > 0)[0])
+        obs, _, done, _, info = env.step(band_act)
+        assert not done
+        assert info["decision_kind"] == "prep"
+
+        # Buy first legal unit onto bench (without deploying manually)
+        buy_slots = [s for s in range(5) if obs["action_mask"][s] > 0]
+        assert buy_slots
+        obs, _, done, _, info = env.step(buy_slots[0])
+        assert not done
+
+        # Freeze once -> must be masked out on the unchanged shop
+        assert obs["action_mask"][ACTION_FREEZE] == 1
+        obs, _, done, _, info = env.step(ACTION_FREEZE)
+        assert not done
+        assert obs["action_mask"][ACTION_FREEZE] == 0
+
+        # Layout variant 0 once -> moving bench->board must NOT unlock variant 0 again
+        assert obs["action_mask"][ACTION_LAYOUT_BASE] == 1
+        obs, _, done, _, info = env.step(ACTION_LAYOUT_BASE)
+        assert not done
+        assert obs["action_mask"][ACTION_LAYOUT_BASE] == 0
+
+        # Buy a second unit onto bench, then Ready without layout -> auto-assist deploys it
+        buy_slots2 = [s for s in range(5) if obs["action_mask"][s] > 0]
+        if buy_slots2:
+            obs, _, done, _, info = env.step(buy_slots2[0])
+            assert not done
+        obs, reward, done, _, info = env.step(ACTION_END_PREP_READY)
+        assert not done
+        # Alive convex R1->R2 survival bonus is positive and small (anti-Goliath early curve)
+        assert 0.0 < reward < 0.02
+        # Teammates in FULL visibility must report real non-zero deployed unit counts
+        assert float(obs["teammate_tokens"][:, 5].sum()) > 0.0
+        # Our own board must contain our bought units (auto-deployed on Ready)
+        viz_board = (info.get("viz") or {}).get("board", [])
+        assert len(viz_board) >= 1
+    finally:
+        env.close()
+
+
+def test_medium_40m_preset_param_count() -> None:
+    """Verify medium_40m sits cleanly between base_15m and large_120m."""
+    with torch.device("meta"):
+        m40 = StrongholdEntityPolicy(preset="medium_40m")
+    params = m40.param_count()
+    assert 20_000_000 <= params <= 45_000_000

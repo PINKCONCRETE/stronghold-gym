@@ -61,17 +61,18 @@ class RewardConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    round_clear_bonus: float = Field(default=0.05, ge=0.0)
+    round_clear_bonus: float = Field(default=0.16, ge=0.0)
+    round_clear_convex: bool = True
     perfect_round_bonus: float = Field(default=0.0, ge=0.0)
     lp_loss_penalty: float = Field(default=0.0, ge=0.0)
     elimination_penalty: float = Field(default=1.0, ge=0.0)
     victory_base_bonus: float = Field(default=6.0, ge=0.0)
-    defeat_boss_progress_weight: float = Field(default=0.5, ge=0.0)
+    defeat_boss_progress_weight: float = Field(default=1.5, ge=0.0)
     adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
     adversarial_rank_bonuses: tuple[float, float, float, float] = (1.2, 0.3, -0.3, -1.2)
     shaping_scale: float = Field(default=1.0, ge=0.0, le=1.0)
-    shaping_merge_bonus: float = Field(default=0.08, ge=0.0)
-    shaping_unspent_gold_penalty: float = Field(default=0.01, ge=0.0)
+    shaping_merge_bonus: float = Field(default=0.0, ge=0.0)
+    shaping_unspent_gold_penalty: float = Field(default=0.005, ge=0.0)
 
 
 class MultiEnvSlice(BaseModel):
@@ -97,29 +98,32 @@ DEFAULT_MULTI_ENV_PHASE1: tuple[MultiEnvSlice, ...] = (
         num_seats=1,
     ),
     MultiEnvSlice(
-        label="alliance:standard",
-        weight=0.20,
-        match_format=MatchFormat.ALLIANCE,
-        difficulty=DifficultyMode.STANDARD,
-        num_seats=4,
-    ),
-    MultiEnvSlice(
-        label="alliance:hazard",
-        weight=0.20,
-        match_format=MatchFormat.ALLIANCE,
+        label="solo:hazard",
+        weight=0.25,
+        match_format=MatchFormat.SOLO_STANDARD,
         difficulty=DifficultyMode.HAZARD,
-        num_seats=4,
+        mode_id="mode_single_8",
+        num_seats=1,
     ),
     MultiEnvSlice(
-        label="alliance:extreme",
-        weight=0.20,
-        match_format=MatchFormat.ALLIANCE,
+        label="solo:extreme",
+        weight=0.25,
+        match_format=MatchFormat.SOLO_STANDARD,
         difficulty=DifficultyMode.EXTREME,
-        num_seats=4,
+        mode_id="mode_single_14",
+        num_seats=1,
+    ),
+    MultiEnvSlice(
+        label="solo:ultimate",
+        weight=0.15,
+        match_format=MatchFormat.SOLO_STANDARD,
+        difficulty=DifficultyMode.ULTIMATE,
+        mode_id="mode_single_20",
+        num_seats=1,
     ),
     MultiEnvSlice(
         label="alliance:ultimate",
-        weight=0.20,
+        weight=0.15,
         match_format=MatchFormat.ALLIANCE,
         difficulty=DifficultyMode.ULTIMATE,
         num_seats=4,
@@ -135,8 +139,16 @@ DEFAULT_MULTI_ENV_PHASE2: tuple[MultiEnvSlice, ...] = (
         num_seats=4,
     ),
     MultiEnvSlice(
-        label="alliance:extreme",
+        label="solo:ultimate",
         weight=0.20,
+        match_format=MatchFormat.SOLO_STANDARD,
+        difficulty=DifficultyMode.ULTIMATE,
+        mode_id="mode_single_20",
+        num_seats=1,
+    ),
+    MultiEnvSlice(
+        label="alliance:extreme",
+        weight=0.15,
         match_format=MatchFormat.ALLIANCE,
         difficulty=DifficultyMode.EXTREME,
         num_seats=4,
@@ -147,21 +159,6 @@ DEFAULT_MULTI_ENV_PHASE2: tuple[MultiEnvSlice, ...] = (
         match_format=MatchFormat.ALLIANCE,
         difficulty=DifficultyMode.HAZARD,
         num_seats=4,
-    ),
-    MultiEnvSlice(
-        label="alliance:standard",
-        weight=0.10,
-        match_format=MatchFormat.ALLIANCE,
-        difficulty=DifficultyMode.STANDARD,
-        num_seats=4,
-    ),
-    MultiEnvSlice(
-        label="solo_rapid",
-        weight=0.05,
-        match_format=MatchFormat.SOLO_RAPID,
-        difficulty=DifficultyMode.FAST,
-        mode_id="mode_single_funny",
-        num_seats=1,
     ),
 )
 
@@ -245,6 +242,7 @@ class ModeConfig(BaseModel):
     ultimate_enemy_speed_multiplier: float = Field(default=1.30, ge=1.0)
     coop_defense_grants_bond_stacks: bool = False
     merge_team_hp_on_final_boss: bool = True
+    auto_assist_on_ready: bool = True
     teammate_strategies: tuple[str, ...] = ("legacy",)
     teammate_visibility: TeammateVisibility = TeammateVisibility.FULL
     loadout_preset: str = "default"

@@ -46,16 +46,19 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
         teammate_visibility=TeammateVisibility(getattr(args, "teammate_visibility", "full")),
         loadout_preset=str(getattr(args, "loadout_preset", "default")),
         diy_preset=str(getattr(args, "diy_preset", "none")),
+        auto_assist_on_ready=not bool(getattr(args, "no_auto_assist", False)),
         tick_rate=TickRateConfig(
             normal_fps=args.normal_fps,
             boss_fps=args.boss_fps,
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(
-            round_clear_bonus=float(getattr(args, "round_clear_bonus", 0.05)),
+            round_clear_bonus=float(getattr(args, "round_clear_bonus", 0.16)),
+            round_clear_convex=not bool(getattr(args, "linear_round_bonus", False)),
             perfect_round_bonus=float(getattr(args, "perfect_round_bonus", 0.0)),
             lp_loss_penalty=float(getattr(args, "lp_loss_penalty", 0.0)),
             victory_base_bonus=float(getattr(args, "victory_bonus", 6.0)),
+            defeat_boss_progress_weight=float(getattr(args, "defeat_boss_progress_weight", 1.5)),
             adversarial_boss_share_weight=float(getattr(args, "boss_share_weight", 4.0)),
         ),
     )
@@ -119,25 +122,33 @@ def main_train(argv: list[str] | None = None) -> None:
         help="Train across 5-mode mixture (Phase 1 balanced -> Phase 2 50% ultimate).",
     )
     parser.add_argument("--curriculum-start", type=int, default=0, choices=[0, 1, 2, 3, 4])
-    parser.add_argument("--shaping-anneal-frac", type=float, default=0.35)
+    parser.add_argument("--shaping-anneal-frac", type=float, default=0.25)
     parser.add_argument("--normal-fps", type=int, default=30)
     parser.add_argument("--boss-fps", type=int, default=20)
     parser.add_argument("--boss-jitter", action="store_true")
+    parser.add_argument("--no-auto-assist", action="store_true")
+    parser.add_argument("--linear-round-bonus", action="store_true")
     parser.add_argument("--total-timesteps", type=int, default=50_000)
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument("--num-steps", type=int, default=64)
-    parser.add_argument("--update-epochs", type=int, default=4)
+    parser.add_argument("--update-epochs", type=int, default=3)
     parser.add_argument("--minibatch-size", type=int, default=64)
     parser.add_argument("--no-async-env", action="store_true")
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.20)
+    parser.add_argument("--target-kl", type=float, default=0.02)
+    parser.add_argument("--gamma", type=float, default=0.995)
     parser.add_argument("--ent-coef", type=float, default=0.015)
+    parser.add_argument("--deadline-hours", type=float, default=0.0)
+    parser.add_argument("--target-ultimate-win-rate", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--victory-bonus", type=float, default=6.0)
+    parser.add_argument("--defeat-boss-progress-weight", type=float, default=1.5)
     parser.add_argument("--boss-share-weight", type=float, default=4.0)
     parser.add_argument("--lp-loss-penalty", type=float, default=0.0)
     parser.add_argument("--perfect-round-bonus", type=float, default=0.0)
-    parser.add_argument("--round-clear-bonus", type=float, default=0.05)
+    parser.add_argument("--round-clear-bonus", type=float, default=0.16)
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--save-every-updates", type=int, default=25)
     parser.add_argument("--max-snapshots-on-disk", type=int, default=16)
@@ -155,7 +166,12 @@ def main_train(argv: list[str] | None = None) -> None:
             update_epochs=args.update_epochs,
             minibatch_size=args.minibatch_size,
             learning_rate=args.lr,
+            min_lr_ratio=args.min_lr_ratio,
+            target_kl=args.target_kl,
+            gamma=args.gamma,
             ent_coef=args.ent_coef,
+            deadline_hours=args.deadline_hours,
+            target_ultimate_win_rate=args.target_ultimate_win_rate,
             model_preset=args.model_preset,
             d_model=args.d_model,
             nhead=args.nhead,
