@@ -118,7 +118,71 @@ let freezeBlockedShopBySeat = new Map();
 let pendingDiyBringBySeat = new Map();
 let includeViz = false;
 let fastObs = false;
+let binaryObs = false;
 let recordBattleFrames = false;
+
+// Fixed-layout little-endian binary observation frame (13,160 bytes) for high-throughput RL IPC:
+//   [0..12432)     Float32Array(3108): global(64), bond(26x18), shop(5x28), unit(23x36), choice(64x24), mate(3x24)
+//   [12432..12932) Int32Array(125):    global(4), bond(26), shop(5), unit(23), choice(64), mate(3)
+//   [12932..13160) Int8Array(228):     bond(26), shop(5), unit(23), choice(64), mate(3), action_mask(107)
+const OBS_F32_COUNT = 64 + 26 * 18 + 5 * 28 + 23 * 36 + 64 * 24 + 3 * 24;
+const OBS_I32_COUNT = 4 + 26 + 5 + 23 + 64 + 3;
+const OBS_I8_COUNT = 26 + 5 + 23 + 64 + 3 + NUM_RICH_ACTIONS;
+const OBS_I32_BYTE_OFFSET = OBS_F32_COUNT * 4;
+const OBS_I8_BYTE_OFFSET = OBS_I32_BYTE_OFFSET + OBS_I32_COUNT * 4;
+const OBS_BIN_BYTES = OBS_I8_BYTE_OFFSET + OBS_I8_COUNT;
+const OBS_BIN_BUF = Buffer.allocUnsafe(OBS_BIN_BYTES);
+const OBS_F32 = new Float32Array(OBS_BIN_BUF.buffer, OBS_BIN_BUF.byteOffset, OBS_F32_COUNT);
+const OBS_I32 = new Int32Array(
+  OBS_BIN_BUF.buffer,
+  OBS_BIN_BUF.byteOffset + OBS_I32_BYTE_OFFSET,
+  OBS_I32_COUNT
+);
+const OBS_I8 = new Int8Array(
+  OBS_BIN_BUF.buffer,
+  OBS_BIN_BUF.byteOffset + OBS_I8_BYTE_OFFSET,
+  OBS_I8_COUNT
+);
+
+function packObsBinary(tensors, richMask) {
+  let fi = 0;
+  const gv = tensors.global_vec;
+  for (let i = 0; i < 64; i++) OBS_F32[fi++] = gv[i];
+  const copy2d = (rows, nRows, nCols) => {
+    for (let r = 0; r < nRows; r++) {
+      const row = rows[r];
+      for (let c = 0; c < nCols; c++) OBS_F32[fi++] = row[c];
+    }
+  };
+  copy2d(tensors.bond_tokens, NUM_BOND_SLOTS, 18);
+  copy2d(tensors.shop_tokens, NUM_SHOP_SLOTS, 28);
+  copy2d(tensors.unit_tokens, 23, 36);
+  copy2d(tensors.choice_tokens, NUM_CHOICE_SLOTS, 24);
+  copy2d(tensors.teammate_tokens, NUM_TEAMMATE_SLOTS, 24);
+
+  let ii = 0;
+  const copyI32 = (arr, n) => {
+    for (let i = 0; i < n; i++) OBS_I32[ii++] = arr[i];
+  };
+  copyI32(tensors.global_ids, 4);
+  copyI32(tensors.bond_ids, NUM_BOND_SLOTS);
+  copyI32(tensors.shop_ids, NUM_SHOP_SLOTS);
+  copyI32(tensors.unit_ids, 23);
+  copyI32(tensors.choice_ids, NUM_CHOICE_SLOTS);
+  copyI32(tensors.teammate_ids, NUM_TEAMMATE_SLOTS);
+
+  let mi = 0;
+  const copyI8 = (arr, n) => {
+    for (let i = 0; i < n; i++) OBS_I8[mi++] = arr[i];
+  };
+  copyI8(tensors.bond_mask, NUM_BOND_SLOTS);
+  copyI8(tensors.shop_mask, NUM_SHOP_SLOTS);
+  copyI8(tensors.unit_mask, 23);
+  copyI8(tensors.choice_mask, NUM_CHOICE_SLOTS);
+  copyI8(tensors.teammate_mask, NUM_TEAMMATE_SLOTS);
+  copyI8(richMask, NUM_RICH_ACTIONS);
+  return OBS_BIN_BUF;
+}
 let battleFrameStride = 3;
 let recordedBattlesBuffer = [];
 let currentModeCfg = null;
@@ -1644,6 +1708,7 @@ function handleReset(msg) {
   pendingDiyBringBySeat = new Map();
   includeViz = Boolean(msg.include_viz);
   fastObs = Boolean(msg.fast_obs);
+  binaryObs = Boolean(msg.binary_obs);
   recordBattleFrames = Boolean(msg.record_battle_frames);
   battleFrameStride = Math.max(1, Math.min(15, Number(msg.frame_stride ?? 3)));
   recordedBattlesBuffer = [];
@@ -1748,12 +1813,15 @@ function handleReset(msg) {
 
   const obs = buildRichObservation(pid, kind);
   const omitLegacy = fastObs && !includeViz;
+  const binPayload = binaryObs ? packObsBinary(obs.tensors, obs.richMask) : null;
   return {
+    _binPayload: binPayload,
     active_seat: Number(match.players.get(pid)?.seat || 0),
     state: omitLegacy ? null : obs.state,
     action_mask: omitLegacy ? null : obs.legacyMask,
-    rich_action_mask: obs.richMask,
-    tensors: obs.tensors,
+    ...(binaryObs
+      ? { bin_obs_bytes: OBS_BIN_BYTES }
+      : { rich_action_mask: obs.richMask, tensors: obs.tensors }),
     info: {
       game_version: gameVersion,
       data_singleton_version: versionOfData(getData()),
@@ -1960,15 +2028,18 @@ function handleStep(msg) {
   }
   const flushedBattles = recordedBattlesBuffer.length ? recordedBattlesBuffer.splice(0) : null;
   const omitLegacy = fastObs && !includeViz;
+  const binPayload = binaryObs ? packObsBinary(obs.tensors, obs.richMask) : null;
   return {
+    _binPayload: binPayload,
     acting_seat: Number(psBefore?.seat ?? 0),
     active_seat: Number(match.players.get(nextPid)?.seat || 0),
     state: omitLegacy ? null : obs.state,
     reward,
     terminated,
     action_mask: omitLegacy ? null : obs.legacyMask,
-    rich_action_mask: obs.richMask,
-    tensors: obs.tensors,
+    ...(binaryObs
+      ? { bin_obs_bytes: OBS_BIN_BYTES }
+      : { rich_action_mask: obs.richMask, tensors: obs.tensors }),
     info: {
       exec_ok: Boolean(execRes?.ok),
       exec_error: execRes?.error ?? null,
@@ -2026,7 +2097,14 @@ rl.on('line', (line) => {
       process.exit(0);
     }
     const resp = req.cmd === 'reset' ? handleReset(req) : handleStep(req);
-    process.stdout.write(`${JSON.stringify(resp)}\n`);
+    const binPayload = resp._binPayload || null;
+    if ('_binPayload' in resp) delete resp._binPayload;
+    if (binPayload) {
+      const headerBuf = Buffer.from(`${JSON.stringify(resp)}\n`, 'utf8');
+      process.stdout.write(Buffer.concat([headerBuf, binPayload]));
+    } else {
+      process.stdout.write(`${JSON.stringify(resp)}\n`);
+    }
   } catch (err) {
     process.stdout.write(
       `${JSON.stringify({ error: String(err?.message || err), stack: String(err?.stack || '') })}\n`

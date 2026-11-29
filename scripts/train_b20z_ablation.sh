@@ -30,6 +30,7 @@ GPUS="4"
 START_STAGE="0"
 GRAD_CKPT=""
 COMPILE_FLAG="--compile"
+OVERLAP_FLAG="--overlap-rollout"
 SCHEDULE_FLAG="--multi-env"
 PARALLEL_ABLATION="0"
 RUN_ROOT="runs/b20z"
@@ -54,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     --grad-checkpoint) GRAD_CKPT="--grad-checkpoint"; shift 1 ;;
     --compile) COMPILE_FLAG="--compile"; shift 1 ;;
     --no-compile) COMPILE_FLAG=""; shift 1 ;;
+    --overlap-rollout) OVERLAP_FLAG="--overlap-rollout"; shift 1 ;;
+    --no-overlap-rollout) OVERLAP_FLAG=""; shift 1 ;;
     --multi-env) SCHEDULE_FLAG="--multi-env"; shift 1 ;;
     --curriculum) SCHEDULE_FLAG="--curriculum --curriculum-start ${START_STAGE}"; shift 1 ;;
     --parallel) PARALLEL_ABLATION="1"; shift 1 ;;
@@ -117,7 +120,8 @@ run_variant() {
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \
     ${GRAD_CKPT} \
-    ${COMPILE_FLAG}
+    ${COMPILE_FLAG} \
+    ${OVERLAP_FLAG}
 }
 
 if [[ "$VISIBILITY" == "both" && "$PARALLEL_ABLATION" == "1" ]]; then

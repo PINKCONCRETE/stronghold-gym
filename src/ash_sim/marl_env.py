@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from ash_core.actions import NUM_RICH_ACTIONS
 from ash_core.config import ModeConfig
 from ash_sim.backend import NodeIpcBackend
-from ash_sim.rich_env import _pack_tensors, build_rich_obs_space
+from ash_sim.rich_env import build_rich_obs_space, pack_response_obs
 
 
 class StrongholdAllianceAECEnv:
@@ -31,10 +31,12 @@ class StrongholdAllianceAECEnv:
         controlled_seats: Sequence[int] = (0, 1, 2, 3),
         backend: NodeIpcBackend | None = None,
         fast_obs: bool = False,
+        binary_obs: bool | None = None,
     ) -> None:
         self._mode = mode or ModeConfig()
         self._seats = tuple(controlled_seats)
         self._fast_obs = fast_obs
+        self._binary_obs = bool(fast_obs) if binary_obs is None else bool(binary_obs)
         self.possible_agents: list[str] = [f"seat_{s}" for s in self._seats]
         self.agents: list[str] = []
         self.agent_selection: str = self.possible_agents[0]
@@ -66,11 +68,12 @@ class StrongholdAllianceAECEnv:
                 "diy": self._mode.resolved_diy(),
                 "controlled_seats": list(self._seats),
                 "fast_obs": self._fast_obs,
+                "binary_obs": self._binary_obs,
             }
         )
         active = f"seat_{int(resp.get('active_seat', self._seats[0]))}"
         self.agent_selection = active if active in self.agents else self.agents[0]
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         for a in self.agents:
             self._obs_by_agent[a] = obs
             self.rewards[a] = 0.0
@@ -109,7 +112,7 @@ class StrongholdAllianceAECEnv:
         terminated = bool(resp["terminated"])
         reward = float(resp["reward"])
         next_seat = f"seat_{int(resp.get('active_seat', self._seats[0]))}"
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         info = dict(resp.get("info", {}))
 
         self.rewards[acting] = reward
@@ -177,6 +180,7 @@ class AsyncSelfPlayVecEnv:
         game_version: str = "act3autochess@V3_1",
         base_seed: int = 1,
         fast_obs: bool = True,
+        binary_obs: bool | None = None,
         coalesce_timeout_s: float = 0.0015,
     ) -> None:
         if num_envs < 1:
@@ -187,6 +191,7 @@ class AsyncSelfPlayVecEnv:
         self._base_seed = base_seed
         self._episode_counter = 0
         self._fast_obs = fast_obs
+        self._binary_obs = bool(fast_obs) if binary_obs is None else bool(binary_obs)
         self._coalesce_timeout_s = max(0.0, float(coalesce_timeout_s))
         self._backends = [NodeIpcBackend(game_version=game_version) for _ in range(num_envs)]
         self._specs: list[SelfPlayMatchSpec | None] = [None for _ in range(num_envs)]
@@ -220,9 +225,10 @@ class AsyncSelfPlayVecEnv:
                 "diy": spec.mode.resolved_diy(),
                 "controlled_seats": list(spec.controlled_seats),
                 "fast_obs": self._fast_obs,
+                "binary_obs": self._binary_obs,
             }
         )
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         active_seat = int(resp.get("active_seat", spec.controlled_seats[0]))
         self._active_seat[idx] = active_seat
         self._last_mask[idx] = obs["action_mask"]
@@ -282,7 +288,7 @@ class AsyncSelfPlayVecEnv:
                 prev_match_spec=prev_spec,
             )
 
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         next_seat = int(resp.get("active_seat", prev_spec.controlled_seats[0]))
         self._active_seat[idx] = next_seat
         self._last_mask[idx] = obs["action_mask"]

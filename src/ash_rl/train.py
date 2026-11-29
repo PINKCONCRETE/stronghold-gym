@@ -117,6 +117,11 @@ def main_train(argv: list[str] | None = None) -> None:
         help="Enable torch.compile(dynamic=True) for CUDA PPO updates (recommended on B20Z).",
     )
     parser.add_argument(
+        "--overlap-rollout",
+        action="store_true",
+        help="Overlap background async Node rollouts & BF16 actor_stream with GPU PPO updates.",
+    )
+    parser.add_argument(
         "--curriculum",
         action="store_true",
         help="Auto-curriculum ladder: solo_rapid -> standard -> hazard -> extreme -> ultimate.",
@@ -184,6 +189,7 @@ def main_train(argv: list[str] | None = None) -> None:
             use_bf16=not args.no_bf16,
             grad_checkpointing=args.grad_checkpoint,
             compile_model=args.compile,
+            overlap_rollout=args.overlap_rollout,
             enable_curriculum=args.curriculum,
             enable_multi_env=args.multi_env,
             use_async_env=not args.no_async_env,
