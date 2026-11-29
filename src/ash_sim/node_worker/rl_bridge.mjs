@@ -513,6 +513,14 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
     }
 
     if (controlledIds.every((pid) => !match.players.get(pid)?.alive)) {
+      const anyAliveInMatch = [...match.players.values()].some((p) => p?.alive);
+      const bossRound = Math.max(1, Number(match?.gd?.bossRound || 14));
+      if (!anyAliveInMatch || Number(match.round || 0) >= bossRound) {
+        let flushSteps = 0;
+        while (!summary && flushSteps < 50000 && match.sched.runNext()) {
+          flushSteps += 1;
+        }
+      }
       return null;
     }
 

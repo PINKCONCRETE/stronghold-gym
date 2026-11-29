@@ -32,7 +32,12 @@ from ash_rl.gpu_pipeline import (
     PinnedObsStaging,
     compute_batched_gae_gpu,
 )
-from ash_rl.models import StrongholdEntityPolicy, obs_numpy_to_torch
+from ash_rl.models import (
+    StrongholdEntityPolicy,
+    load_checkpoint_payload,
+    obs_numpy_to_torch,
+    portable_cfg_dict,
+)
 from ash_sim.rich_env import AsyncNodeVecEnv, ParallelNodeVecEnv
 
 
@@ -203,7 +208,7 @@ def _save_checkpoint(
         {
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
-            "ppo_cfg": cfg.__dict__,
+            "ppo_cfg": portable_cfg_dict(cfg),
             "mode_cfg": mode.model_dump(),
             "global_step": global_step,
             "curriculum_stage_idx": stage_idx,
@@ -273,7 +278,7 @@ def train_masked_ppo(
         ).to(device)
 
     if cfg.resume_from is not None and cfg.resume_from.exists():
-        ckpt_payload = torch.load(cfg.resume_from, map_location=device, weights_only=False)
+        ckpt_payload = load_checkpoint_payload(cfg.resume_from, device)
         base_model.load_state_dict(ckpt_payload["model_state_dict"])
 
     anchor_model: StrongholdEntityPolicy | None = None

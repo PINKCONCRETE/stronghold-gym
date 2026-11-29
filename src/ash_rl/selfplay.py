@@ -40,6 +40,7 @@ from ash_rl.models import (
     StrongholdEntityPolicy,
     load_policy_from_checkpoint,
     obs_numpy_to_torch,
+    portable_cfg_dict,
 )
 from ash_rl.ppo import _compute_gae_1d_np, _resolve_device_and_ddp
 from ash_sim.marl_env import AsyncSelfPlayVecEnv, SelfPlayMatchSpec
@@ -92,15 +93,18 @@ class SelfPlayConfig:
     total_timesteps: int = 50_000
     num_envs: int = 4
     num_steps: int = 128
-    learning_rate: float = 1e-4
-    gamma: float = 1.0
+    learning_rate: float = 3e-5
+    min_lr_ratio: float = 0.20
+    gamma: float = 0.995
     gae_lambda: float = 0.95
     clip_coef: float = 0.2
+    target_kl: float = 0.03
     vf_coef: float = 0.5
-    ent_coef: float = 0.01
-    ent_coef_final: float = 0.002
+    ent_coef: float = 0.008
+    ent_coef_final: float = 0.003
     moe_aux_coef: float = 0.01
-    kl_anchor_coef: float = 0.02
+    kl_anchor_coef: float = 0.01
+    kl_anchor_coef_final: float = 0.002
     max_grad_norm: float = 0.5
     update_epochs: int = 4
     minibatch_size: int = 512
@@ -187,10 +191,12 @@ class LeagueSnapshotPool:
         seed_dirs: list[Path],
         device: torch.device,
         *,
+        seed_files: list[Path] | None = None,
         max_pool: int = 6,
         use_bf16: bool = True,
     ) -> None:
         self._seed_dirs = [d for d in seed_dirs if d is not None]
+        self._seed_files = [f for f in (seed_files or []) if f is not None]
         self._device = device
         self._max_pool = max(0, int(max_pool))
         self._use_bf16 = bool(use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
@@ -207,6 +213,13 @@ class LeagueSnapshotPool:
             return 0
         candidates: list[Path] = []
         seen_resolved: set[Path] = set()
+        for fpath in self._seed_files:
+            if not fpath.exists():
+                continue
+            rp = fpath.resolve()
+            if rp not in seen_resolved:
+                seen_resolved.add(rp)
+                candidates.append(fpath)
         for directory in self._seed_dirs:
             if not directory.exists():
                 continue
@@ -269,7 +282,7 @@ def _save_selfplay_checkpoint(
         {
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
-            "selfplay_cfg": cfg.__dict__,
+            "selfplay_cfg": portable_cfg_dict(cfg),
             "mode_cfg": mode.model_dump(),
             "global_step": global_step,
         },
@@ -358,9 +371,13 @@ def train_league_selfplay(
     seed_dirs = [own_snap_dir]
     if cfg.snapshot_dir is not None:
         seed_dirs.insert(0, cfg.snapshot_dir)
+    seed_files: list[Path] = []
+    if cfg.resume_from is not None and cfg.resume_from.exists():
+        seed_files.append(cfg.resume_from)
     pool = LeagueSnapshotPool(
         seed_dirs,
         device,
+        seed_files=seed_files,
         max_pool=cfg.max_league_pool,
         use_bf16=bf16_active,
     )
@@ -473,6 +490,7 @@ def train_league_selfplay(
     }
     episodes_completed = 0
     best_score = -1e9
+    best_ultimate_score = -1e9
     started = time.perf_counter()
     global_step = 0
     updates_done = 0
@@ -558,12 +576,20 @@ def train_league_selfplay(
                     break
 
             progress = (update - 1.0) / max(1, num_updates)
-            optimizer.param_groups[0]["lr"] = max(1e-6, (1.0 - progress) * cfg.learning_rate)
+            lr_floor = max(1e-6, cfg.learning_rate * cfg.min_lr_ratio)
+            lr_now = max(lr_floor, (1.0 - progress) * cfg.learning_rate)
+            optimizer.param_groups[0]["lr"] = lr_now
             ent_coef_now = cfg.ent_coef + (cfg.ent_coef_final - cfg.ent_coef) * progress
+            kl_coef_now = (
+                cfg.kl_anchor_coef + (cfg.kl_anchor_coef_final - cfg.kl_anchor_coef) * progress
+                if cfg.kl_anchor_coef > 0.0
+                else 0.0
+            )
 
             if cfg.refresh_pool_every_updates > 0 and update % cfg.refresh_pool_every_updates == 0:
                 pool.refresh()
 
+            t_rollout_start = time.perf_counter()
             traj_obs: dict[tuple[int, int], list[dict[str, NDArray[Any]]]] = defaultdict(list)
             traj_act: dict[tuple[int, int], list[int]] = defaultdict(list)
             traj_lp: dict[tuple[int, int], list[float]] = defaultdict(list)
@@ -725,15 +751,24 @@ def train_league_selfplay(
             b_v_coop = torch.as_tensor(flat_vc_list, dtype=torch.float32, device=device)
             b_v_comp = torch.as_tensor(flat_vk_list, dtype=torch.float32, device=device)
 
+            t_update_start = time.perf_counter()
+            rollout_s = t_update_start - t_rollout_start
             n_samples = int(b_actions.shape[0])
             mb_size = min(cfg.minibatch_size, n_samples)
             last_pg_t = torch.zeros((), device=device, dtype=torch.float32)
             last_vf_t = torch.zeros((), device=device, dtype=torch.float32)
             last_ent_t = torch.zeros((), device=device, dtype=torch.float32)
             last_kl_t = torch.zeros((), device=device, dtype=torch.float32)
+            last_approx_kl_t = torch.zeros((), device=device, dtype=torch.float32)
+            last_clipfrac_t = torch.zeros((), device=device, dtype=torch.float32)
+            epochs_ran = 0
 
             model.train()
             for _ in range(cfg.update_epochs):
+                epochs_ran += 1
+                epoch_kl_sum = torch.zeros((), device=device, dtype=torch.float32)
+                epoch_cf_sum = torch.zeros((), device=device, dtype=torch.float32)
+                epoch_mbs = 0
                 perm = torch.randperm(n_samples, device=device)
                 for start in range(0, n_samples, mb_size):
                     mb_inds = perm[start : start + mb_size]
@@ -753,6 +788,12 @@ def train_league_selfplay(
 
                         log_ratio = new_logprob - mb_old_logp
                         ratio = log_ratio.exp()
+                        with torch.no_grad():
+                            mb_approx_kl = ((ratio - 1.0) - log_ratio).mean()
+                            mb_clipfrac = ((ratio - 1.0).abs() > cfg.clip_coef).float().mean()
+                            epoch_kl_sum = epoch_kl_sum + mb_approx_kl.float()
+                            epoch_cf_sum = epoch_cf_sum + mb_clipfrac.float()
+                            epoch_mbs += 1
 
                         mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
                         pg_loss = torch.max(
@@ -784,7 +825,7 @@ def train_league_selfplay(
                         entropy_loss = entropy.mean()
 
                         kl_anchor = masked_logits.new_zeros((), dtype=torch.float32)
-                        if anchor_model is not None and cfg.kl_anchor_coef > 0.0:
+                        if anchor_model is not None and kl_coef_now > 0.0:
                             with torch.no_grad():
                                 anc_logits, _ = anchor_model(mb_obs)
                             p_anc = fn.softmax(anc_logits.float(), dim=-1)
@@ -797,7 +838,7 @@ def train_league_selfplay(
                             - ent_coef_now * entropy_loss
                             + cfg.vf_coef * v_loss
                             + cfg.moe_aux_coef * moe_aux
-                            + cfg.kl_anchor_coef * kl_anchor
+                            + kl_coef_now * kl_anchor
                         )
 
                     optimizer.zero_grad(set_to_none=True)
@@ -810,13 +851,38 @@ def train_league_selfplay(
                     last_ent_t = entropy_loss.detach()
                     last_kl_t = kl_anchor.detach()
 
+                epoch_kl_t = epoch_kl_sum / max(1, epoch_mbs)
+                last_approx_kl_t = epoch_kl_t
+                last_clipfrac_t = epoch_cf_sum / max(1, epoch_mbs)
+                if cfg.target_kl > 0.0:
+                    kl_check = epoch_kl_t.detach().clone()
+                    if use_ddp and dist.is_initialized():
+                        dist.all_reduce(kl_check, op=dist.ReduceOp.MAX)
+                    if float(kl_check.item()) > cfg.target_kl:
+                        break
+
+            update_s = time.perf_counter() - t_update_start
             stats_host = (
-                torch.stack([last_pg_t, last_vf_t, last_ent_t, last_kl_t]).float().cpu().tolist()
+                torch.stack(
+                    [
+                        last_pg_t,
+                        last_vf_t,
+                        last_ent_t,
+                        last_kl_t,
+                        last_approx_kl_t,
+                        last_clipfrac_t,
+                    ]
+                )
+                .float()
+                .cpu()
+                .tolist()
             )
             pg_loss_val = float(stats_host[0])
             v_loss_val = float(stats_host[1])
             ent_val = float(stats_host[2])
             kl_val = float(stats_host[3])
+            approx_kl_val = float(stats_host[4])
+            clipfrac_val = float(stats_host[5])
 
             updates_done = update
 
@@ -835,23 +901,33 @@ def train_league_selfplay(
                 bt_sh = _recent("bot", "shares")
                 ult_win = _recent("ultimate", "wins")
                 ult_sh = _recent("ultimate", "shares")
+                ult_rds = _recent("ultimate", "rounds", scale=1.0)
 
                 print(
                     f"[selfplay {update}/{num_updates}] step={global_step} sps={sps:.1f} "
                     f"pool={pool.size} eps={episodes_completed} | "
                     f"sp_win={sp_win:.1f}% lg_win={lg_win:.1f}% lg_sh={lg_sh:.1f}% "
                     f"bot_win={bt_win:.1f}% bot_sh={bt_sh:.1f}% | "
-                    f"ult_win={ult_win:.1f}% ult_sh={ult_sh:.1f}% | "
-                    f"pg={pg_loss_val:.4f} vf={v_loss_val:.4f} ent={ent_val:.3f} kl={kl_val:.4f}"
+                    f"ult_r={ult_rds:.2f} ult_win={ult_win:.1f}% ult_sh={ult_sh:.1f}% | "
+                    f"lr={lr_now:.2e} akl={approx_kl_val:.4f} clip={clipfrac_val * 100:.1f}% "
+                    f"ep={epochs_ran}/{cfg.update_epochs} pg={pg_loss_val:.4f} "
+                    f"vf={v_loss_val:.4f} ent={ent_val:.3f} kl_anc={kl_val:.4f}"
                 )
 
                 if writer is not None:
                     writer.add_scalar("perf/sps", sps, global_step)
+                    writer.add_scalar("perf/rollout_s", rollout_s, global_step)
+                    writer.add_scalar("perf/update_s", update_s, global_step)
                     writer.add_scalar("league/pool_size", pool.size, global_step)
+                    writer.add_scalar("optim/lr", lr_now, global_step)
+                    writer.add_scalar("optim/ent_coef", ent_coef_now, global_step)
+                    writer.add_scalar("optim/kl_anchor_coef", kl_coef_now, global_step)
                     writer.add_scalar("loss/policy", pg_loss_val, global_step)
                     writer.add_scalar("loss/value_dual", v_loss_val, global_step)
                     writer.add_scalar("loss/entropy", ent_val, global_step)
                     writer.add_scalar("loss/kl_anchor", kl_val, global_step)
+                    writer.add_scalar("loss/approx_kl", approx_kl_val, global_step)
+                    writer.add_scalar("loss/clipfrac", clipfrac_val, global_step)
                     for b_name in ("selfplay", "league", "bot", "ultimate"):
                         if stats[b_name]["wins"]:
                             writer.add_scalar(
@@ -875,12 +951,23 @@ def train_league_selfplay(
                                 global_step,
                             )
 
-                score_now = ult_win + 0.5 * ult_sh + 0.3 * lg_sh + 0.2 * bt_win
-                if episodes_completed > 0 and score_now > best_score:
+                score_now = ult_win + 0.5 * ult_sh + 0.3 * lg_sh + 0.2 * bt_win + 1.0 * ult_rds
+                if episodes_completed >= 20 and score_now > best_score:
                     best_score = score_now
                     _save_selfplay_checkpoint(
                         cfg.checkpoint_dir / "best.pt", policy, cfg, base_mode, global_step
                     )
+                if len(stats["ultimate"]["wins"]) >= 20:
+                    ult_score = ult_win + 0.5 * ult_sh + 1.5 * ult_rds
+                    if ult_score > best_ultimate_score:
+                        best_ultimate_score = ult_score
+                        _save_selfplay_checkpoint(
+                            cfg.checkpoint_dir / "best_ultimate.pt",
+                            policy,
+                            cfg,
+                            base_mode,
+                            global_step,
+                        )
                 if cfg.save_every_updates > 0 and update % cfg.save_every_updates == 0:
                     snap_path = own_snap_dir / f"step_{global_step}.pt"
                     _save_selfplay_checkpoint(snap_path, policy, cfg, base_mode, global_step)
@@ -958,7 +1045,11 @@ def main_selfplay(argv: list[str] | None = None) -> None:
     parser.add_argument("--selfplay-prob", type=float, default=0.70)
     parser.add_argument("--league-prob", type=float, default=0.20)
     parser.add_argument("--bot-prob", type=float, default=0.10)
-    parser.add_argument("--kl-anchor-coef", type=float, default=0.02)
+    parser.add_argument("--kl-anchor-coef", type=float, default=0.01)
+    parser.add_argument("--kl-anchor-final", type=float, default=0.002)
+    parser.add_argument("--ent-coef", type=float, default=0.008)
+    parser.add_argument("--ent-coef-final", type=float, default=0.003)
+    parser.add_argument("--target-kl", type=float, default=0.03)
     parser.add_argument("--no-multi-env", action="store_true")
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--grad-checkpoint", action="store_true")
@@ -968,11 +1059,14 @@ def main_selfplay(argv: list[str] | None = None) -> None:
     parser.add_argument("--boss-jitter", action="store_true")
     parser.add_argument("--total-timesteps", type=int, default=10_000_000)
     parser.add_argument("--num-envs", type=int, default=14)
-    parser.add_argument("--num-steps", type=int, default=128)
+    parser.add_argument("--num-steps", type=int, default=256)
     parser.add_argument("--update-epochs", type=int, default=4)
-    parser.add_argument("--minibatch-size", type=int, default=512)
-    parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--gamma", type=float, default=1.0)
+    parser.add_argument("--minibatch-size", type=int, default=1024)
+    parser.add_argument("--lr", type=float, default=3e-5)
+    parser.add_argument("--gamma", type=float, default=0.995)
+    parser.add_argument("--round-clear-bonus", type=float, default=0.16)
+    parser.add_argument("--elimination-penalty", type=float, default=0.0)
+    parser.add_argument("--defeat-boss-progress-weight", type=float, default=1.5)
     parser.add_argument("--victory-bonus", type=float, default=6.0)
     parser.add_argument("--boss-share-weight", type=float, default=4.0)
     parser.add_argument("--save-every-updates", type=int, default=100)
@@ -1000,9 +1094,12 @@ def main_selfplay(argv: list[str] | None = None) -> None:
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(
-            round_clear_bonus=0.05,
+            round_clear_bonus=float(args.round_clear_bonus),
+            round_clear_convex=True,
             perfect_round_bonus=0.0,
             lp_loss_penalty=0.0,
+            elimination_penalty=float(args.elimination_penalty),
+            defeat_boss_progress_weight=float(args.defeat_boss_progress_weight),
             victory_base_bonus=float(args.victory_bonus),
             adversarial_boss_share_weight=float(args.boss_share_weight),
             shaping_scale=0.0,
@@ -1016,9 +1113,13 @@ def main_selfplay(argv: list[str] | None = None) -> None:
             num_steps=args.num_steps,
             learning_rate=args.lr,
             gamma=args.gamma,
+            target_kl=args.target_kl,
+            ent_coef=args.ent_coef,
+            ent_coef_final=args.ent_coef_final,
             update_epochs=args.update_epochs,
             minibatch_size=args.minibatch_size,
             kl_anchor_coef=args.kl_anchor_coef,
+            kl_anchor_coef_final=args.kl_anchor_final,
             selfplay_prob=args.selfplay_prob,
             league_prob=args.league_prob,
             bot_prob=args.bot_prob,

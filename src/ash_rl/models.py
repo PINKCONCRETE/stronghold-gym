@@ -11,6 +11,10 @@ Architecture highlights:
 
 from __future__ import annotations
 
+import pathlib
+import pickle
+import sys
+import types
 from dataclasses import dataclass
 from typing import Any
 
@@ -603,12 +607,54 @@ class StrongholdEntityPolicy(nn.Module):
         return max(0, total - self.num_layers * inactive_experts_per_layer * expert_params)
 
 
+def portable_cfg_dict(cfg: Any) -> dict[str, Any]:
+    """Serialize dataclass/object config with OS-independent string paths."""
+    raw = vars(cfg) if hasattr(cfg, "__dict__") else dict(cfg)
+    return {
+        k: (str(v) if isinstance(v, pathlib.PurePath) else v)
+        for k, v in raw.items()
+    }
+
+
+def _cross_platform_pickle_module() -> types.ModuleType:
+    """Return a pickle-compatible module that maps foreign Path classes safely."""
+
+    class _CompatUnpickler(pickle.Unpickler):
+        def find_class(self, module: str, name: str) -> Any:
+            if module == "pathlib":
+                if sys.platform == "win32" and name == "PosixPath":
+                    return pathlib.PurePosixPath
+                if sys.platform != "win32" and name == "WindowsPath":
+                    return pathlib.PureWindowsPath
+            return super().find_class(module, name)
+
+    mod = types.ModuleType("_ash_compat_pickle")
+    for attr in dir(pickle):
+        setattr(mod, attr, getattr(pickle, attr))
+    mod.Unpickler = _CompatUnpickler  # type: ignore[attr-defined]
+    return mod
+
+
+def load_checkpoint_payload(
+    checkpoint_path: Any,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Load a PyTorch checkpoint safely across Linux/Windows Path encodings."""
+    payload: dict[str, Any] = torch.load(
+        checkpoint_path,
+        map_location=device,
+        weights_only=False,
+        pickle_module=_cross_platform_pickle_module(),
+    )
+    return payload
+
+
 def load_policy_from_checkpoint(
     checkpoint_path: Any,
     device: torch.device,
 ) -> StrongholdEntityPolicy:
     """Reconstruct ``StrongholdEntityPolicy`` from a saved checkpoint dict."""
-    payload = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    payload = load_checkpoint_payload(checkpoint_path, device)
     arch = payload.get("arch_cfg") or {}
     if arch:
         model = StrongholdEntityPolicy(**arch).to(device)
