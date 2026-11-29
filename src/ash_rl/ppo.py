@@ -506,8 +506,10 @@ def train_masked_ppo(
                 b_v_coop = batch.b_v_coop
                 b_v_comp = batch.b_v_comp
 
-                # Immediately launch next rollout on background actor while GPU runs PPO update
-                if update < num_updates:
+                # Launch next rollout concurrently with GPU update (defer on update==1 when
+                # torch.compile is enabled so Dynamo tracing completes without autocast lock clash).
+                defer_next_collect = cfg.compile_model and update == 1
+                if update < num_updates and not defer_next_collect:
                     if update > 1:
                         collector.sync_weights_from(base_model)
                     next_progress = float(update) / max(1, num_updates)
@@ -856,7 +858,7 @@ def train_masked_ppo(
                         entropy_loss = entropy.mean()
 
                         kl_anchor = masked_logits.new_zeros((), dtype=torch.float32)
-                        anc_w = max(0.05, kl_anchor_now) if in_critic_warmup else kl_anchor_now
+                        anc_w = max(0.50, kl_anchor_now) if in_critic_warmup else kl_anchor_now
                         if anchor_model is not None and anc_w > 0.0:
                             with torch.no_grad():
                                 anc_logits, _ = anchor_model(mb_obs)
@@ -922,6 +924,46 @@ def train_masked_ppo(
                 if not in_critic_warmup and cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
                     break
             update_wall_s = time.perf_counter() - t_upd
+
+            if collector is not None and cfg.compile_model and update == 1 and update < num_updates:
+                # TorchDynamo compile completed cleanly on update 1; start overlapped rollouts now.
+                collector.sync_weights_from(base_model)
+                next_progress = float(update) / max(1, num_updates)
+                next_shaping = (
+                    max(0.0, 1.0 - next_progress / cfg.shaping_anneal_frac)
+                    if cfg.shaping_anneal_frac > 0
+                    else 0.0
+                ) * base_mode.reward.shaping_scale
+                if cfg.enable_multi_env:
+                    next_phase = 2 if next_progress >= cfg.multi_env_phase2_frac else 1
+                    next_slices = (
+                        DEFAULT_MULTI_ENV_PHASE2
+                        if next_phase == 2
+                        else DEFAULT_MULTI_ENV_PHASE1
+                    )
+                    next_env_modes = allocate_multi_env_modes(
+                        base_mode,
+                        cfg.num_envs,
+                        slices=next_slices,
+                        rank=rank,
+                        world_size=world_size,
+                        shaping_scale=next_shaping,
+                    )
+                    collector.set_env_modes(env_modes=next_env_modes)
+                else:
+                    next_single = (
+                        _apply_stage(base_mode, curriculum_stages[stage_idx], next_shaping)
+                        if cfg.enable_curriculum
+                        else base_mode.model_copy(
+                            update={
+                                "reward": base_mode.reward.model_copy(
+                                    update={"shaping_scale": next_shaping}
+                                )
+                            }
+                        )
+                    )
+                    collector.set_env_modes(single_mode=next_single)
+                collector.submit_collect()
 
             if (
                 cfg.enable_curriculum

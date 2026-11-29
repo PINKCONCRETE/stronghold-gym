@@ -39,10 +39,11 @@ NUM_ENVS_PER_GPU="14"
 NUM_STEPS="256"
 MINIBATCH="1024"
 UPDATE_EPOCHS="4"
-PPO_LR="5e-5"
-TARGET_KL="0.02"
-KL_ANCHOR="0.03"
+PPO_LR="3e-5"
+TARGET_KL="0.03"
+KL_ANCHOR="0.02"
 CRITIC_WARMUP="8"
+ENT_COEF="0.004"
 DEADLINE_HOURS="4.5"
 TARGET_ULT_WIN="0.75"
 LOADOUT_PRESET="meta_v3_1"
@@ -188,7 +189,7 @@ run_variant() {
     --target-kl "${TARGET_KL}" \
     --kl-anchor-coef "${KL_ANCHOR}" \
     --critic-warmup-updates "${CRITIC_WARMUP}" \
-    --ent-coef 0.008 \
+    --ent-coef "${ENT_COEF}" \
     --deadline-hours "${DEADLINE_HOURS}" \
     --target-ultimate-win-rate "${TARGET_ULT_WIN}" \
     --elimination-penalty 0.0 \

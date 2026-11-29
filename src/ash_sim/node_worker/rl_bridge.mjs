@@ -1614,8 +1614,12 @@ function executeRichAction(pid, actionId) {
     }
     if (currentModeCfg?.auto_assist_on_ready !== false) {
       try {
-        const hasBenchChess = (ps.hand || []).some((p) => p && p.kind === 'chess');
-        if (hasBenchChess && ps.deployCount < ps.deployCap) {
+        const hasAnyChess =
+          (ps.hand || []).some((p) => p && p.kind === 'chess') || (ps.board?.size || 0) > 0;
+        const alreadyLaidOut = layoutBlockedStateBySeat.get(pid) === (match?.round || 0);
+        // Always run arrange() unless the policy explicitly picked a layout variant this round:
+        // once deployCount reaches 8, newly bought Tier-4/5/6 bench carries must swap onto the board.
+        if (hasAnyChess && !alreadyLaidOut) {
           arrange(match, ps);
         }
       } catch {
