@@ -49,6 +49,8 @@ const {
   REHEARSAL_VARIANTS,
 } = await import(modUrl('server/match/bot.js'));
 const { commandSkill, commandView } = await import(modUrl('server/match/bandCommands.js'));
+const { getBotStrategy } = await import(modUrl('server/match/botStrategies.js'));
+const { defineBotStrategy } = await import(modUrl('server/match/botStrategyContract.js'));
 const { diySlot } = await import(modUrl('shared/diy.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 
@@ -798,13 +800,10 @@ function buildRichObservation(pid, kind) {
       richMask[ACTION_AUTO_EQUIP] = 1;
     }
     const hasUnits = (own.hand || []).some((p) => p?.kind === 'chess') || (own.board || []).length > 0;
-    const blockedLayouts = layoutBlockedStateBySeat.get(pid);
-    if (hasUnits) {
+    const layoutUsedThisRound = layoutBlockedStateBySeat.get(pid) === (match?.round || 0);
+    if (hasUnits && !layoutUsedThisRound) {
       for (let v = 0; v < 4; v++) {
-        const key = `${curLayoutKey}:${v}`;
-        if (!blockedLayouts || !blockedLayouts.has(key)) {
-          richMask[ACTION_LAYOUT_BASE + v] = 1;
-        }
+        richMask[ACTION_LAYOUT_BASE + v] = 1;
       }
     }
     for (let i = 0; i < Math.min(5, handPieces.length); i++) {
@@ -1586,9 +1585,7 @@ function executeRichAction(pid, actionId) {
   }
   if (actionId >= ACTION_LAYOUT_BASE && actionId < ACTION_DEPLOY_BENCH_BASE) {
     const v = actionId - ACTION_LAYOUT_BASE;
-    const set = layoutBlockedStateBySeat.get(pid) || new Set();
-    set.add(`${layoutRosterKey(ps)}:${v}`);
-    layoutBlockedStateBySeat.set(pid, set);
+    layoutBlockedStateBySeat.set(pid, match?.round || 0);
     return applyLayoutVariant(match, ps, v);
   }
   if (actionId >= ACTION_DEPLOY_BENCH_BASE && actionId < ACTION_END_PREP_READY) {
@@ -1844,7 +1841,7 @@ function handleReset(msg) {
 function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
   const rc = modeCfg?.reward || {};
   const victoryBase = Number(rc.victory_base_bonus ?? 6.0);
-  const elimPenalty = Number(rc.elimination_penalty ?? 1.0);
+  const elimPenalty = Number(rc.elimination_penalty ?? 0.0);
   const defeatProgW = Number(rc.defeat_boss_progress_weight ?? 1.5);
   const shareW = Number(rc.adversarial_boss_share_weight ?? 4.0);
   const rankTable =
@@ -1998,7 +1995,7 @@ function handleStep(msg) {
         coopReward += mine.terminalReward - mine.competitiveBonus;
       }
     } else if (!ps?.alive) {
-      coopReward -= Number(rc.elimination_penalty ?? 1.0);
+      coopReward -= Number(rc.elimination_penalty ?? 0.0);
     }
   }
 
@@ -2086,6 +2083,445 @@ function handleStep(msg) {
   };
 }
 
+function handleCollectBcEpisode(msg) {
+  if (match) {
+    match.dispose();
+    match = null;
+  }
+  summary = null;
+  lastDigestBySeat = new Map();
+  lastRoundBySeat = new Map();
+  lastLpBySeat = new Map();
+  prepStepsBySeat = new Map();
+  commandBlockedStateBySeat = new Map();
+  equipBlockedStateBySeat = new Map();
+  layoutBlockedStateBySeat = new Map();
+  freezeBlockedShopBySeat = new Map();
+  pendingDiyBringBySeat = new Map();
+  includeViz = false;
+  fastObs = true;
+  binaryObs = true;
+  recordBattleFrames = false;
+  recordedBattlesBuffer = [];
+  battleTickLog = [];
+
+  currentModeCfg = msg.mode || {};
+  const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
+  const fmt = String(currentModeCfg.match_format || 'alliance');
+  const isAlliance = fmt === 'alliance';
+  const roomMode = isAlliance ? 'coop' : 'solo';
+  const diffKey = String(currentModeCfg.difficulty || (fmt === 'solo_rapid' ? 'fast' : 'ultimate'));
+  const difficulty = DIFF_MAP[diffKey] || 'ABYSS';
+  const numSeats = isAlliance ? Math.max(1, Math.min(4, Number(currentModeCfg.num_seats || 4))) : 1;
+  const seed = Number.isInteger(msg.seed) ? msg.seed : 1;
+  const gamma = Number(msg.gamma ?? 0.995);
+  const minRoundsKeep = Number(msg.min_rounds_keep ?? 0);
+  const keepVictoryOnly = Boolean(msg.keep_victory_only);
+  const botRehearsal = Math.max(0, Math.min(8, Number(msg.bot_rehearsal ?? 0)));
+
+  const data = getVersionData(gameVersion, { log: SILENT_LOG });
+  if (versionOfData(getData()) !== gameVersion) {
+    setData(data);
+    rememberOfficialBounds(data);
+  }
+  let resolvedModeId = currentModeCfg.mode_id || null;
+  if (!resolvedModeId) {
+    if (fmt === 'solo_rapid' && data.config?.modes?.mode_single_funny) {
+      resolvedModeId = 'mode_single_funny';
+    } else {
+      resolvedModeId = officialModeId(data.config, roomMode, difficulty);
+    }
+  }
+  const resolvedDiff = data.config?.modes?.[resolvedModeId]?.difficulty || difficulty;
+  const rawStrats =
+    Array.isArray(currentModeCfg?.teammate_strategies) && currentModeCfg.teammate_strategies.length
+      ? currentModeCfg.teammate_strategies.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+      : ['legacy'];
+
+  const seatStratNames = {};
+  for (let s = 0; s < numSeats; s++) {
+    let chosen = rawStrats[s % rawStrats.length];
+    if (chosen === 'mixed') {
+      const poolIdx = Math.abs((seed * 3 + s) | 0) % VALID_BUILTIN_STRATEGIES.length;
+      chosen = VALID_BUILTIN_STRATEGIES[poolIdx];
+    }
+    if (!VALID_BUILTIN_STRATEGIES.includes(chosen)) chosen = 'legacy';
+    seatStratNames[String(s)] = chosen;
+  }
+
+  const loadoutCfg =
+    msg.loadout && typeof msg.loadout === 'object' && Object.keys(msg.loadout).length
+      ? msg.loadout
+      : null;
+
+  const recordsByPid = new Map();
+  const inRecordByPid = new Map();
+  const equipRecKeyByPid = new Map();
+  const seats = [];
+  controlledIds = [];
+  for (let i = 0; i < numSeats; i++) {
+    const pid = `bc_${i}`;
+    controlledIds.push(pid);
+    recordsByPid.set(pid, []);
+    inRecordByPid.set(pid, false);
+    seats.push({
+      seat: i,
+      playerId: pid,
+      name: `BC-${i}(${seatStratNames[String(i)]})`,
+      isBot: true,
+      connected: true,
+      ...(loadoutCfg ? { loadout: loadoutCfg } : {}),
+    });
+  }
+
+  const recordStep = (pid, kind, actionId) => {
+    if (!match || summary || inRecordByPid.get(pid)) return;
+    if (!Number.isInteger(actionId) || actionId < 0 || actionId >= NUM_RICH_ACTIONS) return;
+    inRecordByPid.set(pid, true);
+    try {
+      const obs = buildRichObservation(pid, kind);
+      if (obs.richMask[actionId] !== 1) return;
+      const binCopy = Buffer.from(packObsBinary(obs.tensors, obs.richMask));
+      recordsByPid.get(pid).push({
+        obsBin: binCopy,
+        actionId,
+        round: Math.max(1, Number(match.round || 1)),
+      });
+    } catch {
+      // Skip any rare mid-mutation snapshot exception cleanly
+    } finally {
+      inRecordByPid.set(pid, false);
+    }
+  };
+
+  const botStrategySeats = {};
+  for (let s = 0; s < numSeats; s++) {
+    const baseName = seatStratNames[String(s)];
+    const baseStrat = getBotStrategy(baseName);
+    botStrategySeats[String(s)] = defineBotStrategy({
+      id: `rec-${baseName}-${s}`,
+      base: baseStrat,
+      pickBand(m, ps) {
+        const pid = ps.playerId;
+        let obs = null;
+        let optActions = [];
+        try {
+          obs = buildRichObservation(pid, 'band');
+          const d = lastDigestBySeat.get(pid);
+          optActions = buildOptionIntents('band', d?.actions || []);
+        } catch {
+          obs = null;
+        }
+        const chosenId = baseStrat.pickBand(m, ps);
+        if (obs && chosenId) {
+          const idx = optActions.findIndex(
+            (a) => a.intent?.t === 'g.band' && a.intent.bandId === chosenId
+          );
+          if (idx >= 0) {
+            const aid = ACTION_PICK_OPTION_BASE + idx;
+            if (obs.richMask[aid] === 1) {
+              recordsByPid.get(pid)?.push({
+                obsBin: Buffer.from(packObsBinary(obs.tensors, obs.richMask)),
+                actionId: aid,
+                round: Math.max(1, Number(m.round || 1)),
+              });
+            }
+          }
+        }
+        return chosenId;
+      },
+      pickCard(m, ps, cards, available) {
+        const pid = ps.playerId;
+        let obs = null;
+        let optActions = [];
+        try {
+          obs = buildRichObservation(pid, 'card');
+          const d = lastDigestBySeat.get(pid);
+          optActions = buildOptionIntents('card', d?.actions || []);
+        } catch {
+          obs = null;
+        }
+        const chosenIdx = baseStrat.pickCard(m, ps, cards, available);
+        const cardIdx = cards?.[chosenIdx]?.idx ?? chosenIdx;
+        if (obs && cardIdx != null) {
+          const idx = optActions.findIndex(
+            (a) => a.intent?.t === 'g.choice' && a.intent.idx === cardIdx
+          );
+          if (idx >= 0) {
+            const aid = ACTION_PICK_OPTION_BASE + idx;
+            if (obs.richMask[aid] === 1) {
+              recordsByPid.get(pid)?.push({
+                obsBin: Buffer.from(packObsBinary(obs.tensors, obs.richMask)),
+                actionId: aid,
+                round: Math.max(1, Number(m.round || 1)),
+              });
+            }
+          }
+        }
+        return chosenIdx;
+      },
+      *prepBegin(m, ps, opts) {
+        prepStepsBySeat.set(ps.playerId, 0);
+        equipRecKeyByPid.delete(ps.playerId);
+        return yield* baseStrat.prepBegin(m, ps, opts);
+      },
+      *prepEnd(m, ps, job) {
+        // Record the bot's final ready action right before prepEnd marks ps.ready = true
+        const origReadyDesc = Object.getOwnPropertyDescriptor(ps, 'ready');
+        let recordedReady = false;
+        const result = yield* baseStrat.prepEnd(m, ps, job);
+        if (!recordedReady && ps.alive && ps.ready) {
+          // Capture pre-ready snapshot by temporarily flipping ready=false only for obs
+          const wasReady = ps.ready;
+          ps.ready = false;
+          recordStep(ps.playerId, 'prep', ACTION_END_PREP_READY);
+          ps.ready = wasReady;
+          recordedReady = true;
+        }
+        void origReadyDesc;
+        return result;
+      },
+    });
+  }
+
+  const PhaseTickBattle = createPhaseTickBattleClass(currentModeCfg.tick_rate, {
+    enabled: false,
+    stride: 3,
+    watchIds: [],
+  });
+
+  match = new Match({
+    roomCode: 'BC',
+    mode: roomMode,
+    difficulty: resolvedDiff,
+    modeId: resolvedModeId,
+    version: gameVersion,
+    seats,
+    seed,
+    data,
+    log: SILENT_LOG,
+    scheduler: new VirtualScheduler(),
+    BattleClass: PhaseTickBattle,
+    clientCombat: false,
+    battleContent: 'full',
+    botRehearsal,
+    botStrategy: 'legacy',
+    botStrategySeats,
+    send: () => true,
+    broadcast: () => {},
+    onEnd: (s) => {
+      summary = s;
+    },
+  });
+
+  // Intercept PlayerState action methods on every seat before match.start()
+  for (const pid of controlledIds) {
+    const ps = match.players.get(pid);
+    if (!ps) continue;
+    const origBuy = ps.buy.bind(ps);
+    ps.buy = (slot) => {
+      if (match.phase === PHASE.PREP && slot >= 0 && slot < NUM_SHOP_SLOTS) {
+        recordStep(pid, 'prep', Number(slot));
+      }
+      return origBuy(slot);
+    };
+    const origRefresh = ps.refresh.bind(ps);
+    ps.refresh = (...args) => {
+      if (match.phase === PHASE.PREP) {
+        recordStep(pid, 'prep', ACTION_REFRESH);
+      }
+      return origRefresh(...args);
+    };
+    const origLevelUp = ps.levelUp.bind(ps);
+    ps.levelUp = (...args) => {
+      if (match.phase === PHASE.PREP) {
+        recordStep(pid, 'prep', ACTION_UPGRADE);
+      }
+      return origLevelUp(...args);
+    };
+    const origFreeze = ps.freeze.bind(ps);
+    ps.freeze = (...args) => {
+      if (match.phase === PHASE.PREP) {
+        recordStep(pid, 'prep', ACTION_FREEZE);
+        freezeBlockedShopBySeat.set(pid, shopFreezeKey(ps.privateView()));
+      }
+      return origFreeze(...args);
+    };
+    const origSell = ps.sell.bind(ps);
+    ps.sell = (uid) => {
+      if (match.phase === PHASE.PREP) {
+        const own = ps.privateView();
+        const hi = (own.hand || []).findIndex((p) => p && p.uid === uid);
+        if (hi >= 0 && hi < 10) {
+          recordStep(pid, 'prep', ACTION_SELL_BENCH_BASE + hi);
+        } else {
+          const bi = (own.board || []).findIndex((p) => p && p.uid === uid);
+          if (bi >= 0 && bi < 8) {
+            recordStep(pid, 'prep', ACTION_SELL_BOARD_BASE + bi);
+          }
+        }
+      }
+      return origSell(uid);
+    };
+    const origDestroy = ps.destroy.bind(ps);
+    ps.destroy = (uid) => {
+      if (match.phase === PHASE.PREP) {
+        const own = ps.privateView();
+        const hi = (own.hand || []).findIndex((p) => p && p.uid === uid);
+        if (hi >= 0 && hi < 10) {
+          recordStep(pid, 'prep', ACTION_SELL_BENCH_BASE + hi);
+        } else {
+          const ti = (own.temp || []).findIndex((p) => p && p.uid === uid);
+          if (ti >= 0 && ti < 5) {
+            recordStep(pid, 'prep', ACTION_DESTROY_EQUIP_BASE + ti);
+          }
+        }
+      }
+      return origDestroy(uid);
+    };
+    const origPickReward = ps.pickReward.bind(ps);
+    ps.pickReward = (idx) => {
+      if (match.phase === PHASE.PREP) {
+        try {
+          const d = aiDigest(match, pid);
+          const optActions = buildOptionIntents('prep', d?.actions || []);
+          const oi = optActions.findIndex(
+            (a) => a.intent?.t === 'g.reward' && a.intent.idx === idx
+          );
+          if (oi >= 0) recordStep(pid, 'prep', ACTION_PICK_OPTION_BASE + oi);
+        } catch {
+          // ignore
+        }
+      }
+      return origPickReward(idx);
+    };
+    const origEquip = ps.equip.bind(ps);
+    ps.equip = (itemUid, carrierUid) => {
+      if (match.phase === PHASE.PREP) {
+        const sk = `${match.round}:${seatStateKey(ps)}`;
+        if (equipRecKeyByPid.get(pid) !== sk) {
+          equipRecKeyByPid.set(pid, sk);
+          recordStep(pid, 'prep', ACTION_AUTO_EQUIP);
+        }
+      }
+      return origEquip(itemUid, carrierUid);
+    };
+  }
+
+  match.start();
+  for (let i = 0; i < 800000 && !summary; i++) {
+    if (!match.sched.runNext()) break;
+  }
+
+  const victory = Boolean(summary?.victory);
+  const matchRoundsPassed = Number(summary?.roundsPassed || 0);
+  const bossRound = Math.max(1, Number(match?.gd?.bossRound || 14));
+  const rc = currentModeCfg?.reward || {};
+  const baseClear = Number(rc.round_clear_bonus ?? 0.16);
+  const useConvex = rc.round_clear_convex !== false;
+  const terminalByPid = summary ? computeTerminalBossRewards(summary, match, currentModeCfg) : {};
+
+  const keptBins = [];
+  const keptActions = [];
+  const keptRetCoop = [];
+  const keptRetComp = [];
+  const keptSeatMeta = [];
+
+  for (const pid of controlledIds) {
+    const recs = recordsByPid.get(pid) || [];
+    if (!recs.length) continue;
+    const pSum = summary?.players?.find((p) => p.playerId === pid);
+    const maxRecRound = recs[recs.length - 1].round;
+    const seatRounds = victory ? matchRoundsPassed : Math.max(maxRecRound - 1, Number(pSum?.roundsPassed || 0));
+    const term = terminalByPid[pid] || {
+      seat: Number(pid.split('_')[1] || 0),
+      bossDamage: 0,
+      bossShare: 0,
+      isMvp: false,
+      competitiveBonus: 0,
+      terminalReward: 0,
+    };
+
+    const passFilter =
+      (keepVictoryOnly ? victory : true) && (victory || seatRounds >= minRoundsKeep);
+    if (!passFilter) continue;
+
+    const n = recs.length;
+    const rCoop = new Float32Array(n);
+    const rComp = new Float32Array(n);
+    for (let t = 0; t < n - 1; t++) {
+      const rCur = recs[t].round;
+      const rNext = recs[t + 1].round;
+      if (rNext > rCur) {
+        let bonus = 0.0;
+        for (let r = rCur + 1; r <= rNext; r++) {
+          const w = useConvex ? (Math.min(r, bossRound) / bossRound) ** 2 : 1.0;
+          bonus += baseClear * w;
+        }
+        rCoop[t] += bonus;
+      }
+    }
+    if (victory && matchRoundsPassed >= recs[n - 1].round) {
+      let bonus = 0.0;
+      for (let r = recs[n - 1].round + 1; r <= matchRoundsPassed; r++) {
+        const w = useConvex ? (Math.min(r, bossRound) / bossRound) ** 2 : 1.0;
+        bonus += baseClear * w;
+      }
+      rCoop[n - 1] += bonus;
+    }
+    rCoop[n - 1] += Number(term.terminalReward || 0) - Number(term.competitiveBonus || 0);
+    rComp[n - 1] += Number(term.competitiveBonus || 0);
+
+    const gCoop = new Float32Array(n);
+    const gComp = new Float32Array(n);
+    let accC = 0.0;
+    let accK = 0.0;
+    for (let t = n - 1; t >= 0; t--) {
+      accC = rCoop[t] + gamma * accC;
+      accK = rComp[t] + gamma * accK;
+      gCoop[t] = accC;
+      gComp[t] = accK;
+    }
+
+    for (let t = 0; t < n; t++) {
+      keptBins.push(recs[t].obsBin);
+      keptActions.push(recs[t].actionId);
+      keptRetCoop.push(gCoop[t]);
+      keptRetComp.push(gComp[t]);
+    }
+    keptSeatMeta.push({
+      seat: term.seat,
+      strategy: seatStratNames[String(term.seat)] || 'legacy',
+      steps: n,
+      rounds: seatRounds,
+      victory,
+      boss_damage: term.bossDamage,
+      boss_share: term.bossShare,
+      is_mvp: term.isMvp,
+    });
+  }
+
+  const totalSteps = keptBins.length;
+  const binPayload = totalSteps > 0 ? Buffer.concat(keptBins) : null;
+  const simErrors = Number(match.simErrors || 0);
+  match.dispose();
+  match = null;
+
+  return {
+    _binPayload: binPayload,
+    seed,
+    victory,
+    rounds_passed: matchRoundsPassed,
+    sim_errors: simErrors,
+    total_steps: totalSteps,
+    bin_obs_bytes: totalSteps * OBS_BIN_BYTES,
+    actions: keptActions,
+    ret_coop: keptRetCoop,
+    ret_comp: keptRetComp,
+    seats: keptSeatMeta,
+  };
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -2096,7 +2532,12 @@ rl.on('line', (line) => {
       process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
       process.exit(0);
     }
-    const resp = req.cmd === 'reset' ? handleReset(req) : handleStep(req);
+    const resp =
+      req.cmd === 'reset'
+        ? handleReset(req)
+        : req.cmd === 'collect_bc_episode'
+          ? handleCollectBcEpisode(req)
+          : handleStep(req);
     const binPayload = resp._binPayload || null;
     if ('_binPayload' in resp) delete resp._binPayload;
     if (binPayload) {

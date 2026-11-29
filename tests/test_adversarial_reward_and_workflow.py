@@ -27,7 +27,8 @@ def test_adversarial_boss_share_reward_strictly_gated_on_victory() -> None:
     for outcome in defeat.values():
         assert outcome.competitive_bonus == 0.0
         assert outcome.is_mvp is False
-        assert outcome.terminal_reward < 0.0
+        assert 0.0 <= outcome.terminal_reward <= cfg.defeat_boss_progress_weight
+        assert outcome.terminal_reward < cfg.victory_base_bonus
 
 
 def test_adversarial_boss_share_reward_is_zero_sum_and_rewards_mvp_on_victory() -> None:

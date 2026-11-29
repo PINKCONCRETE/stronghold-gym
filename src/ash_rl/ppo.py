@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import time
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+import torch.nn.functional as fn
 from numpy.typing import NDArray
 from torch.distributions import Categorical
 from torch.nn.parallel import DistributedDataParallel
@@ -51,6 +53,9 @@ class PPOConfig:
     ent_coef: float = 0.015
     ent_coef_final: float = 0.003
     moe_aux_coef: float = 0.01
+    kl_anchor_coef: float = 0.0
+    kl_anchor_min_ratio: float = 0.15
+    critic_warmup_updates: int = 0
     max_grad_norm: float = 0.5
     update_epochs: int = 3
     minibatch_size: int = 64
@@ -271,6 +276,19 @@ def train_masked_ppo(
         ckpt_payload = torch.load(cfg.resume_from, map_location=device, weights_only=False)
         base_model.load_state_dict(ckpt_payload["model_state_dict"])
 
+    anchor_model: StrongholdEntityPolicy | None = None
+    if (
+        (cfg.kl_anchor_coef > 0.0 or cfg.critic_warmup_updates > 0)
+        and cfg.resume_from is not None
+        and cfg.resume_from.exists()
+    ):
+        anchor_model = copy.deepcopy(base_model).to(device)
+        anchor_model.eval()
+        for param in anchor_model.parameters():
+            param.requires_grad_(False)
+        if bf16_active:
+            anchor_model = anchor_model.to(dtype=torch.bfloat16)
+
     train_module: nn.Module = base_model
     if cfg.compile_model and device.type == "cuda" and hasattr(torch, "compile"):
         train_module = torch.compile(base_model, dynamic=True)  # type: ignore[assignment]
@@ -300,14 +318,19 @@ def train_masked_ppo(
         else base_mode
     )
 
+    init_shaping = 0.0 if cfg.shaping_anneal_frac <= 0.0 else base_mode.reward.shaping_scale
     initial_multi_modes = (
         allocate_multi_env_modes(
             base_mode,
             cfg.num_envs,
-            slices=DEFAULT_MULTI_ENV_PHASE1,
+            slices=(
+                DEFAULT_MULTI_ENV_PHASE2
+                if cfg.multi_env_phase2_frac <= 0.0
+                else DEFAULT_MULTI_ENV_PHASE1
+            ),
             rank=rank,
             world_size=world_size,
-            shaping_scale=base_mode.reward.shaping_scale,
+            shaping_scale=init_shaping,
         )
         if cfg.enable_multi_env
         else None
@@ -765,6 +788,12 @@ def train_masked_ppo(
             clipfrac_val = 0.0
             epochs_run = 0
 
+            in_critic_warmup = update <= cfg.critic_warmup_updates
+            kl_anchor_now = cfg.kl_anchor_coef * (
+                cfg.kl_anchor_min_ratio + (1.0 - cfg.kl_anchor_min_ratio) * (1.0 - progress)
+            )
+            kl_anchor_val = 0.0
+
             t_upd = time.perf_counter()
             model.train()
             for _ in range(cfg.update_epochs):
@@ -775,6 +804,7 @@ def train_masked_ppo(
                 last_vf_t = torch.zeros((), device=device, dtype=torch.float32)
                 last_ent_t = torch.zeros((), device=device, dtype=torch.float32)
                 last_aux_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_anc_t = torch.zeros((), device=device, dtype=torch.float32)
                 epoch_count = 0
                 perm = torch.randperm(n_samples, device=device)
                 for start in range(0, n_samples, mb_size):
@@ -824,12 +854,34 @@ def train_masked_ppo(
 
                         v_loss = v_loss_coop + v_loss_comp
                         entropy_loss = entropy.mean()
-                        loss = (
-                            pg_loss
-                            - ent_coef_now * entropy_loss
-                            + cfg.vf_coef * v_loss
-                            + cfg.moe_aux_coef * moe_aux
-                        )
+
+                        kl_anchor = masked_logits.new_zeros((), dtype=torch.float32)
+                        anc_w = max(0.05, kl_anchor_now) if in_critic_warmup else kl_anchor_now
+                        if anchor_model is not None and anc_w > 0.0:
+                            with torch.no_grad():
+                                anc_logits, _ = anchor_model(mb_obs)
+                            p_anc = fn.softmax(anc_logits.float(), dim=-1)
+                            log_p_anc = fn.log_softmax(anc_logits.float(), dim=-1)
+                            log_p_cur = fn.log_softmax(masked_logits.float(), dim=-1)
+                            kl_anchor = (p_anc * (log_p_anc - log_p_cur)).sum(dim=-1).mean()
+
+                        if in_critic_warmup:
+                            # Keep every actor/backbone parameter in DDP graph while calibrating
+                            # critic heads without drifting away from the BC policy.
+                            loss = (
+                                0.0 * pg_loss
+                                + cfg.vf_coef * v_loss
+                                + anc_w * kl_anchor
+                                + cfg.moe_aux_coef * moe_aux
+                            )
+                        else:
+                            loss = (
+                                pg_loss
+                                - ent_coef_now * entropy_loss
+                                + cfg.vf_coef * v_loss
+                                + anc_w * kl_anchor
+                                + cfg.moe_aux_coef * moe_aux
+                            )
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -845,6 +897,7 @@ def train_masked_ppo(
                         last_vf_t = v_loss.detach()
                         last_ent_t = entropy_loss.detach()
                         last_aux_t = moe_aux.detach()
+                        last_anc_t = kl_anchor.detach()
 
                 # Single GPU->CPU sync per epoch (zero per-minibatch sync barriers)
                 denom = float(max(1, epoch_count))
@@ -852,7 +905,9 @@ def train_masked_ppo(
                 if use_ddp and dist.is_initialized():
                     dist.all_reduce(kl_t, op=dist.ReduceOp.AVG)
                 stats_host = (
-                    torch.stack([kl_t[0], kl_t[1], last_pg_t, last_vf_t, last_ent_t, last_aux_t])
+                    torch.stack(
+                        [kl_t[0], kl_t[1], last_pg_t, last_vf_t, last_ent_t, last_aux_t, last_anc_t]
+                    )
                     .float()
                     .cpu()
                     .tolist()
@@ -863,7 +918,8 @@ def train_masked_ppo(
                 v_loss_val = float(stats_host[3])
                 ent_val = float(stats_host[4])
                 aux_val = float(stats_host[5])
-                if cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
+                kl_anchor_val = float(stats_host[6])
+                if not in_critic_warmup and cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
                     break
             update_wall_s = time.perf_counter() - t_upd
 
@@ -942,6 +998,7 @@ def train_masked_ppo(
                     writer.add_scalar("curriculum/shaping_scale", shaping_now, global_step)
                     writer.add_scalar("loss/lr", lr_now, global_step)
                     writer.add_scalar("loss/approx_kl", approx_kl_val, global_step)
+                    writer.add_scalar("loss/kl_anchor", kl_anchor_val, global_step)
                     writer.add_scalar("loss/clipfrac", clipfrac_val, global_step)
                     writer.add_scalar("loss/epochs_run", float(epochs_run), global_step)
                     writer.add_scalar("loss/policy", pg_loss_val, global_step)
@@ -971,7 +1028,7 @@ def train_masked_ppo(
                                 global_step,
                             )
 
-                if len(ult_st["wins"]) >= 4:
+                if len(ult_st["wins"]) >= 20:
                     ult_score_now = u_win + 0.5 * u_share + 0.5 * u_r
                     if ult_score_now > best_ult_score:
                         best_ult_score = ult_score_now
@@ -984,7 +1041,7 @@ def train_masked_ppo(
                             stage_idx,
                         )
 
-                if cfg.enable_multi_env and len(ult_st["wins"]) >= 8:
+                if cfg.enable_multi_env and len(ult_st["wins"]) >= 20:
                     # Prioritize Alliance Ultimate once sufficient Ultimate samples exist so early
                     # solo_rapid scores cannot freeze best.pt across Phase 2.
                     score_now = 1000.0 + u_win + 0.5 * u_share + 0.5 * u_r

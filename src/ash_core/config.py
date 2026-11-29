@@ -65,7 +65,7 @@ class RewardConfig(BaseModel):
     round_clear_convex: bool = True
     perfect_round_bonus: float = Field(default=0.0, ge=0.0)
     lp_loss_penalty: float = Field(default=0.0, ge=0.0)
-    elimination_penalty: float = Field(default=1.0, ge=0.0)
+    elimination_penalty: float = Field(default=0.0, ge=0.0)
     victory_base_bonus: float = Field(default=6.0, ge=0.0)
     defeat_boss_progress_weight: float = Field(default=1.5, ge=0.0)
     adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
@@ -155,10 +155,18 @@ DEFAULT_MULTI_ENV_PHASE2: tuple[MultiEnvSlice, ...] = (
     ),
     MultiEnvSlice(
         label="alliance:hazard",
-        weight=0.15,
+        weight=0.10,
         match_format=MatchFormat.ALLIANCE,
         difficulty=DifficultyMode.HAZARD,
         num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="solo_rapid",
+        weight=0.05,
+        match_format=MatchFormat.SOLO_RAPID,
+        difficulty=DifficultyMode.FAST,
+        mode_id="mode_single_funny",
+        num_seats=1,
     ),
 )
 

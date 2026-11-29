@@ -57,6 +57,7 @@ def _build_mode(args: argparse.Namespace) -> ModeConfig:
             round_clear_convex=not bool(getattr(args, "linear_round_bonus", False)),
             perfect_round_bonus=float(getattr(args, "perfect_round_bonus", 0.0)),
             lp_loss_penalty=float(getattr(args, "lp_loss_penalty", 0.0)),
+            elimination_penalty=float(getattr(args, "elimination_penalty", 0.0)),
             victory_base_bonus=float(getattr(args, "victory_bonus", 6.0)),
             defeat_boss_progress_weight=float(getattr(args, "defeat_boss_progress_weight", 1.5)),
             adversarial_boss_share_weight=float(getattr(args, "boss_share_weight", 4.0)),
@@ -132,6 +133,7 @@ def main_train(argv: list[str] | None = None) -> None:
         help="Train across 5-mode mixture (Phase 1 balanced -> Phase 2 50% ultimate).",
     )
     parser.add_argument("--curriculum-start", type=int, default=0, choices=[0, 1, 2, 3, 4])
+    parser.add_argument("--multi-env-phase2-frac", type=float, default=0.40)
     parser.add_argument("--shaping-anneal-frac", type=float, default=0.25)
     parser.add_argument("--normal-fps", type=int, default=30)
     parser.add_argument("--boss-fps", type=int, default=20)
@@ -147,6 +149,8 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--min-lr-ratio", type=float, default=0.20)
     parser.add_argument("--target-kl", type=float, default=0.02)
+    parser.add_argument("--kl-anchor-coef", type=float, default=0.0)
+    parser.add_argument("--critic-warmup-updates", type=int, default=0)
     parser.add_argument("--gamma", type=float, default=0.995)
     parser.add_argument("--ent-coef", type=float, default=0.015)
     parser.add_argument("--deadline-hours", type=float, default=0.0)
@@ -157,6 +161,7 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--defeat-boss-progress-weight", type=float, default=1.5)
     parser.add_argument("--boss-share-weight", type=float, default=4.0)
     parser.add_argument("--lp-loss-penalty", type=float, default=0.0)
+    parser.add_argument("--elimination-penalty", type=float, default=0.0)
     parser.add_argument("--perfect-round-bonus", type=float, default=0.0)
     parser.add_argument("--round-clear-bonus", type=float, default=0.16)
     parser.add_argument("--resume", type=Path, default=None)
@@ -178,6 +183,8 @@ def main_train(argv: list[str] | None = None) -> None:
             learning_rate=args.lr,
             min_lr_ratio=args.min_lr_ratio,
             target_kl=args.target_kl,
+            kl_anchor_coef=args.kl_anchor_coef,
+            critic_warmup_updates=args.critic_warmup_updates,
             gamma=args.gamma,
             ent_coef=args.ent_coef,
             deadline_hours=args.deadline_hours,
@@ -192,6 +199,7 @@ def main_train(argv: list[str] | None = None) -> None:
             overlap_rollout=args.overlap_rollout,
             enable_curriculum=args.curriculum,
             enable_multi_env=args.multi_env,
+            multi_env_phase2_frac=args.multi_env_phase2_frac,
             use_async_env=not args.no_async_env,
             curriculum_start_stage=args.curriculum_start,
             shaping_anneal_frac=args.shaping_anneal_frac,

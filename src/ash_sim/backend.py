@@ -71,7 +71,7 @@ class NodeIpcBackend:
         return self._proc
 
     @staticmethod
-    def _read_exact(stream: io.BufferedReader, n_bytes: int) -> bytes:
+    def _read_exact(stream: io.BufferedReader, n_bytes: int) -> bytearray:
         buf = bytearray(n_bytes)
         view = memoryview(buf)
         got = 0
@@ -83,7 +83,7 @@ class NodeIpcBackend:
             end = got + len(chunk)
             view[got:end] = chunk
             got = end
-        return bytes(buf)
+        return buf
 
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         proc = self._ensure_started()
