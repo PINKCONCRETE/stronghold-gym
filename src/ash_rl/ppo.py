@@ -55,6 +55,7 @@ class PPOConfig:
     num_layers: int = 2
     use_bf16: bool = True
     grad_checkpointing: bool = False
+    compile_model: bool = False
     enable_curriculum: bool = False
     enable_multi_env: bool = False
     multi_env_phase2_frac: float = 0.40
@@ -243,6 +244,7 @@ def train_masked_ppo(
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
 
     bf16_active = bool(cfg.use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
 
@@ -263,18 +265,26 @@ def train_masked_ppo(
         ckpt_payload = torch.load(cfg.resume_from, map_location=device, weights_only=False)
         base_model.load_state_dict(ckpt_payload["model_state_dict"])
 
+    train_module: nn.Module = base_model
+    if cfg.compile_model and device.type == "cuda" and hasattr(torch, "compile"):
+        train_module = torch.compile(base_model, dynamic=True)  # type: ignore[assignment]
+
     model: nn.Module = (
         DistributedDataParallel(
-            base_model,
+            train_module,
             device_ids=[device.index] if device.type == "cuda" else None,
             find_unused_parameters=base_model.num_experts > 1,
         )
         if use_ddp
-        else base_model
+        else train_module
     )
     policy = base_model
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=cfg.learning_rate, eps=1e-5, weight_decay=0.01
+        model.parameters(),
+        lr=cfg.learning_rate,
+        eps=1e-5,
+        weight_decay=0.01,
+        fused=device.type == "cuda",
     )
 
     stage_idx = max(0, min(len(curriculum_stages) - 1, cfg.curriculum_start_stage))
@@ -675,7 +685,6 @@ def train_masked_ppo(
 
             n_samples = int(b_actions.shape[0])
             mb_size = min(cfg.minibatch_size, n_samples)
-            inds = np.arange(n_samples)
             pg_loss_val = 0.0
             v_loss_val = 0.0
             ent_val = 0.0
@@ -687,24 +696,35 @@ def train_masked_ppo(
             model.train()
             for _ in range(cfg.update_epochs):
                 epochs_run += 1
-                epoch_kl_sum = 0.0
-                epoch_clip_sum = 0.0
+                epoch_kl_sum_t = torch.zeros((), device=device, dtype=torch.float32)
+                epoch_clip_sum_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_pg_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_vf_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_ent_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_aux_t = torch.zeros((), device=device, dtype=torch.float32)
                 epoch_count = 0
-                np.random.shuffle(inds)
+                perm = torch.randperm(n_samples, device=device)
                 for start in range(0, n_samples, mb_size):
-                    mb_inds = inds[start : start + mb_size]
-                    mb_obs = {k: b_obs[k][mb_inds] for k in obs_keys}
+                    mb_inds = perm[start : start + mb_size]
+                    mb_obs = {k: b_obs[k].index_select(0, mb_inds) for k in obs_keys}
+                    mb_actions = b_actions.index_select(0, mb_inds)
+                    mb_old_logp = b_logprobs.index_select(0, mb_inds)
+                    mb_adv = b_advantages.index_select(0, mb_inds)
+                    mb_ret_c = b_ret_coop.index_select(0, mb_inds)
+                    mb_ret_k = b_ret_comp.index_select(0, mb_inds)
+                    mb_vc_old = b_v_coop.index_select(0, mb_inds)
+                    mb_vk_old = b_v_comp.index_select(0, mb_inds)
+
                     with _autocast():
                         # Route through DDP-wrapped `model.forward` so gradient hooks fire.
                         masked_logits, new_vc, new_vk, moe_aux = model(mb_obs, detailed=True)
-                        dist_cat = Categorical(logits=masked_logits)
-                        new_logprob = dist_cat.log_prob(b_actions[mb_inds])  # type: ignore[no-untyped-call]
+                        dist_cat = Categorical(logits=masked_logits, validate_args=False)
+                        new_logprob = dist_cat.log_prob(mb_actions)  # type: ignore[no-untyped-call]
                         entropy = dist_cat.entropy()  # type: ignore[no-untyped-call]
 
-                        log_ratio = new_logprob - b_logprobs[mb_inds]
+                        log_ratio = new_logprob - mb_old_logp
                         ratio = log_ratio.exp()
 
-                        mb_adv = b_advantages[mb_inds]
                         mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
 
                         pg_loss1 = -mb_adv * ratio
@@ -713,26 +733,20 @@ def train_masked_ppo(
                         )
                         pg_loss = torch.max(pg_loss1, pg_loss2).mean()
 
-                        vc_unclipped = (new_vc - b_ret_coop[mb_inds]) ** 2
-                        vc_clipped = b_v_coop[mb_inds] + torch.clamp(
-                            new_vc - b_v_coop[mb_inds], -cfg.clip_coef, cfg.clip_coef
+                        vc_unclipped = (new_vc - mb_ret_c) ** 2
+                        vc_clipped = mb_vc_old + torch.clamp(
+                            new_vc - mb_vc_old, -cfg.clip_coef, cfg.clip_coef
                         )
                         v_loss_coop = (
-                            0.5
-                            * torch.max(
-                                vc_unclipped, (vc_clipped - b_ret_coop[mb_inds]) ** 2
-                            ).mean()
+                            0.5 * torch.max(vc_unclipped, (vc_clipped - mb_ret_c) ** 2).mean()
                         )
 
-                        vk_unclipped = (new_vk - b_ret_comp[mb_inds]) ** 2
-                        vk_clipped = b_v_comp[mb_inds] + torch.clamp(
-                            new_vk - b_v_comp[mb_inds], -cfg.clip_coef, cfg.clip_coef
+                        vk_unclipped = (new_vk - mb_ret_k) ** 2
+                        vk_clipped = mb_vk_old + torch.clamp(
+                            new_vk - mb_vk_old, -cfg.clip_coef, cfg.clip_coef
                         )
                         v_loss_comp = (
-                            0.5
-                            * torch.max(
-                                vk_unclipped, (vk_clipped - b_ret_comp[mb_inds]) ** 2
-                            ).mean()
+                            0.5 * torch.max(vk_unclipped, (vk_clipped - mb_ret_k) ** 2).mean()
                         )
 
                         v_loss = v_loss_coop + v_loss_comp
@@ -744,31 +758,38 @@ def train_masked_ppo(
                             + cfg.moe_aux_coef * moe_aux
                         )
 
-                    optimizer.zero_grad()
+                    optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
                     optimizer.step()
 
                     with torch.no_grad():
                         mb_n = int(mb_inds.shape[0])
-                        mb_kl = float(((ratio - 1.0) - log_ratio).mean().item())
-                        mb_clip = float(((ratio - 1.0).abs() > cfg.clip_coef).float().mean().item())
-                        epoch_kl_sum += mb_kl * mb_n
-                        epoch_clip_sum += mb_clip * mb_n
+                        epoch_kl_sum_t += ((ratio - 1.0) - log_ratio).sum()
+                        epoch_clip_sum_t += ((ratio - 1.0).abs() > cfg.clip_coef).float().sum()
                         epoch_count += mb_n
+                        last_pg_t = pg_loss.detach()
+                        last_vf_t = v_loss.detach()
+                        last_ent_t = entropy_loss.detach()
+                        last_aux_t = moe_aux.detach()
 
-                    pg_loss_val = float(pg_loss.item())
-                    v_loss_val = float(v_loss.item())
-                    ent_val = float(entropy_loss.item())
-                    aux_val = float(moe_aux.item())
-
-                approx_kl_val = epoch_kl_sum / max(1, epoch_count)
-                clipfrac_val = epoch_clip_sum / max(1, epoch_count)
+                # Single GPU->CPU sync per epoch (zero per-minibatch sync barriers)
+                denom = float(max(1, epoch_count))
+                kl_t = torch.stack([epoch_kl_sum_t / denom, epoch_clip_sum_t / denom])
                 if use_ddp and dist.is_initialized():
-                    kl_t = torch.tensor([approx_kl_val, clipfrac_val], device=device)
                     dist.all_reduce(kl_t, op=dist.ReduceOp.AVG)
-                    approx_kl_val = float(kl_t[0].item())
-                    clipfrac_val = float(kl_t[1].item())
+                stats_host = (
+                    torch.stack([kl_t[0], kl_t[1], last_pg_t, last_vf_t, last_ent_t, last_aux_t])
+                    .float()
+                    .cpu()
+                    .tolist()
+                )
+                approx_kl_val = float(stats_host[0])
+                clipfrac_val = float(stats_host[1])
+                pg_loss_val = float(stats_host[2])
+                v_loss_val = float(stats_host[3])
+                ent_val = float(stats_host[4])
+                aux_val = float(stats_host[5])
                 if cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
                     break
 

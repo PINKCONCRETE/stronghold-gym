@@ -13,13 +13,13 @@
 
 set -euo pipefail
 
-PRESET="medium_40m"
+PRESET="large_120m"
 VISIBILITY="both"
 TIMESTEPS="4500000"
 NUM_ENVS_PER_GPU="14"
-NUM_STEPS="128"
-MINIBATCH="512"
-UPDATE_EPOCHS="3"
+NUM_STEPS="256"
+MINIBATCH="1024"
+UPDATE_EPOCHS="4"
 LR="1e-4"
 TARGET_KL="0.02"
 DEADLINE_HOURS="6.0"
@@ -29,6 +29,7 @@ DIY_PRESET="meta_v3_1"
 GPUS="4"
 START_STAGE="0"
 GRAD_CKPT=""
+COMPILE_FLAG="--compile"
 SCHEDULE_FLAG="--multi-env"
 PARALLEL_ABLATION="0"
 RUN_ROOT="runs/b20z"
@@ -51,6 +52,8 @@ while [[ $# -gt 0 ]]; do
     --gpus) GPUS="$2"; shift 2 ;;
     --start-stage) START_STAGE="$2"; shift 2 ;;
     --grad-checkpoint) GRAD_CKPT="--grad-checkpoint"; shift 1 ;;
+    --compile) COMPILE_FLAG="--compile"; shift 1 ;;
+    --no-compile) COMPILE_FLAG=""; shift 1 ;;
     --multi-env) SCHEDULE_FLAG="--multi-env"; shift 1 ;;
     --curriculum) SCHEDULE_FLAG="--curriculum --curriculum-start ${START_STAGE}"; shift 1 ;;
     --parallel) PARALLEL_ABLATION="1"; shift 1 ;;
@@ -113,7 +116,8 @@ run_variant() {
     --save-every-updates 50 \
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \
-    ${GRAD_CKPT}
+    ${GRAD_CKPT} \
+    ${COMPILE_FLAG}
 }
 
 if [[ "$VISIBILITY" == "both" && "$PARALLEL_ABLATION" == "1" ]]; then

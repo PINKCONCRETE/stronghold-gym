@@ -112,6 +112,11 @@ def main_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--grad-checkpoint", action="store_true")
     parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Enable torch.compile(dynamic=True) for CUDA PPO updates (recommended on B20Z).",
+    )
+    parser.add_argument(
         "--curriculum",
         action="store_true",
         help="Auto-curriculum ladder: solo_rapid -> standard -> hazard -> extreme -> ultimate.",
@@ -178,6 +183,7 @@ def main_train(argv: list[str] | None = None) -> None:
             num_layers=args.num_layers,
             use_bf16=not args.no_bf16,
             grad_checkpointing=args.grad_checkpoint,
+            compile_model=args.compile,
             enable_curriculum=args.curriculum,
             enable_multi_env=args.multi_env,
             use_async_env=not args.no_async_env,

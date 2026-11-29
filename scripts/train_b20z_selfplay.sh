@@ -17,8 +17,8 @@ VISIBILITY="both"
 PHASE1_ROOT=""
 TIMESTEPS="12000000"
 NUM_ENVS_PER_GPU="14"
-NUM_STEPS="128"
-MINIBATCH="512"
+NUM_STEPS="256"
+MINIBATCH="1024"
 LR="1e-4"
 KL_COEF="0.02"
 GPUS="4"
@@ -27,6 +27,7 @@ MAX_SNAPS="16"
 SAVE_EVERY="100"
 LOADOUT_PRESET="meta_v3_1"
 DIY_PRESET="meta_v3_1"
+COMPILE_FLAG="--compile"
 PARALLEL_ABLATION="1"
 RUN_ROOT="runs/b20z_selfplay"
 
@@ -47,6 +48,8 @@ while [[ $# -gt 0 ]]; do
     --save-every) SAVE_EVERY="$2"; shift 2 ;;
     --loadout-preset) LOADOUT_PRESET="$2"; shift 2 ;;
     --diy-preset) DIY_PRESET="$2"; shift 2 ;;
+    --compile) COMPILE_FLAG="--compile"; shift 1 ;;
+    --no-compile) COMPILE_FLAG=""; shift 1 ;;
     --parallel) PARALLEL_ABLATION="1"; shift 1 ;;
     --sequential) PARALLEL_ABLATION="0"; shift 1 ;;
     --run-root) RUN_ROOT="$2"; shift 2 ;;
@@ -118,6 +121,7 @@ run_variant() {
     --deadline-hours "${DEADLINE_HOURS}" \
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \
+    ${COMPILE_FLAG} \
     "${resume_args[@]}"
 }
 

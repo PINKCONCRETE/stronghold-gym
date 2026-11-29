@@ -114,6 +114,7 @@ class SelfPlayConfig:
     num_layers: int = 2
     use_bf16: bool = True
     grad_checkpointing: bool = False
+    compile_model: bool = False
     save_every_updates: int = 100
     max_snapshots_on_disk: int = 16
     max_league_pool: int = 6
@@ -297,12 +298,12 @@ def train_league_selfplay(
 
     device, rank, world_size, use_ddp = _resolve_device_and_ddp(cfg.device)
     seed = cfg.seed + rank * 10_000
-    rng = np.random.default_rng(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
 
     bf16_active = bool(cfg.use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
 
@@ -331,18 +332,26 @@ def train_league_selfplay(
         if bf16_active:
             anchor_model = anchor_model.to(dtype=torch.bfloat16)
 
+    train_module: nn.Module = base_model
+    if cfg.compile_model and device.type == "cuda" and hasattr(torch, "compile"):
+        train_module = torch.compile(base_model, dynamic=True)  # type: ignore[assignment]
+
     model: nn.Module = (
         DistributedDataParallel(
-            base_model,
+            train_module,
             device_ids=[device.index] if device.type == "cuda" else None,
             find_unused_parameters=base_model.num_experts > 1,
         )
         if use_ddp
-        else base_model
+        else train_module
     )
     policy = base_model
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=cfg.learning_rate, eps=1e-5, weight_decay=0.01
+        model.parameters(),
+        lr=cfg.learning_rate,
+        eps=1e-5,
+        weight_decay=0.01,
+        fused=device.type == "cuda",
     )
 
     own_snap_dir = cfg.checkpoint_dir / "snapshots"
@@ -718,52 +727,57 @@ def train_league_selfplay(
 
             n_samples = int(b_actions.shape[0])
             mb_size = min(cfg.minibatch_size, n_samples)
-            inds = np.arange(n_samples)
-            pg_loss_val = 0.0
-            v_loss_val = 0.0
-            ent_val = 0.0
-            kl_val = 0.0
+            last_pg_t = torch.zeros((), device=device, dtype=torch.float32)
+            last_vf_t = torch.zeros((), device=device, dtype=torch.float32)
+            last_ent_t = torch.zeros((), device=device, dtype=torch.float32)
+            last_kl_t = torch.zeros((), device=device, dtype=torch.float32)
 
             model.train()
             for _ in range(cfg.update_epochs):
-                rng.shuffle(inds)
+                perm = torch.randperm(n_samples, device=device)
                 for start in range(0, n_samples, mb_size):
-                    mb_inds = inds[start : start + mb_size]
-                    mb_obs = {k: b_obs[k][mb_inds] for k in obs_keys}
+                    mb_inds = perm[start : start + mb_size]
+                    mb_obs = {k: b_obs[k].index_select(0, mb_inds) for k in obs_keys}
+                    mb_actions = b_actions.index_select(0, mb_inds)
+                    mb_old_logp = b_logprobs.index_select(0, mb_inds)
+                    mb_adv = b_advantages.index_select(0, mb_inds)
+                    mb_ret_c = b_ret_coop.index_select(0, mb_inds)
+                    mb_ret_k = b_ret_comp.index_select(0, mb_inds)
+                    mb_vc_old = b_v_coop.index_select(0, mb_inds)
+                    mb_vk_old = b_v_comp.index_select(0, mb_inds)
                     with _autocast():
                         masked_logits, new_vc, new_vk, moe_aux = model(mb_obs, detailed=True)
-                        dist_cat = Categorical(logits=masked_logits)
-                        new_logprob = dist_cat.log_prob(b_actions[mb_inds])  # type: ignore[no-untyped-call]
+                        dist_cat = Categorical(logits=masked_logits, validate_args=False)
+                        new_logprob = dist_cat.log_prob(mb_actions)  # type: ignore[no-untyped-call]
                         entropy = dist_cat.entropy()  # type: ignore[no-untyped-call]
 
-                        log_ratio = new_logprob - b_logprobs[mb_inds]
+                        log_ratio = new_logprob - mb_old_logp
                         ratio = log_ratio.exp()
 
-                        mb_adv = b_advantages[mb_inds]
                         mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
                         pg_loss = torch.max(
                             -mb_adv * ratio,
                             -mb_adv * torch.clamp(ratio, 1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef),
                         ).mean()
 
-                        vc_clipped = b_v_coop[mb_inds] + torch.clamp(
-                            new_vc - b_v_coop[mb_inds], -cfg.clip_coef, cfg.clip_coef
+                        vc_clipped = mb_vc_old + torch.clamp(
+                            new_vc - mb_vc_old, -cfg.clip_coef, cfg.clip_coef
                         )
                         v_loss_coop = (
                             0.5
                             * torch.max(
-                                (new_vc - b_ret_coop[mb_inds]) ** 2,
-                                (vc_clipped - b_ret_coop[mb_inds]) ** 2,
+                                (new_vc - mb_ret_c) ** 2,
+                                (vc_clipped - mb_ret_c) ** 2,
                             ).mean()
                         )
-                        vk_clipped = b_v_comp[mb_inds] + torch.clamp(
-                            new_vk - b_v_comp[mb_inds], -cfg.clip_coef, cfg.clip_coef
+                        vk_clipped = mb_vk_old + torch.clamp(
+                            new_vk - mb_vk_old, -cfg.clip_coef, cfg.clip_coef
                         )
                         v_loss_comp = (
                             0.5
                             * torch.max(
-                                (new_vk - b_ret_comp[mb_inds]) ** 2,
-                                (vk_clipped - b_ret_comp[mb_inds]) ** 2,
+                                (new_vk - mb_ret_k) ** 2,
+                                (vk_clipped - mb_ret_k) ** 2,
                             ).mean()
                         )
                         v_loss = v_loss_coop + v_loss_comp
@@ -786,15 +800,23 @@ def train_league_selfplay(
                             + cfg.kl_anchor_coef * kl_anchor
                         )
 
-                    optimizer.zero_grad()
+                    optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
                     optimizer.step()
 
-                    pg_loss_val = float(pg_loss.item())
-                    v_loss_val = float(v_loss.item())
-                    ent_val = float(entropy_loss.item())
-                    kl_val = float(kl_anchor.item())
+                    last_pg_t = pg_loss.detach()
+                    last_vf_t = v_loss.detach()
+                    last_ent_t = entropy_loss.detach()
+                    last_kl_t = kl_anchor.detach()
+
+            stats_host = (
+                torch.stack([last_pg_t, last_vf_t, last_ent_t, last_kl_t]).float().cpu().tolist()
+            )
+            pg_loss_val = float(stats_host[0])
+            v_loss_val = float(stats_host[1])
+            ent_val = float(stats_host[2])
+            kl_val = float(stats_host[3])
 
             updates_done = update
 
@@ -940,6 +962,7 @@ def main_selfplay(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-multi-env", action="store_true")
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--grad-checkpoint", action="store_true")
+    parser.add_argument("--compile", action="store_true")
     parser.add_argument("--normal-fps", type=int, default=30)
     parser.add_argument("--boss-fps", type=int, default=20)
     parser.add_argument("--boss-jitter", action="store_true")
@@ -1003,6 +1026,7 @@ def main_selfplay(argv: list[str] | None = None) -> None:
             model_preset=args.model_preset,
             use_bf16=not args.no_bf16,
             grad_checkpointing=args.grad_checkpoint,
+            compile_model=args.compile,
             save_every_updates=args.save_every_updates,
             max_snapshots_on_disk=args.max_snapshots_on_disk,
             max_league_pool=args.max_league_pool,

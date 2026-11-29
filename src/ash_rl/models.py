@@ -149,17 +149,22 @@ def _linear(in_dim: int, out_dim: int, bias: bool = True, std: float = 1.0) -> n
 
 
 class RMSNorm(nn.Module):
-    """Root-Mean-Square Layer Normalization (BF16-safe)."""
+    """Root-Mean-Square Layer Normalization (fused CUDA kernel when available, BF16-safe)."""
 
     def __init__(self, dim: int, eps: float = 1e-6) -> None:
         super().__init__()
+        self.dim = dim
         self.eps = eps
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if hasattr(fn, "rms_norm"):
+            weight = self.weight if self.weight.dtype == x.dtype else self.weight.to(x.dtype)
+            out: torch.Tensor = fn.rms_norm(x, (self.dim,), weight, self.eps)
+            return out
         x_f = x.float()
         normed = x_f * torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-        out: torch.Tensor = normed.to(x.dtype) * self.weight
+        out = normed.to(x.dtype) * self.weight
         return out
 
 
@@ -419,6 +424,11 @@ class StrongholdEntityPolicy(nn.Module):
             nn.SiLU(),
             _linear(d_model, 1, std=0.5),
         )
+        self.register_buffer(
+            "_global_action_idx",
+            torch.tensor(_GLOBAL_ACTION_INDICES, dtype=torch.long),
+            persistent=False,
+        )
 
     def arch_config(self) -> dict[str, Any]:
         """Serializable architecture hyperparameters saved into checkpoints."""
@@ -520,8 +530,8 @@ class StrongholdEntityPolicy(nn.Module):
         logits[:, 43:107] = self.choice_pointer(ctx, h_choice).float()
 
         global_scores = self.global_action_head(ctx).float()
-        for col, act_idx in enumerate(_GLOBAL_ACTION_INDICES):
-            logits[:, act_idx] = global_scores[:, col]
+        global_idx = self.get_buffer("_global_action_idx")
+        logits[:, global_idx] = global_scores
 
         action_mask = obs["action_mask"] > 0
         has_any = action_mask.any(dim=-1)
@@ -553,7 +563,7 @@ class StrongholdEntityPolicy(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Sample or evaluate actions under the masked categorical distribution."""
         masked_logits, v_coop, v_comp, _ = self.forward_detailed(obs)
-        dist = Categorical(logits=masked_logits)
+        dist = Categorical(logits=masked_logits, validate_args=False)
         if action is None:
             action = (
                 masked_logits.argmax(dim=-1) if deterministic else dist.sample()  # type: ignore[no-untyped-call]
@@ -570,7 +580,7 @@ class StrongholdEntityPolicy(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Full PPO rollout/update interface returning decoupled ``(v_coop, v_comp, aux_loss)``."""
         masked_logits, v_coop, v_comp, aux_loss = self.forward_detailed(obs)
-        dist = Categorical(logits=masked_logits)
+        dist = Categorical(logits=masked_logits, validate_args=False)
         if action is None:
             action = (
                 masked_logits.argmax(dim=-1) if deterministic else dist.sample()  # type: ignore[no-untyped-call]
@@ -618,11 +628,15 @@ def obs_numpy_to_torch(
     obs: dict[str, Any],
     device: torch.device,
 ) -> dict[str, torch.Tensor]:
-    """Convert batched numpy observation dict to torch tensors on target device."""
+    """Convert batched numpy observation dict to torch tensors (pinned async H2D on CUDA)."""
+    use_cuda = device.type == "cuda"
     out: dict[str, torch.Tensor] = {}
     for key, val in obs.items():
-        tensor = torch.as_tensor(val, device=device)
+        tensor = torch.as_tensor(val)
         if tensor.dtype == torch.float64:
             tensor = tensor.float()
-        out[key] = tensor
+        if use_cuda and tensor.device.type == "cpu":
+            out[key] = tensor.pin_memory().to(device, non_blocking=True)
+        else:
+            out[key] = tensor.to(device)
     return out
