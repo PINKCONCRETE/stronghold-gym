@@ -53,6 +53,11 @@ const { getBotStrategy } = await import(modUrl('server/match/botStrategies.js'))
 const { defineBotStrategy } = await import(modUrl('server/match/botStrategyContract.js'));
 const { diySlot } = await import(modUrl('shared/diy.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
+const {
+  SURROGATE_BIN_BYTES,
+  collectSurrogateEpisode,
+  encodeSurrogateBattle,
+} = await import('./surrogate_bridge.mjs');
 
 const DIR_MAP = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' };
 const DIFF_MAP = {
@@ -1205,7 +1210,7 @@ function buildRichObservation(pid, kind) {
       isChess ? 1.0 : 0.0,
       Number(match.gd.tierOf(p.id) || 1) / 6.0,
       rec?.isGolden ? 1.0 : 0.0,
-      Math.min(1.0, (p.items || []).length / 2.0),
+      Math.min(2.0, (p.items || []).length / 2.0),
       deployed && Number.isInteger(p.row) ? p.row / 15.0 : 0.0,
       deployed && Number.isInteger(p.col) ? p.col / 15.0 : 0.0,
       dir === 'RIGHT' ? 1.0 : 0.0,
@@ -1251,8 +1256,8 @@ function buildRichObservation(pid, kind) {
   for (let i = 0; i < 5; i++) encodeUnit(own.temp?.[i] || null, 2, ACTION_DESTROY_EQUIP_BASE + i, -1);
 
   // ---- choice_tokens: 64 x 24 ----
-  const teammateHasGoliath = !isBlind && teammateBandIds.has('band_goliath');
-  const teammateHasTouch = !isBlind && teammateBandIds.has('band_touch');
+  const teammateHasGoliath = !isBlind && teammateBandIds.has('band_sarkazb');
+  const teammateHasTouch = !isBlind && teammateBandIds.has('band_amedic');
   const choiceTokens = [];
   const choiceIds = [];
   const choiceMask = [];
@@ -1286,7 +1291,7 @@ function buildRichObservation(pid, kind) {
     const bandBonds = bandRec?.bondIds || [];
     const bandDisabled = bandBonds.some((b) => disabledSet.has(b)) ? 1.0 : 0.0;
     const synergyFlag =
-      !isBlind && isBand && intent.bandId === 'band_touch' && teammateHasGoliath && !teammateHasTouch
+      !isBlind && isBand && intent.bandId === 'band_amedic' && teammateHasGoliath && !teammateHasTouch
         ? 1.0
         : 0.0;
     const takenFlag = !isBlind && isBand && teammateBandIds.has(String(intent.bandId)) ? 1.0 : 0.0;
@@ -2534,6 +2539,103 @@ function handleCollectBcEpisode(msg) {
   };
 }
 
+function handleCollectSurrogateEpisode(msg) {
+  if (match) {
+    match.dispose();
+    match = null;
+  }
+  summary = null;
+  const modeCfg = msg.mode || {};
+  const gameVersion = modeCfg.game_version || 'act3autochess@V3_1';
+  const fmt = String(modeCfg.match_format || 'alliance');
+  const isAlliance = fmt === 'alliance';
+  const roomMode = isAlliance ? 'coop' : 'solo';
+  const diffKey = String(modeCfg.difficulty || (fmt === 'solo_rapid' ? 'fast' : 'ultimate'));
+  const difficulty = DIFF_MAP[diffKey] || 'ABYSS';
+  const numSeats = isAlliance ? Math.max(1, Math.min(4, Number(modeCfg.num_seats || 4))) : 1;
+  const seed = Number.isInteger(msg.seed) ? msg.seed : 1;
+
+  const data = getVersionData(gameVersion, { log: SILENT_LOG });
+  if (versionOfData(getData()) !== gameVersion) {
+    setData(data);
+    rememberOfficialBounds(data);
+  }
+  let resolvedModeId = modeCfg.mode_id || null;
+  if (!resolvedModeId) {
+    if (fmt === 'solo_rapid' && data.config?.modes?.mode_single_funny) {
+      resolvedModeId = 'mode_single_funny';
+    } else {
+      resolvedModeId = officialModeId(data.config, roomMode, difficulty);
+    }
+  }
+  const resolvedDiff = data.config?.modes?.[resolvedModeId]?.difficulty || difficulty;
+  const botStrategySeats = resolveTeammateStrategySeats(modeCfg, seed, numSeats, new Set());
+  const loadoutCfg =
+    msg.loadout && typeof msg.loadout === 'object' && Object.keys(msg.loadout).length
+      ? msg.loadout
+      : null;
+  const diyCfg =
+    msg.diy && typeof msg.diy === 'object' && Object.keys(msg.diy).length ? msg.diy : null;
+
+  return collectSurrogateEpisode({
+    Match,
+    VirtualScheduler,
+    SILENT_LOG,
+    data,
+    gameVersion,
+    resolvedModeId,
+    resolvedDiff,
+    roomMode,
+    numSeats,
+    seed,
+    botRehearsal: Number(msg.bot_rehearsal ?? 1),
+    botStrategySeats,
+    loadoutCfg,
+    diyCfg,
+    tickCfg: modeCfg.tick_rate || {},
+    perturbPerRound: Math.max(0, Number(msg.perturb_per_round ?? 1)),
+    maxSamplesPerEpisode: Math.max(1, Number(msg.max_samples_per_episode ?? 256)),
+  });
+}
+
+function handleEncodeCurrentBattle(msg) {
+  if (!match) throw new Error('Match not initialized; call reset first.');
+  const seatIdx = Number(msg.seat ?? 0);
+  const pid = controlledIds[seatIdx] || activePlayerId || controlledIds[0];
+  const ps = match.players.get(pid);
+  if (!ps) throw new Error(`Seat ${seatIdx} not found.`);
+  const isBoss = Number(match.round || 1) >= Number(match.gd?.bossRound || 14);
+  let opts;
+  if (!isBoss && match.wave && typeof match._normalOpts === 'function') {
+    opts = match._normalOpts(ps, { preview: true });
+  } else {
+    const input = ps.battleInput({ side: 'L', colOffset: 0 });
+    const wave = match.wave || {};
+    opts = {
+      kind: isBoss ? 'boss' : 'normal',
+      round: match.round,
+      stageId: match.stageId,
+      bossId: match.bossId,
+      timeLimit: wave.timeLimit ?? 120,
+      players: [input],
+      spawns: Array.isArray(wave.spawns) ? wave.spawns : [],
+      routes: Array.isArray(wave.routes) ? wave.routes : [],
+      waveId: wave.templateId || `r${match.round}`,
+    };
+  }
+  const pIn = opts.players?.[0] || ps.battleInput({ side: 'L', colOffset: 0 });
+  const binPayload = encodeSurrogateBattle(match, ps, opts, pIn);
+  return {
+    _binPayload: binPayload,
+    bin_obs_bytes: SURROGATE_BIN_BYTES,
+    round: Number(match.round || 1),
+    stage_id: String(match.stageId || ''),
+    boss_id: String(match.bossId || ''),
+    band_id: String(ps.bandId || ''),
+    is_boss: isBoss,
+  };
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -2549,7 +2651,11 @@ rl.on('line', (line) => {
         ? handleReset(req)
         : req.cmd === 'collect_bc_episode'
           ? handleCollectBcEpisode(req)
-          : handleStep(req);
+          : req.cmd === 'collect_surrogate_episode'
+            ? handleCollectSurrogateEpisode(req)
+            : req.cmd === 'encode_current_battle'
+              ? handleEncodeCurrentBattle(req)
+              : handleStep(req);
     const binPayload = resp._binPayload || null;
     if ('_binPayload' in resp) delete resp._binPayload;
     if (binPayload) {
