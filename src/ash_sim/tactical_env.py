@@ -225,6 +225,7 @@ class StrongholdTacticalEnv:
         bot_rehearsal: int = 0,
         band_explore_prob: float = 0.0,
         band_explore_k: int = 6,
+        wait_full_match: bool = False,
     ) -> None:
         self._mode = mode or ModeConfig()
         self._seats = tuple(controlled_seats)
@@ -235,6 +236,7 @@ class StrongholdTacticalEnv:
         self._bot_rehearsal = bot_rehearsal
         self._band_explore_prob = band_explore_prob
         self._band_explore_k = band_explore_k
+        self._wait_full_match = wait_full_match
         self._backend = TacticalNodeBackend(game_version=self._mode.game_version)
 
     def reset(self, seed: int = 0) -> tuple[NDArray[np.uint8], int, dict[str, Any]]:
@@ -252,6 +254,7 @@ class StrongholdTacticalEnv:
                 "surrogate_prob": self._surrogate_prob,
                 "collect_audit": self._collect_audit,
                 "bot_rehearsal": self._bot_rehearsal,
+                "wait_full_match": self._wait_full_match,
             }
         )
         obs = _split_obs_and_audit(resp, self._audit_buffer)

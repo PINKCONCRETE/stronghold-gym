@@ -73,6 +73,9 @@ class RewardConfig(BaseModel):
     shaping_scale: float = Field(default=1.0, ge=0.0, le=1.0)
     shaping_merge_bonus: float = Field(default=0.0, ge=0.0)
     shaping_unspent_gold_penalty: float = Field(default=0.005, ge=0.0)
+    kill_ratio_bonus: float = Field(default=0.0, ge=0.0)
+    low_hp_danger_scale: float = Field(default=0.0, ge=0.0)
+    prep_waste_penalty: float = Field(default=0.0, ge=0.0)
 
 
 class MultiEnvSlice(BaseModel):

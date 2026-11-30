@@ -328,39 +328,40 @@ class StrongholdTacticalPolicy(nn.Module):
         choice_enc = encoded[:, o_choice : o_choice + TACTICAL_NUM_CHOICES]
 
         raw_logits = torch.full(
-            (bsz, TACTICAL_NUM_PRIMARY), MASK_FILL_VALUE, device=device, dtype=encoded.dtype
+            (bsz, TACTICAL_NUM_PRIMARY), MASK_FILL_VALUE, device=device, dtype=torch.float32
         )
-        g_logits = self.global_act_head(ctx)
+        g_logits = self.global_act_head(ctx).float()
         raw_logits.scatter_(1, self._global_action_idx.unsqueeze(0).expand(bsz, -1), g_logits)
         raw_logits[:, TACTICAL_BUY_BASE : TACTICAL_BUY_BASE + TACTICAL_NUM_SHOP] = self.buy_head(
             ctx, shop_enc
-        )
+        ).float()
         raw_logits[:, TACTICAL_SELL_BENCH_BASE : TACTICAL_SELL_BENCH_BASE + TACTICAL_NUM_BENCH] = (
-            self.sell_bench_head(ctx, unit_enc[:, :TACTICAL_NUM_BENCH])
+            self.sell_bench_head(ctx, unit_enc[:, :TACTICAL_NUM_BENCH]).float()
         )
+        board_enc = unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]
         raw_logits[:, TACTICAL_SELL_BOARD_BASE : TACTICAL_SELL_BOARD_BASE + TACTICAL_NUM_BOARD] = (
-            self.sell_board_head(ctx, unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS])
+            self.sell_board_head(ctx, board_enc).float()
         )
         raw_logits[
             :, TACTICAL_DESTROY_EQUIP_BASE : TACTICAL_DESTROY_EQUIP_BASE + TACTICAL_NUM_EQUIP
-        ] = self.destroy_equip_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:])
+        ] = self.destroy_equip_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:]).float()
         raw_logits[:, TACTICAL_EQUIP_BASE : TACTICAL_EQUIP_BASE + TACTICAL_NUM_EQUIP] = (
-            self.equip_select_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:])
+            self.equip_select_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:]).float()
         )
         raw_logits[:, TACTICAL_PLACE_BASE : TACTICAL_PLACE_BASE + TACTICAL_NUM_PLACE_UNITS] = (
-            self.place_select_head(ctx, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS])
+            self.place_select_head(ctx, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS]).float()
         )
         raw_logits[:, TACTICAL_RETREAT_BASE : TACTICAL_RETREAT_BASE + TACTICAL_NUM_BOARD] = (
-            self.retreat_head(ctx, unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS])
+            self.retreat_head(ctx, unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]).float()
         )
         raw_logits[
             :, TACTICAL_PICK_OPTION_BASE : TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES
-        ] = self.choice_head(ctx, choice_enc)
+        ] = self.choice_head(ctx, choice_enc).float()
 
         p_mask = obs["primary_mask"] > 0
         has_any = p_mask.any(dim=-1, keepdim=True)
         safe_p_mask = torch.where(has_any, p_mask, torch.ones_like(p_mask))
-        masked_primary = raw_logits.float().masked_fill(~safe_p_mask, MASK_FILL_VALUE)
+        masked_primary = raw_logits.masked_fill(~safe_p_mask, MASK_FILL_VALUE)
 
         v_feat = self.critic_trunk(ctx)
         v_coop = self.value_coop_head(v_feat).squeeze(-1).float()

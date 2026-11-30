@@ -91,7 +91,8 @@ const NUM_PRIMARY = 128;
 
 const DIRS = ['RIGHT', 'UP', 'DOWN', 'LEFT'];
 const DIR_TO_IDX = { RIGHT: 0, UP: 1, DOWN: 2, LEFT: 3 };
-const MAX_PREP_STEPS_PER_ROUND = 48;
+const MAX_PREP_STEPS_PER_ROUND = 28;
+const MAX_MOVES_PER_UNIT_PER_ROUND = 2;
 
 const F32_COUNT =
   GLOBAL_DIM +
@@ -126,9 +127,9 @@ const TACTICAL_BIN_BYTES = F32_COUNT * 4 + I32_COUNT * 4 + I8_COUNT; // 20303
 
 const DIFF_MAP = {
   fast: 'FAST',
-  standard: 'NORMAL',
-  hazard: 'HARD',
-  extreme: 'EXTREME',
+  standard: 'FUNNY',
+  hazard: 'NORMAL',
+  extreme: 'HARD',
   ultimate: 'ABYSS',
 };
 const VALID_BOT_STRATEGIES = new Set(['legacy', 'ioleta', 'adaptive', 'ioleta-adaptive']);
@@ -254,8 +255,13 @@ let currentModeCfg = {};
 let controlledIds = ['p_0'];
 let activePlayerId = 'p_0';
 let lastRoundBySeat = new Map();
+let prepRoundBySeat = new Map();
 let lastLpBySeat = new Map();
 let prepStepsBySeat = new Map();
+let moveCountBySeat = new Map(); // pid -> Map(uid -> count this round)
+let visitedTilesBySeat = new Map(); // pid -> Map(uid -> Set("r,c") left this round)
+let selfRotatedBySeat = new Map(); // pid -> Set(uid) already placed/rotated in place
+let lastBattleStatsBySeat = new Map(); // pid -> { killRatio, lpLoss, round }
 let freezeBlockedShopBySeat = new Map();
 let commandBlockedStateBySeat = new Map();
 let bandMaskOverrideBySeat = new Map();
@@ -264,9 +270,68 @@ let surrogateProb = 0.0;
 let surrogateRng = makeRng(1);
 let collectAudit = false;
 let useRealUnite = false;
+let waitFullMatch = false;
 let pendingSurrogate = []; // [{ battle, playerId, obsBin, round, isBoss }]
 let pendingAudit = []; // [{ obsBin, targets, meta }]
 let pausedStepCtx = null;
+
+function resetSeatRoundTrackers(pid) {
+  prepStepsBySeat.set(pid, 0);
+  moveCountBySeat.set(pid, new Map());
+  visitedTilesBySeat.set(pid, new Map());
+  selfRotatedBySeat.set(pid, new Set());
+}
+
+function recordUnitMove(pid, uid, fromRC, toRC) {
+  let mc = moveCountBySeat.get(pid);
+  if (!mc) {
+    mc = new Map();
+    moveCountBySeat.set(pid, mc);
+  }
+  mc.set(uid, (mc.get(uid) ?? 0) + 1);
+  let sr = selfRotatedBySeat.get(pid);
+  if (!sr) {
+    sr = new Set();
+    selfRotatedBySeat.set(pid, sr);
+  }
+  sr.add(uid);
+  if (fromRC && (!toRC || fromRC[0] !== toRC[0] || fromRC[1] !== toRC[1])) {
+    let vt = visitedTilesBySeat.get(pid);
+    if (!vt) {
+      vt = new Map();
+      visitedTilesBySeat.set(pid, vt);
+    }
+    let s = vt.get(uid);
+    if (!s) {
+      s = new Set();
+      vt.set(uid, s);
+    }
+    s.add(tileKey(fromRC[0], fromRC[1]));
+  }
+}
+
+function computeDangerHpPenalty(prevLp, nowLp, dangerScale) {
+  if (!(dangerScale > 0) || nowLp >= 20 || prevLp <= nowLp) return 0.0;
+  const hi = Math.min(Math.floor(prevLp), 20);
+  const lo = Math.max(0, Math.floor(nowLp));
+  let pen = 0.0;
+  for (let hp = hi; hp > lo; hp--) {
+    pen += hp <= 8 ? 0.04 : 0.015;
+  }
+  return dangerScale * pen;
+}
+
+function recordBattleStatsFromResult(res, roundNum) {
+  if (!res || res.synthetic || !res.perPlayer) return;
+  for (const [pid, pp] of Object.entries(res.perPlayer)) {
+    if (!pp) continue;
+    const tot = Math.max(1, Number(pp.total || 0));
+    const kil = Math.max(0, Number(pp.killed || 0));
+    const killRatio = Math.min(1.0, kil / tot);
+    const counted = (pp.leaked || []).filter((l) => l && l.counted !== false).length;
+    lastBattleStatsBySeat.set(pid, { killRatio, lpLoss: counted, round: Number(roundNum || 1) });
+  }
+}
 
 function decisionKind(m, ps) {
   if (!m || !ps || summary || !ps.alive) return null;
@@ -560,9 +625,11 @@ function createDynaBattleClass(tickCfg) {
     result() {
       if (this._isSurrogate) {
         if (!this._result) this.applySurrogatePrediction({ lp_loss: 0 });
+        recordBattleStatsFromResult(this._result, this.round || match?.round || 1);
         return this._result;
       }
       const res = this._real.result();
+      recordBattleStatsFromResult(res, this._real.round || match?.round || 1);
       if (!this._auditCaptured && this._auditPre.length > 0 && match && !res?.synthetic) {
         this._auditCaptured = true;
         for (const item of this._auditPre) {
@@ -629,9 +696,9 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
       const kind = decisionKind(match, ps);
       if (kind) {
         activePlayerId = pid;
-        const prevRound = lastRoundBySeat.get(pid) ?? 1;
-        if (kind === 'prep' && match.round !== prevRound) {
-          prepStepsBySeat.set(pid, 0);
+        if (kind === 'prep' && (prepRoundBySeat.get(pid) ?? 0) !== match.round) {
+          prepRoundBySeat.set(pid, match.round);
+          resetSeatRoundTrackers(pid);
         }
         return { kind: 'decision', next: { playerId: pid, kind } };
       }
@@ -640,9 +707,10 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
     if (controlledIds.every((pid) => !match.players.get(pid)?.alive)) {
       const anyAliveInMatch = [...match.players.values()].some((p) => p?.alive);
       const bossRound = Math.max(1, Number(match?.gd?.bossRound || 14));
-      if (!anyAliveInMatch || Number(match.round || 0) >= bossRound) {
+      if (waitFullMatch || !anyAliveInMatch || Number(match.round || 0) >= bossRound) {
+        const flushLimit = waitFullMatch ? 400000 : 50000;
         let flushSteps = 0;
-        while (!summary && flushSteps < 50000 && match.sched.runNext()) {
+        while (!summary && flushSteps < flushLimit && match.sched.runNext()) {
           if (pendingSurrogate.length > 0) {
             return { kind: 'need_surrogate', next: null };
           }
@@ -863,25 +931,37 @@ function buildTacticalObservation(pid, kind, mObj = match) {
         primaryMask[USE_COMMAND] = 1;
       }
 
-      // Atomic place/move/swap unit(0..17) -> target_tile(0..35)
+      // Atomic place/move/swap unit(0..17) -> target_tile(0..35) with anti-loop constraints
       const boardFull = ps.deployCount >= ps.deployCap;
+      const seatMoves = moveCountBySeat.get(pid);
+      const seatVisited = visitedTilesBySeat.get(pid);
+      const seatSelfRot = selfRotatedBySeat.get(pid);
       for (let u = 0; u < NUM_PLACE_UNITS; u++) {
         const piece = placePieces[u];
         if (!piece || (piece.kind !== 'chess' && piece.kind !== 'token')) continue;
+        if ((seatMoves?.get(piece.uid) ?? 0) >= MAX_MOVES_PER_UNIT_PER_ROUND) continue;
         const fromBoard = u >= NUM_BENCH;
         const srcRC = fromBoard ? boardCoords[u - NUM_BENCH] : null;
         if (piece.kind === 'token' && ![...(ps.board?.values() || [])].some((o) => o.uid === piece.ownerUid)) {
           continue;
         }
+        const visitedSet = seatVisited?.get(piece.uid) || null;
+        const alreadyRotated = Boolean(seatSelfRot?.has(piece.uid));
         let anyTile = false;
         for (let ti = 0; ti < NUM_TILES; ti++) {
           const [r, c] = indexToRC(ti);
           if (!ps._legal(piece, r, c)) continue;
-          const occ = ps.board.get(tileKey(r, c)) || null;
+          const tKey = tileKey(r, c);
+          if (visitedSet && visitedSet.has(tKey)) continue;
+          const occ = ps.board.get(tKey) || null;
           if (piece.kind === 'token') {
             if (occ && occ !== piece) continue;
+            if (occ === piece && alreadyRotated) continue;
           } else if (fromBoard) {
-            if (occ && occ !== piece) {
+            if (occ === piece) {
+              // Allow in-place facing rotation at most once per round (never after moving/placing)
+              if (alreadyRotated) continue;
+            } else if (occ) {
               const ownSummon = occ.kind === 'token' && occ.ownerUid === piece.uid;
               if (!ownSummon && (!srcRC || !ps._legal(occ, srcRC[0], srcRC[1]))) continue;
             }
@@ -1755,17 +1835,46 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
   }
   if (primary >= PLACE_BASE && primary < RETREAT_BASE) {
     const u = primary - PLACE_BASE;
-    const piece = u < NUM_BENCH ? meta?.benchSlots?.[u] : meta?.boardSlots?.[u - NUM_BENCH];
+    const fromBoard = u >= NUM_BENCH;
+    const piece = fromBoard ? meta?.boardSlots?.[u - NUM_BENCH] : meta?.benchSlots?.[u];
     if (!piece) return { ok: false, error: 'EMPTY_UNIT' };
+    let srcRC = null;
+    if (fromBoard) {
+      for (const [k, v] of ps.board?.entries() || []) {
+        if (v && v.uid === piece.uid) {
+          srcRC = parseKey(k);
+          break;
+        }
+      }
+    }
     const [row, col] = indexToRC(Math.max(0, Math.min(NUM_TILES - 1, argSlot)));
     const dir = DIRS[Math.max(0, Math.min(3, argDir))] || 'RIGHT';
-    return match.handle(pid, { t: 'g.move', uid: piece.uid, to: { area: 'board', row, col }, dir });
+    if (srcRC && srcRC[0] === row && srcRC[1] === col && normDir(pieceDir(piece)) === dir) {
+      recordUnitMove(pid, piece.uid, srcRC, [row, col]);
+      return { ok: true, noop: true, wasted: true };
+    }
+    const res = match.handle(pid, { t: 'g.move', uid: piece.uid, to: { area: 'board', row, col }, dir });
+    if (res?.ok !== false) {
+      recordUnitMove(pid, piece.uid, srcRC, [row, col]);
+    }
+    return res;
   }
   if (primary >= RETREAT_BASE && primary < READY) {
     const piece = meta?.boardSlots?.[primary - RETREAT_BASE];
     const freeIdx = (ps.hand || []).findIndex((p) => !p);
     if (!piece || freeIdx < 0) return { ok: false, error: 'RETREAT_FAILED' };
-    return match.handle(pid, { t: 'g.move', uid: piece.uid, to: { area: 'hand', idx: freeIdx } });
+    let srcRC = null;
+    for (const [k, v] of ps.board?.entries() || []) {
+      if (v && v.uid === piece.uid) {
+        srcRC = parseKey(k);
+        break;
+      }
+    }
+    const res = match.handle(pid, { t: 'g.move', uid: piece.uid, to: { area: 'hand', idx: freeIdx } });
+    if (res?.ok !== false) {
+      recordUnitMove(pid, piece.uid, srcRC, null);
+    }
+    return res;
   }
   if (primary === READY) {
     // ZERO bot.js arrange() / equipItems() crutch! Only clear mandatory open choice popups.
@@ -1844,6 +1953,8 @@ function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
 
   const out = {};
   const meanShare = n > 0 ? 1 / n : 1;
+  const teamProgress = Math.min(1.0, totalDmg / maxHp);
+  const ownQuota = maxHp / Math.max(1, n);
   for (const e of entries) {
     const share = totalDmg > 0 ? e.bossDamage / totalDmg : 0;
     const rank = rankByPid.get(e.playerId) || n;
@@ -1855,7 +1966,10 @@ function computeTerminalBossRewards(summaryObj, matchObj, modeCfg) {
       termReward = victoryBase + comp;
       isMvp = rank === 1 && e.bossDamage > 0;
     } else {
-      termReward = (e.alive ? 0 : -elimPenalty) + defeatProgW * Math.min(1, e.bossDamage / maxHp);
+      // v4.1 dual defeat Boss progress: 4/7 team pool progress + 3/7 personal quota progress (<= defeatProgW)
+      const ownProgress = Math.min(1.0, e.bossDamage / ownQuota);
+      const dualProgress = (4.0 / 7.0) * teamProgress + (3.0 / 7.0) * ownProgress;
+      termReward = (e.alive ? 0 : -elimPenalty) + defeatProgW * dualProgress;
     }
     out[e.playerId] = {
       seat: e.seat,
@@ -1894,26 +2008,43 @@ function buildNeedSurrogateResponse() {
 }
 
 function finalizeStepResponse(ctx, adv) {
-  const { actingPid, actingSeat, execRes } = ctx;
+  const { actingPid, actingSeat, execRes, primary } = ctx;
   const next = adv.next;
   const nextPid = next?.playerId || actingPid;
   const ps = match.players.get(actingPid);
   const nowRound = Math.max(1, Number(match.round || 1));
   const nowLp = Math.max(0, Number(ps?.lp || 0));
   const prevRound = lastRoundBySeat.get(actingPid) ?? 1;
+  const prevLp = lastLpBySeat.get(actingPid) ?? nowLp;
   const rc = currentModeCfg?.reward || {};
   const bossRound = Math.max(1, Number(match?.gd?.bossRound || 14));
+  const killRatioBonus = Number(rc.kill_ratio_bonus ?? 0.03);
+  const dangerScale = Number(rc.low_hp_danger_scale ?? 1.0);
+  const prepWastePen = Number(rc.prep_waste_penalty ?? 0.002);
 
   let coopReward = 0.0;
   let compReward = 0.0;
   if (ps?.alive && nowRound > prevRound) {
-    const baseClear = Number(rc.round_clear_bonus ?? 0.05);
+    const baseClear = Number(rc.round_clear_bonus ?? 0.12);
     const useConvex = rc.round_clear_convex !== false;
     for (let r = prevRound + 1; r <= nowRound; r++) {
       const w = useConvex ? (Math.min(r, bossRound) / bossRound) ** 2 : 1.0;
       coopReward += baseClear * w;
     }
+    const bStat = lastBattleStatsBySeat.get(actingPid);
+    if (bStat) {
+      lastBattleStatsBySeat.delete(actingPid);
+      coopReward += killRatioBonus * bStat.killRatio;
+    }
   }
+  if (nowLp < prevLp) {
+    coopReward -= computeDangerHpPenalty(prevLp, nowLp, dangerScale);
+  }
+  const seatPrepSteps = prepStepsBySeat.get(actingPid) ?? 0;
+  if (primary !== READY && seatPrepSteps > 16) {
+    coopReward -= prepWastePen;
+  }
+  if (execRes?.wasted) coopReward -= 0.005;
   if (!execRes?.ok && !execRes?.noop) coopReward -= 0.01;
 
   const terminated = Boolean(summary) || next === null;
@@ -1936,6 +2067,10 @@ function finalizeStepResponse(ctx, adv) {
   const obs = buildTacticalObservation(nextPid, terminated ? null : next?.kind || null);
 
   const pSummary = summary?.players?.find((p) => p.playerId === actingPid);
+  const teamBossDmg = (summary?.players || []).reduce(
+    (acc, p) => acc + Math.max(0, Number(p?.stats?.bossDamage || 0)),
+    0
+  );
   const myTerm = terminalByPid?.[actingPid] || null;
   const seatCoop = {};
   const seatComp = {};
@@ -1972,11 +2107,15 @@ function finalizeStepResponse(ctx, adv) {
       exec_error: execRes?.error ?? null,
       acting_seat: actingSeat,
       decision_kind: next?.kind ?? null,
+      round: nowRound,
+      prep_steps: seatPrepSteps,
       coop_reward: coopReward,
       comp_reward: compReward,
       victory: summary ? Boolean(summary.victory) : null,
+      has_full_summary: Boolean(summary),
       rounds_passed: summary ? Number(summary.roundsPassed || 0) : nowRound - 1,
       boss_damage: Number(pSummary?.stats?.bossDamage || 0),
+      team_boss_damage: teamBossDmg,
       boss_damage_share: Number(myTerm?.bossShare || 0),
       is_boss_mvp: Boolean(myTerm?.isMvp),
       match_errors: match.errorCount,
@@ -2002,8 +2141,13 @@ function handleReset(msg) {
   }
   summary = null;
   lastRoundBySeat = new Map();
+  prepRoundBySeat = new Map();
   lastLpBySeat = new Map();
   prepStepsBySeat = new Map();
+  moveCountBySeat = new Map();
+  visitedTilesBySeat = new Map();
+  selfRotatedBySeat = new Map();
+  lastBattleStatsBySeat = new Map();
   freezeBlockedShopBySeat = new Map();
   commandBlockedStateBySeat = new Map();
   bandMaskOverrideBySeat = new Map();
@@ -2026,6 +2170,7 @@ function handleReset(msg) {
   surrogateRng = makeRng(seed * 747796405 + 2891336453);
   collectAudit = Boolean(msg.collect_audit);
   useRealUnite = Boolean(msg.use_real_unite);
+  waitFullMatch = Boolean(msg.wait_full_match);
 
   const requestedSeats =
     Array.isArray(msg.controlled_seats) && msg.controlled_seats.length
@@ -2127,13 +2272,14 @@ function handleStep(msg) {
   const actingPid = activePlayerId;
   const psBefore = match.players.get(actingPid);
   const actingSeat = Number(psBefore?.seat ?? 0);
+  const primNum = Number(msg.primary);
   const execRes = executeTacticalAction(
     actingPid,
-    Number(msg.primary),
+    primNum,
     Number(msg.arg_slot ?? 0),
     Number(msg.arg_dir ?? 0)
   );
-  const ctx = { actingPid, actingSeat, execRes };
+  const ctx = { actingPid, actingSeat, execRes, primary: primNum };
   const adv = advanceUntilDecision();
   if (adv.kind === 'need_surrogate') {
     pausedStepCtx = ctx;
@@ -2236,8 +2382,13 @@ function handleCollectTacticalBcEpisode(msg) {
   summary = null;
   currentModeCfg = msg.mode || {};
   lastRoundBySeat = new Map();
+  prepRoundBySeat = new Map();
   lastLpBySeat = new Map();
   prepStepsBySeat = new Map();
+  moveCountBySeat = new Map();
+  visitedTilesBySeat = new Map();
+  selfRotatedBySeat = new Map();
+  lastBattleStatsBySeat = new Map();
   freezeBlockedShopBySeat = new Map();
   commandBlockedStateBySeat = new Map();
   bandMaskOverrideBySeat = new Map();
@@ -2246,6 +2397,7 @@ function handleCollectTacticalBcEpisode(msg) {
   pendingAudit = [];
   surrogateProb = 0.0;
   collectAudit = false;
+  waitFullMatch = false;
 
   const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
   const fmt = String(currentModeCfg.match_format || 'alliance');
@@ -2304,7 +2456,20 @@ function handleCollectTacticalBcEpisode(msg) {
       const meta = lastObsMetaBySeat.get(pid);
       const tuple = mapBotIntentToTacticalTuple(pid, kind, intent, meta);
       if (!tuple) return null;
-      return { obsBin: obs.binBuf, action: tuple, round: Math.max(1, Number(match.round || 1)) };
+      const psNow = match.players.get(pid);
+      const bStat = lastBattleStatsBySeat.get(pid);
+      let killRatio = 0.0;
+      if (bStat) {
+        lastBattleStatsBySeat.delete(pid);
+        killRatio = bStat.killRatio;
+      }
+      return {
+        obsBin: obs.binBuf,
+        action: tuple,
+        round: Math.max(1, Number(match.round || 1)),
+        lp: Math.max(0, Number(psNow?.lp || 0)),
+        killRatio,
+      };
     } catch {
       return null;
     } finally {
@@ -2367,7 +2532,8 @@ function handleCollectTacticalBcEpisode(msg) {
         return chosenIdx;
       },
       *prepBegin(m, ps, opts) {
-        prepStepsBySeat.set(ps.playerId, 0);
+        prepRoundBySeat.set(ps.playerId, m.round);
+        resetSeatRoundTrackers(ps.playerId);
         return yield* baseStrat.prepBegin(m, ps, opts);
       },
       *prepEnd(m, ps, job) {
@@ -2480,7 +2646,14 @@ function handleCollectTacticalBcEpisode(msg) {
     const origMove = ps.move.bind(ps);
     ps.move = (uid, to, dir) => {
       let rec = null;
+      let srcRC = null;
       if (match.phase === PHASE.PREP && to && (to.area === 'board' || to.area === 'hand')) {
+        for (const [k, v] of ps.board?.entries() || []) {
+          if (v && v.uid === uid) {
+            srcRC = parseKey(k);
+            break;
+          }
+        }
         // Skip pure no-op moves onto the exact same tile and direction
         let isNoop = false;
         if (to.area === 'board') {
@@ -2494,7 +2667,16 @@ function handleCollectTacticalBcEpisode(msg) {
         }
       }
       const res = origMove(uid, to, dir);
-      if (rec) recordsByPid.get(pid)?.push(rec);
+      if (match.phase === PHASE.PREP && to && (to.area === 'board' || to.area === 'hand')) {
+        const toRC = to.area === 'board' ? [Number(to.row), Number(to.col)] : null;
+        if (!srcRC || !toRC || srcRC[0] !== toRC[0] || srcRC[1] !== toRC[1] || rec) {
+          recordUnitMove(pid, uid, srcRC, toRC);
+        }
+      }
+      if (rec) {
+        prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
+        recordsByPid.get(pid)?.push(rec);
+      }
       return res;
     };
   }
@@ -2526,8 +2708,10 @@ function handleCollectTacticalBcEpisode(msg) {
   const matchRoundsPassed = Number(epSummary?.roundsPassed || match.round || 0);
   const bossRound = Math.max(1, Number(match.gd?.bossRound || 14));
   const rc = currentModeCfg?.reward || {};
-  const baseClear = Number(rc.round_clear_bonus ?? 0.05);
+  const baseClear = Number(rc.round_clear_bonus ?? 0.12);
   const useConvex = rc.round_clear_convex !== false;
+  const killRatioBonus = Number(rc.kill_ratio_bonus ?? 0.03);
+  const dangerScale = Number(rc.low_hp_danger_scale ?? 1.0);
   const terminalByPid = epSummary ? computeTerminalBossRewards(epSummary, match, currentModeCfg) : {};
 
   const keptBins = [];
@@ -2556,7 +2740,12 @@ function handleCollectTacticalBcEpisode(msg) {
           const w = useConvex ? (Math.min(r, bossRound) / bossRound) ** 2 : 1.0;
           bonus += baseClear * w;
         }
-        rCoop[t] += bonus;
+        rCoop[t] += bonus + killRatioBonus * Number(recs[t + 1].killRatio || 0);
+      }
+      const lpCur = Number(recs[t].lp ?? 30);
+      const lpNext = Number(recs[t + 1].lp ?? lpCur);
+      if (lpNext < lpCur) {
+        rCoop[t] -= computeDangerHpPenalty(lpCur, lpNext, dangerScale);
       }
     }
     if (victory && matchRoundsPassed >= recs[n - 1].round) {

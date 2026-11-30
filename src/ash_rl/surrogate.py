@@ -1029,6 +1029,7 @@ class SurrogateInferenceServer:
         device: torch.device | None = None,
         use_bf16: bool = True,
         stochastic_lp: bool = True,
+        pessimism_beta: float = 0.12,
         coalesce_ms: float = 0.5,
         max_batch: int = 256,
         seed: int = 1337,
@@ -1055,6 +1056,11 @@ class SurrogateInferenceServer:
             torch.cuda.Stream(device=device) if device.type == "cuda" else None  # type: ignore[no-untyped-call]
         )
         self._stochastic_lp = stochastic_lp
+        self._pessimism_beta = max(0.0, float(pessimism_beta))
+        bins = np.arange(SURROGATE_LP_BINS, dtype=np.float32)
+        self._tilt_weights = np.exp(np.minimum(self._pessimism_beta * bins, 2.0)).astype(
+            np.float32
+        )
         self._coalesce_s = max(0.0, coalesce_ms / 1000.0)
         self._max_batch = max(1, max_batch)
         self._rng = np.random.default_rng(seed)
@@ -1114,13 +1120,27 @@ class SurrogateInferenceServer:
                 lay_g = out["layer_gain_norm"].cpu().numpy() * 20.0
                 coins = out["coins_norm"].cpu().numpy() * 10.0
 
+            if self._pessimism_beta > 0.0:
+                # Upper-tail exponential tilting: p'_k ∝ p_k * exp(min(beta*k, 2.0)).
+                # Penalizes uncertain/OOD layouts (~mu + beta*sigma^2) while keeping clean holds.
+                tilted = probs * self._tilt_weights[None, :]
+                denom = np.maximum(tilted.sum(axis=-1, keepdims=True), 1e-8)
+                probs_use = tilted / denom
+            else:
+                probs_use = probs
+
             if self._stochastic_lp:
-                cdf = np.cumsum(probs, axis=-1)
+                cdf = np.cumsum(probs_use, axis=-1)
                 cdf[:, -1] = 1.0
                 u = self._rng.random((n_total, 1), dtype=np.float32)
                 lp_vals = np.argmax(cdf >= u, axis=-1).astype(np.float32)
             else:
-                lp_vals = np.rint(exp_lp).astype(np.float32)
+                bins = np.arange(probs_use.shape[-1], dtype=np.float32)
+                lp_vals = (
+                    np.rint((probs_use * bins[None, :]).sum(axis=-1)).astype(np.float32)
+                    if self._pessimism_beta > 0.0
+                    else np.rint(exp_lp).astype(np.float32)
+                )
 
             self.total_battles_served += n_total
             self.total_batches_served += 1

@@ -332,7 +332,7 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
     assert ppo_sum.updates >= 2
     assert ppo_sum.checkpoint_path is not None and ppo_sum.checkpoint_path.exists()
 
-    # 4. Run 100% real Battle.js, zero-bot.js-crutch eval
+    # 4. Run 100% real Battle.js, zero-bot.js-crutch eval (verifies wait_full_match summary)
     ev = evaluate_tactical_policy_real(
         ppo_sum.checkpoint_path,
         seeds=[101],
@@ -340,5 +340,120 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
         device_str="cpu",
     )
     assert ev["games"] == 1
+    assert ev["full_summary_games"] == 1
     assert ev["mean_rounds"] >= 1.0
+    assert ev["mean_team_boss_damage"] >= 0.0
     assert TACTICAL_NUM_DIRS == 4
+
+
+def test_v41_anti_loop_extreme_mode_and_pessimistic_surrogate(tmp_path: Path) -> None:
+    # 1. Verify DifficultyMode.EXTREME resolves cleanly to official HARD mode (v4.1 DIFF_MAP fix)
+    mode_ext = ModeConfig(
+        difficulty=DifficultyMode.EXTREME,
+        match_format=MatchFormat.ALLIANCE,
+        num_seats=4,
+        teammate_strategies=("mixed",),
+        teammate_visibility=TeammateVisibility.FULL,
+    )
+    env = StrongholdTacticalEnv(
+        mode=mode_ext,
+        controlled_seats=(0,),
+        surrogate_server=None,
+        surrogate_prob=0.0,
+        bot_rehearsal=0,
+    )
+    try:
+        obs_u8, _, info0 = env.reset(seed=512)
+        assert info0["mode_id"] is not None
+        # Pick band, buy one unit, place it, verify own tile is masked out after placement,
+        # and after a 2nd board move the unit is capped out for the rest of the round.
+        placed_tile = -1
+        checked_anti_loop = False
+        done = False
+        for _ in range(30):
+            if done:
+                break
+            unp = unpack_tactical_binary_batch(obs_u8[None], torch.device("cpu"))
+            pm = unp["primary_mask"][0].numpy()
+            ptm = unp["place_tile_mask"][0].numpy()
+            choices = [
+                a
+                for a in range(
+                    TACTICAL_PICK_OPTION_BASE,
+                    TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES,
+                )
+                if pm[a] > 0
+            ]
+            if choices:
+                obs_u8, _, _, done, _ = env.step(choices[0], 0, 0)
+                continue
+            place_bench = [
+                a
+                for a in range(TACTICAL_PLACE_BASE, TACTICAL_PLACE_BASE + TACTICAL_NUM_BENCH)
+                if pm[a] > 0
+            ]
+            if place_bench and placed_tile < 0:
+                p_act = place_bench[0]
+                u_idx = p_act - TACTICAL_PLACE_BASE
+                legal_tiles = np.flatnonzero(ptm[u_idx] > 0)
+                placed_tile = int(legal_tiles[0])
+                obs_u8, _, _, done, _ = env.step(p_act, placed_tile, 0)
+                continue
+            if placed_tile >= 0:
+                # Board slot 0 (unit index TACTICAL_NUM_BENCH) must NOT allow re-clicking own tile!
+                b_u = TACTICAL_NUM_BENCH
+                assert ptm[b_u, placed_tile] == 0, "Self-tile re-click must be masked after placing"
+                legal_next = np.flatnonzero(ptm[b_u] > 0)
+                if len(legal_next) > 0:
+                    obs_u8, _, _, done, _ = env.step(
+                        TACTICAL_PLACE_BASE + b_u, int(legal_next[0]), 1
+                    )
+                    unp2 = unpack_tactical_binary_batch(obs_u8[None], torch.device("cpu"))
+                    pm2 = unp2["primary_mask"][0].numpy()
+                    # After 2 moves in one round, unit must be capped out from further moves
+                    assert pm2[TACTICAL_PLACE_BASE + b_u] == 0
+                    checked_anti_loop = True
+                    break
+                checked_anti_loop = True
+                break
+            buys = [
+                a
+                for a in range(TACTICAL_BUY_BASE, TACTICAL_BUY_BASE + TACTICAL_NUM_SHOP)
+                if pm[a] > 0
+            ]
+            if buys:
+                obs_u8, _, _, done, _ = env.step(buys[0], 0, 0)
+                continue
+            legal = np.flatnonzero(pm > 0)
+            obs_u8, _, _, done, _ = env.step(int(legal[0]), 0, 0)
+        assert checked_anti_loop
+    finally:
+        env.close()
+
+    # 2. Verify pessimistic exponential tilting never underestimates relative to beta=0
+    sur_ckpt = _make_dummy_surrogate_ckpt(tmp_path / "sur_pess.pt")
+    s_raw = SurrogateInferenceServer(
+        sur_ckpt,
+        device=torch.device("cpu"),
+        use_bf16=False,
+        stochastic_lp=False,
+        pessimism_beta=0.0,
+    )
+    s_pess = SurrogateInferenceServer(
+        sur_ckpt,
+        device=torch.device("cpu"),
+        use_bf16=False,
+        stochastic_lp=False,
+        pessimism_beta=0.15,
+    )
+    try:
+        from ash_core.surrogate_schema import SURROGATE_BIN_BYTES
+
+        dummy_batch = np.zeros((4, SURROGATE_BIN_BYTES), dtype=np.uint8)
+        r0 = s_raw.predict(dummy_batch)
+        r1 = s_pess.predict(dummy_batch)
+        assert all(b["lp_loss"] >= a["lp_loss"] for a, b in zip(r0, r1, strict=True))
+    finally:
+        s_raw.close()
+        s_pess.close()
+

@@ -96,7 +96,7 @@ class TacticalBCCollectSummary:
 
 def _mode_for_v4_bc(cfg: TacticalBCCollectConfig, ep_idx: int) -> tuple[ModeConfig, int]:
     reward = RewardConfig(
-        round_clear_bonus=0.05,
+        round_clear_bonus=0.12,
         round_clear_convex=True,
         perfect_round_bonus=0.0,
         lp_loss_penalty=0.0,
@@ -105,6 +105,9 @@ def _mode_for_v4_bc(cfg: TacticalBCCollectConfig, ep_idx: int) -> tuple[ModeConf
         defeat_boss_progress_weight=3.5,
         adversarial_boss_share_weight=4.0,
         shaping_scale=0.0,
+        kill_ratio_bonus=0.03,
+        low_hp_danger_scale=1.0,
+        prep_waste_penalty=0.002,
     )
     tick = TickRateConfig(normal_fps=30, boss_fps=20, enable_boss_frame_drop_jitter=False)
     common: dict[str, Any] = {

@@ -26,10 +26,17 @@ NUM_ENVS="32"
 NUM_STEPS="256"
 MINIBATCH_SIZE="1024"
 RL_LR="3e-5"
-SURROGATE_PROB="0.80"
-ONLINE_SURROGATE_EVERY="25"
+SURROGATE_PROB="0.60"
+SURROGATE_PROB_FINAL="0.25"
+PESSIMISM_BETA="0.12"
+ONLINE_SURROGATE_EVERY="10"
+ONLINE_SURROGATE_STEPS="32"
 BAND_EXPLORE_PROB="0.25"
 GAMMA="1.0"
+GAE_LAMBDA="0.97"
+CRITIC_WARMUP="15"
+KL_ANCHOR_COEF="0.06"
+KL_ANCHOR_FINAL="0.01"
 DEADLINE_HOURS="6.0"
 GPUS="4"
 SKIP_COLLECT="0"
@@ -57,9 +64,16 @@ while [[ $# -gt 0 ]]; do
     --minibatch-size) MINIBATCH_SIZE="$2"; shift 2 ;;
     --rl-lr) RL_LR="$2"; shift 2 ;;
     --surrogate-prob) SURROGATE_PROB="$2"; shift 2 ;;
+    --surrogate-prob-final) SURROGATE_PROB_FINAL="$2"; shift 2 ;;
+    --pessimism-beta) PESSIMISM_BETA="$2"; shift 2 ;;
     --online-surrogate-every) ONLINE_SURROGATE_EVERY="$2"; shift 2 ;;
+    --online-surrogate-steps) ONLINE_SURROGATE_STEPS="$2"; shift 2 ;;
     --band-explore-prob) BAND_EXPLORE_PROB="$2"; shift 2 ;;
     --gamma) GAMMA="$2"; shift 2 ;;
+    --gae-lambda) GAE_LAMBDA="$2"; shift 2 ;;
+    --critic-warmup-updates) CRITIC_WARMUP="$2"; shift 2 ;;
+    --kl-anchor-coef) KL_ANCHOR_COEF="$2"; shift 2 ;;
+    --kl-anchor-final) KL_ANCHOR_FINAL="$2"; shift 2 ;;
     --deadline-hours) DEADLINE_HOURS="$2"; shift 2 ;;
     --gpus) GPUS="$2"; shift 2 ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
@@ -139,12 +153,15 @@ if [[ "$SKIP_RL" != "1" ]]; then
     SUR_ARGS=(
       --surrogate-ckpt "${SURROGATE_CKPT}"
       --surrogate-prob "${SURROGATE_PROB}"
+      --surrogate-prob-final "${SURROGATE_PROB_FINAL}"
+      --pessimism-beta "${PESSIMISM_BETA}"
       --online-surrogate-every "${ONLINE_SURROGATE_EVERY}"
+      --online-surrogate-steps "${ONLINE_SURROGATE_STEPS}"
     )
   fi
   echo "=================================================================="
-  echo "Stage 3: ${GPUS}-GPU DDP v4 Zero-Crutch Tactical Dyna PPO (${MODEL_PRESET})"
-  echo "  resume=${BC_CKPT:-none} | surrogate=${SURROGATE_CKPT:-none} (p=${SURROGATE_PROB})"
+  echo "Stage 3: ${GPUS}-GPU DDP v4.1 Zero-Crutch Tactical Dyna PPO (${MODEL_PRESET})"
+  echo "  resume=${BC_CKPT:-none} | surrogate=${SURROGATE_CKPT:-none} (p=${SURROGATE_PROB}->${SURROGATE_PROB_FINAL}, beta=${PESSIMISM_BETA})"
   echo "  envs/rank=${NUM_ENVS} | steps=${NUM_STEPS} | total=${TOTAL_TIMESTEPS} | deadline=${DEADLINE_HOURS}h"
   echo "=================================================================="
   uv run torchrun \
@@ -162,6 +179,10 @@ if [[ "$SKIP_RL" != "1" ]]; then
     --minibatch-size "${MINIBATCH_SIZE}" \
     --lr "${RL_LR}" \
     --gamma "${GAMMA}" \
+    --gae-lambda "${GAE_LAMBDA}" \
+    --critic-warmup-updates "${CRITIC_WARMUP}" \
+    --kl-anchor-coef "${KL_ANCHOR_COEF}" \
+    --kl-anchor-final "${KL_ANCHOR_FINAL}" \
     --band-explore-prob "${BAND_EXPLORE_PROB}" \
     --boss-jitter \
     --deadline-hours "${DEADLINE_HOURS}" \

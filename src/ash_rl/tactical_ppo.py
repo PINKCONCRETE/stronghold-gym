@@ -71,23 +71,25 @@ class TacticalPPOConfig:
     learning_rate: float = 3e-5
     min_lr_ratio: float = 0.20
     gamma: float = 1.0
-    gae_lambda: float = 0.95
+    gae_lambda: float = 0.97
     clip_coef: float = 0.2
     target_kl: float = 0.03
     vf_coef: float = 0.5
     ent_coef: float = 0.008
     ent_coef_final: float = 0.002
     moe_aux_coef: float = 0.01
-    kl_anchor_coef: float = 0.02
-    kl_anchor_final: float = 0.002
-    critic_warmup_updates: int = 4
+    kl_anchor_coef: float = 0.06
+    kl_anchor_final: float = 0.01
+    critic_warmup_updates: int = 15
     max_grad_norm: float = 0.5
     update_epochs: int = 4
     minibatch_size: int = 1024
     surrogate_ckpt: Path | None = None
-    surrogate_prob: float = 0.80
-    online_surrogate_every: int = 25
-    online_surrogate_steps: int = 8
+    surrogate_prob: float = 0.60
+    surrogate_prob_final: float = 0.25
+    pessimism_beta: float = 0.12
+    online_surrogate_every: int = 10
+    online_surrogate_steps: int = 32
     online_surrogate_batch: int = 256
     online_surrogate_lr: float = 5e-5
     band_explore_prob: float = 0.25
@@ -156,7 +158,7 @@ def train_tactical_dyna_ppo(
         loadout_preset="meta_v3_1",
         diy_preset="none",
         reward=RewardConfig(
-            round_clear_bonus=0.05,
+            round_clear_bonus=0.12,
             round_clear_convex=True,
             perfect_round_bonus=0.0,
             lp_loss_penalty=0.0,
@@ -165,6 +167,9 @@ def train_tactical_dyna_ppo(
             defeat_boss_progress_weight=3.5,
             adversarial_boss_share_weight=4.0,
             shaping_scale=0.0,
+            kill_ratio_bonus=0.03,
+            low_hp_danger_scale=1.0,
+            prep_waste_penalty=0.002,
         ),
     )
 
@@ -230,6 +235,7 @@ def train_tactical_dyna_ppo(
             device=device,
             use_bf16=bf16_active,
             stochastic_lp=True,
+            pessimism_beta=cfg.pessimism_beta,
             seed=seed + 7,
         )
         if cfg.online_surrogate_every > 0:
@@ -242,15 +248,18 @@ def train_tactical_dyna_ppo(
                 fused=device.type == "cuda",
             )
 
+    cur_sur_prob = [cfg.surrogate_prob]
+
     def _spec_factory(env_idx: int, ep_seed: int) -> TacticalMatchSpec:
         ep_rng = np.random.default_rng(seed + env_idx * 997 + ep_seed * 31)
         u = float(ep_rng.random())
+        s_prob = float(cur_sur_prob[0])
         if not cfg.enable_multi_env:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_4seat",
                 mode=base_mode,
                 controlled_seats=(0, 1, 2, 3),
-                surrogate_prob=cfg.surrogate_prob,
+                surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
@@ -260,7 +269,7 @@ def train_tactical_dyna_ppo(
                 mode_label="alliance:ultimate_4seat",
                 mode=base_mode,
                 controlled_seats=(0, 1, 2, 3),
-                surrogate_prob=cfg.surrogate_prob,
+                surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
@@ -269,7 +278,7 @@ def train_tactical_dyna_ppo(
                 mode_label="alliance:ultimate_bot",
                 mode=base_mode,
                 controlled_seats=(0,),
-                surrogate_prob=cfg.surrogate_prob,
+                surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
@@ -279,7 +288,7 @@ def train_tactical_dyna_ppo(
                 mode_label="alliance:extreme_4seat",
                 mode=m_ext,
                 controlled_seats=(0, 1, 2, 3),
-                surrogate_prob=cfg.surrogate_prob,
+                surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
@@ -295,7 +304,7 @@ def train_tactical_dyna_ppo(
             mode_label="solo_rapid",
             mode=m_rapid,
             controlled_seats=(0,),
-            surrogate_prob=cfg.surrogate_prob,
+            surrogate_prob=s_prob,
             bot_rehearsal=0,
             band_explore_prob=0.0,
         )
@@ -373,6 +382,9 @@ def train_tactical_dyna_ppo(
                 cfg.kl_anchor_coef + (cfg.kl_anchor_final - cfg.kl_anchor_coef) * progress
                 if cfg.kl_anchor_coef > 0.0
                 else 0.0
+            )
+            cur_sur_prob[0] = (
+                cfg.surrogate_prob + (cfg.surrogate_prob_final - cfg.surrogate_prob) * progress
             )
             in_warmup = update <= cfg.critic_warmup_updates
 
@@ -837,10 +849,13 @@ def evaluate_tactical_policy_real(
         surrogate_prob=0.0,
         bot_rehearsal=0,
         band_explore_prob=0.0,
+        wait_full_match=True,
     )
     wins = 0
+    full_summaries = 0
     rounds_list: list[int] = []
     boss_dmgs: list[float] = []
+    team_boss_dmgs: list[float] = []
     place_acts = 0
     equip_acts = 0
     bands: Counter[str] = Counter()
@@ -861,9 +876,14 @@ def evaluate_tactical_policy_real(
                 obs_u8, _, _, done, info = env.step(p, sl, dr)
             if info.get("victory"):
                 wins += 1
+            if info.get("has_full_summary"):
+                full_summaries += 1
             rounds_list.append(int(info.get("rounds_passed", 0)))
             boss_dmgs.append(float(info.get("boss_damage", 0.0)))
-            for b in (info.get("seat_bands") or {}).values():
+            team_boss_dmgs.append(float(info.get("team_boss_damage", 0.0)))
+            seat_bands = info.get("seat_bands") or {}
+            for seat_idx in seats:
+                b = seat_bands.get(f"seat_{seat_idx}")
                 if b:
                     bands[str(b)] += 1
     finally:
@@ -873,10 +893,12 @@ def evaluate_tactical_policy_real(
     return {
         "games": len(seeds),
         "four_seat": four_seat,
+        "full_summary_games": full_summaries,
         "wins": wins,
         "win_rate": wins / n,
         "mean_rounds": float(np.mean(rounds_list)) if rounds_list else 0.0,
         "mean_boss_damage": float(np.mean(boss_dmgs)) if boss_dmgs else 0.0,
+        "mean_team_boss_damage": float(np.mean(team_boss_dmgs)) if team_boss_dmgs else 0.0,
         "mean_place_actions": place_acts / n,
         "mean_equip_actions": equip_acts / n,
         "top_bands": bands.most_common(6),
@@ -903,8 +925,11 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--surrogate-ckpt", type=Path, default=None)
-    parser.add_argument("--surrogate-prob", type=float, default=0.80)
-    parser.add_argument("--online-surrogate-every", type=int, default=25)
+    parser.add_argument("--surrogate-prob", type=float, default=0.60)
+    parser.add_argument("--surrogate-prob-final", type=float, default=0.25)
+    parser.add_argument("--pessimism-beta", type=float, default=0.12)
+    parser.add_argument("--online-surrogate-every", type=int, default=10)
+    parser.add_argument("--online-surrogate-steps", type=int, default=32)
     parser.add_argument("--band-explore-prob", type=float, default=0.25)
     parser.add_argument("--bot-rehearsal", type=int, default=1)
     parser.add_argument("--total-timesteps", type=int, default=12_000_000)
@@ -914,12 +939,17 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--lr", type=float, default=3e-5)
     parser.add_argument("--gamma", type=float, default=1.0)
+    parser.add_argument("--gae-lambda", type=float, default=0.97)
     parser.add_argument("--target-kl", type=float, default=0.03)
     parser.add_argument("--ent-coef", type=float, default=0.008)
     parser.add_argument("--ent-coef-final", type=float, default=0.002)
-    parser.add_argument("--kl-anchor-coef", type=float, default=0.02)
-    parser.add_argument("--kl-anchor-final", type=float, default=0.002)
-    parser.add_argument("--critic-warmup-updates", type=int, default=4)
+    parser.add_argument("--kl-anchor-coef", type=float, default=0.06)
+    parser.add_argument("--kl-anchor-final", type=float, default=0.01)
+    parser.add_argument("--critic-warmup-updates", type=int, default=15)
+    parser.add_argument("--round-clear-bonus", type=float, default=0.12)
+    parser.add_argument("--kill-ratio-bonus", type=float, default=0.03)
+    parser.add_argument("--low-hp-danger-scale", type=float, default=1.0)
+    parser.add_argument("--prep-waste-penalty", type=float, default=0.002)
     parser.add_argument("--no-multi-env", action="store_true")
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--grad-checkpoint", action="store_true")
@@ -948,7 +978,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(
-            round_clear_bonus=0.05,
+            round_clear_bonus=args.round_clear_bonus,
             round_clear_convex=True,
             perfect_round_bonus=0.0,
             lp_loss_penalty=0.0,
@@ -957,6 +987,9 @@ def main_v4_train(argv: list[str] | None = None) -> None:
             defeat_boss_progress_weight=3.5,
             adversarial_boss_share_weight=4.0,
             shaping_scale=0.0,
+            kill_ratio_bonus=args.kill_ratio_bonus,
+            low_hp_danger_scale=args.low_hp_danger_scale,
+            prep_waste_penalty=args.prep_waste_penalty,
         ),
     )
 
@@ -967,6 +1000,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
             num_steps=args.num_steps,
             learning_rate=args.lr,
             gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
             target_kl=args.target_kl,
             ent_coef=args.ent_coef,
             ent_coef_final=args.ent_coef_final,
@@ -977,7 +1011,10 @@ def main_v4_train(argv: list[str] | None = None) -> None:
             minibatch_size=args.minibatch_size,
             surrogate_ckpt=args.surrogate_ckpt,
             surrogate_prob=args.surrogate_prob,
+            surrogate_prob_final=args.surrogate_prob_final,
+            pessimism_beta=args.pessimism_beta,
             online_surrogate_every=args.online_surrogate_every,
+            online_surrogate_steps=args.online_surrogate_steps,
             band_explore_prob=args.band_explore_prob,
             bot_rehearsal=args.bot_rehearsal,
             enable_multi_env=not args.no_multi_env,
