@@ -19,6 +19,8 @@ import argparse
 import contextlib
 import json
 import math
+import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -343,6 +345,7 @@ class SurrogateTrainConfig:
     val_frac: float = 0.10
     use_bf16: bool = True
     compile_model: bool = False
+    resume_from: Path | None = None
     seed: int = 42
     device: str = "auto"
 
@@ -746,7 +749,10 @@ def train_battle_surrogate(cfg: SurrogateTrainConfig) -> SurrogateTrainSummary:
     obs_raw, targets, meta = _load_surrogate_shards(cfg.data_dirs)
     tr_idx, val_idx = _paired_group_split(meta[:, 3], cfg.val_frac, cfg.seed)
 
-    base_model = BattleSurrogateNet(preset=cfg.preset).to(device)
+    if cfg.resume_from is not None and cfg.resume_from.exists():
+        base_model = load_surrogate_from_checkpoint(cfg.resume_from, device)
+    else:
+        base_model = BattleSurrogateNet(preset=cfg.preset).to(device)
     train_module: nn.Module = base_model
     if cfg.compile_model and device.type == "cuda" and hasattr(torch, "compile"):
         train_module = torch.compile(base_model, dynamic=True)  # type: ignore[assignment]
@@ -975,6 +981,7 @@ def main_surrogate_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--val-frac", type=float, default=0.10)
     parser.add_argument("--no-bf16", action="store_true")
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args(argv)
@@ -990,11 +997,185 @@ def main_surrogate_train(argv: list[str] | None = None) -> None:
             val_frac=args.val_frac,
             use_bf16=not args.no_bf16,
             compile_model=args.compile,
+            resume_from=args.resume,
             seed=args.seed,
             device=args.device,
         )
     )
     print(f"Battle Surrogate training complete: {summary}")
+
+
+@dataclass
+class _SurrogateReq:
+    raw_batch: NDArray[np.uint8]
+    event: threading.Event
+    results: list[dict[str, float]] | None = None
+    error: Exception | None = None
+
+
+class SurrogateInferenceServer:
+    """Thread-safe coalescing GPU batch inference server for ``DynaBattle`` workers.
+
+    Gathers ``need_surrogate`` battle requests across all N Node worker threads within
+    ``coalesce_ms`` and evaluates them in a single BF16 GPU forward pass (~98k battles/s
+    for ``fast_8m`` on B20Z), sampling LP loss from the calibrated 31-bin categorical head.
+    """
+
+    def __init__(
+        self,
+        checkpoint_path: Path | None = None,
+        *,
+        model: BattleSurrogateNet | None = None,
+        device: torch.device | None = None,
+        use_bf16: bool = True,
+        stochastic_lp: bool = True,
+        coalesce_ms: float = 0.5,
+        max_batch: int = 256,
+        seed: int = 1337,
+    ) -> None:
+        if device is None:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device
+        self.bf16 = bool(
+            use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported()
+        )
+        if model is not None:
+            self.model = model.to(device)
+        elif checkpoint_path is not None:
+            self.model = load_surrogate_from_checkpoint(checkpoint_path, device)
+        else:
+            msg = "Either checkpoint_path or model must be provided to SurrogateInferenceServer."
+            raise ValueError(msg)
+        self.model.eval()
+        for p in self.model.parameters():
+            p.requires_grad_(False)
+
+        self._lock = threading.Lock()
+        self._stream = (
+            torch.cuda.Stream(device=device) if device.type == "cuda" else None  # type: ignore[no-untyped-call]
+        )
+        self._stochastic_lp = stochastic_lp
+        self._coalesce_s = max(0.0, coalesce_ms / 1000.0)
+        self._max_batch = max(1, max_batch)
+        self._rng = np.random.default_rng(seed)
+        self._q: queue.Queue[_SurrogateReq | None] = queue.Queue()
+        self._closed = False
+        self.total_battles_served = 0
+        self.total_batches_served = 0
+        self._thread = threading.Thread(
+            target=self._serve_loop, name="surrogate-gpu-server", daemon=True
+        )
+        self._thread.start()
+
+    def reload_state_dict(self, state_dict: dict[str, torch.Tensor]) -> None:
+        """Hot-swap updated weights after online Dyna fine-tuning."""
+        with self._lock:
+            self.model.load_state_dict(state_dict)
+            self.model.eval()
+
+    def predict(self, raw_batch: NDArray[np.uint8]) -> list[dict[str, float]]:
+        """Submit ``(K, SURROGATE_BIN_BYTES)`` battles and block until GPU batch completes."""
+        req = _SurrogateReq(raw_batch=raw_batch, event=threading.Event())
+        self._q.put(req)
+        req.event.wait()
+        if req.error is not None:
+            raise req.error
+        assert req.results is not None
+        return req.results
+
+    def _run_batch(self, reqs: list[_SurrogateReq]) -> None:
+        chunks = [r.raw_batch for r in reqs]
+        counts = [int(c.shape[0]) for c in chunks]
+        merged = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
+        n_total = int(merged.shape[0])
+
+        try:
+            with self._lock, torch.no_grad():
+                stream_ctx = (
+                    torch.cuda.stream(self._stream)
+                    if self._stream is not None
+                    else contextlib.nullcontext()
+                )
+                amp_ctx = (
+                    torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+                    if self.bf16
+                    else contextlib.nullcontext()
+                )
+                with stream_ctx, amp_ctx:
+                    obs_t = unpack_surrogate_binary_batch(merged, self.device)
+                    out = self.model(obs_t)
+                if self._stream is not None:
+                    self._stream.synchronize()
+
+                probs = out["lp_probs"].cpu().numpy()
+                exp_lp = out["exp_lp_loss"].cpu().numpy()
+                kill_r = out["kill_ratio"].cpu().numpy()
+                dur_s = out["duration_norm"].cpu().numpy() * 120.0
+                lay_g = out["layer_gain_norm"].cpu().numpy() * 20.0
+                coins = out["coins_norm"].cpu().numpy() * 10.0
+
+            if self._stochastic_lp:
+                cdf = np.cumsum(probs, axis=-1)
+                cdf[:, -1] = 1.0
+                u = self._rng.random((n_total, 1), dtype=np.float32)
+                lp_vals = np.argmax(cdf >= u, axis=-1).astype(np.float32)
+            else:
+                lp_vals = np.rint(exp_lp).astype(np.float32)
+
+            self.total_battles_served += n_total
+            self.total_batches_served += 1
+
+            off = 0
+            for req, cnt in zip(reqs, counts, strict=True):
+                res_list: list[dict[str, float]] = []
+                for i in range(off, off + cnt):
+                    lp = float(lp_vals[i])
+                    res_list.append(
+                        {
+                            "lp_loss": lp,
+                            "perfect": 1.0 if lp < 0.5 else 0.0,
+                            "kill_ratio": float(kill_r[i]),
+                            "duration_s": float(dur_s[i]),
+                            "layer_gain": float(lay_g[i]),
+                            "coins": float(coins[i]),
+                        }
+                    )
+                off += cnt
+                req.results = res_list
+                req.event.set()
+        except Exception as exc:  # pragma: no cover - error propagation
+            for req in reqs:
+                req.error = exc
+                req.event.set()
+
+    def _serve_loop(self) -> None:
+        while True:
+            first = self._q.get()
+            if first is None:
+                break
+            batch: list[_SurrogateReq] = [first]
+            total = int(first.raw_batch.shape[0])
+            deadline = time.perf_counter() + self._coalesce_s
+            while total < self._max_batch:
+                rem = deadline - time.perf_counter()
+                if rem <= 0.0:
+                    break
+                try:
+                    nxt = self._q.get(timeout=rem)
+                except queue.Empty:
+                    break
+                if nxt is None:
+                    self._run_batch(batch)
+                    return
+                batch.append(nxt)
+                total += int(nxt.raw_batch.shape[0])
+            self._run_batch(batch)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._q.put(None)
+            self._thread.join(timeout=5.0)
 
 
 if __name__ == "__main__":
