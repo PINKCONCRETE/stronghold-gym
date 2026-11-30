@@ -249,11 +249,13 @@ def train_tactical_dyna_ppo(
             )
 
     cur_sur_prob = [cfg.surrogate_prob]
+    cur_progress = [0.0]
 
     def _spec_factory(env_idx: int, ep_seed: int) -> TacticalMatchSpec:
         ep_rng = np.random.default_rng(seed + env_idx * 997 + ep_seed * 31)
         u = float(ep_rng.random())
         s_prob = float(cur_sur_prob[0])
+        prog = float(cur_progress[0])
         if not cfg.enable_multi_env:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_4seat",
@@ -263,17 +265,13 @@ def train_tactical_dyna_ppo(
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
-        # 70% 4-seat Ultimate + 15% 1-seat Ultimate vs bots + 10% 4-seat Extreme + 5% Solo Rapid
-        if u < 0.70:
-            return TacticalMatchSpec(
-                mode_label="alliance:ultimate_4seat",
-                mode=base_mode,
-                controlled_seats=(0, 1, 2, 3),
-                surrogate_prob=s_prob,
-                bot_rehearsal=cfg.bot_rehearsal,
-                band_explore_prob=cfg.band_explore_prob,
-            )
-        if u < 0.85:
+        # v4.2 Progressive Bot-Scaffolded League Curriculum:
+        # Early: 35% 1-seat (1 RL + 3 Bot) + 35% 2-seat (2 RL + 2 Bot) + 20% 4-seat + 10% Extreme
+        # Late : 15% 1-seat + 25% 2-seat + 50% 4-seat + 10% Extreme
+        w_1seat = 0.35 - 0.20 * prog
+        w_2seat = 0.35 - 0.10 * prog
+        w_4seat = 0.20 + 0.30 * prog
+        if u < w_1seat:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_bot",
                 mode=base_mode,
@@ -282,31 +280,32 @@ def train_tactical_dyna_ppo(
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
-        if u < 0.95:
-            m_ext = base_mode.model_copy(update={"difficulty": DifficultyMode.EXTREME})
+        if u < w_1seat + w_2seat:
             return TacticalMatchSpec(
-                mode_label="alliance:extreme_4seat",
-                mode=m_ext,
+                mode_label="alliance:ultimate_2seat",
+                mode=base_mode,
+                controlled_seats=(0, 1),
+                surrogate_prob=s_prob,
+                bot_rehearsal=cfg.bot_rehearsal,
+                band_explore_prob=cfg.band_explore_prob,
+            )
+        if u < w_1seat + w_2seat + w_4seat:
+            return TacticalMatchSpec(
+                mode_label="alliance:ultimate_4seat",
+                mode=base_mode,
                 controlled_seats=(0, 1, 2, 3),
                 surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
             )
-        m_rapid = base_mode.model_copy(
-            update={
-                "match_format": MatchFormat.SOLO_RAPID,
-                "difficulty": DifficultyMode.FAST,
-                "mode_id": "mode_single_funny",
-                "num_seats": 1,
-            }
-        )
+        m_ext = base_mode.model_copy(update={"difficulty": DifficultyMode.EXTREME})
         return TacticalMatchSpec(
-            mode_label="solo_rapid",
-            mode=m_rapid,
-            controlled_seats=(0,),
+            mode_label="alliance:extreme_4seat",
+            mode=m_ext,
+            controlled_seats=(0, 1, 2, 3),
             surrogate_prob=s_prob,
-            bot_rehearsal=0,
-            band_explore_prob=0.0,
+            bot_rehearsal=cfg.bot_rehearsal,
+            band_explore_prob=cfg.band_explore_prob,
         )
 
     async_env = AsyncTacticalVecEnv(
@@ -383,6 +382,7 @@ def train_tactical_dyna_ppo(
                 if cfg.kl_anchor_coef > 0.0
                 else 0.0
             )
+            cur_progress[0] = progress
             cur_sur_prob[0] = (
                 cfg.surrogate_prob + (cfg.surrogate_prob_final - cfg.surrogate_prob) * progress
             )

@@ -15,12 +15,14 @@ RUN_ROOT="runs/b20z_v4_tactical"
 SURROGATE_CKPT=""
 MODEL_PRESET="large_120m"
 VISIBILITY="full"
-TARGET_SAMPLES="400000"
+TARGET_SAMPLES="800000"
+MIN_ROUNDS_ALLIANCE="12"
 COLLECT_WORKERS="48"
 BOT_REHEARSAL="2"
 BC_EPOCHS="12"
 BC_BATCH_SIZE="512"
 BC_LR="3e-4"
+EQUIP_LOSS_WEIGHT="3.0"
 TOTAL_TIMESTEPS="15000000"
 NUM_ENVS="32"
 NUM_STEPS="256"
@@ -53,11 +55,13 @@ while [[ $# -gt 0 ]]; do
     --model-preset) MODEL_PRESET="$2"; shift 2 ;;
     --visibility) VISIBILITY="$2"; shift 2 ;;
     --target-samples) TARGET_SAMPLES="$2"; shift 2 ;;
+    --min-rounds-alliance) MIN_ROUNDS_ALLIANCE="$2"; shift 2 ;;
     --workers) COLLECT_WORKERS="$2"; shift 2 ;;
     --bot-rehearsal) BOT_REHEARSAL="$2"; shift 2 ;;
     --bc-epochs) BC_EPOCHS="$2"; shift 2 ;;
     --bc-batch-size) BC_BATCH_SIZE="$2"; shift 2 ;;
     --bc-lr) BC_LR="$2"; shift 2 ;;
+    --equip-loss-weight) EQUIP_LOSS_WEIGHT="$2"; shift 2 ;;
     --total-timesteps) TOTAL_TIMESTEPS="$2"; shift 2 ;;
     --num-envs) NUM_ENVS="$2"; shift 2 ;;
     --num-steps) NUM_STEPS="$2"; shift 2 ;;
@@ -113,13 +117,14 @@ if [[ "$SKIP_COLLECT" != "1" ]]; then
     --loadout-preset meta_v3_1 \
     --diy-preset none \
     --bot-rehearsal "${BOT_REHEARSAL}" \
+    --min-rounds-alliance "${MIN_ROUNDS_ALLIANCE}" \
     --gamma "${GAMMA}"
 fi
 
 if [[ "$SKIP_BC" != "1" ]]; then
   echo "=================================================================="
-  echo "Stage 2: ${GPUS}-GPU DDP v4 Factorized Atomic BC (${MODEL_PRESET}, ${BC_EPOCHS} epochs)"
-  echo "  data=${DATA_DIR} | ckpt=${BC_DIR} | batch/gpu=${BC_BATCH_SIZE} | lr=${BC_LR}"
+  echo "Stage 2: ${GPUS}-GPU DDP v4.2 Factorized Atomic BC (${MODEL_PRESET}, ${BC_EPOCHS} epochs)"
+  echo "  data=${DATA_DIR} | ckpt=${BC_DIR} | batch/gpu=${BC_BATCH_SIZE} | lr=${BC_LR} | eq_w=${EQUIP_LOSS_WEIGHT}"
   echo "=================================================================="
   uv run torchrun \
     --standalone \
@@ -132,6 +137,7 @@ if [[ "$SKIP_BC" != "1" ]]; then
     --epochs "${BC_EPOCHS}" \
     --batch-size "${BC_BATCH_SIZE}" \
     --lr "${BC_LR}" \
+    --equip-loss-weight "${EQUIP_LOSS_WEIGHT}" \
     ${COMPILE_FLAG}
 fi
 

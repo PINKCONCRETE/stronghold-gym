@@ -1877,7 +1877,7 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
     return res;
   }
   if (primary === READY) {
-    // ZERO bot.js arrange() / equipItems() crutch! Only clear mandatory open choice popups.
+    // ZERO bot.js arrange() / equipItems() crutch! Only clear mandatory open popups & overflow stash.
     let guard = 0;
     while (guard++ < 8 && !ps.ready) {
       const cur = ps.privateView();
@@ -1890,6 +1890,23 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
         match.handle(pid, { t: 'g.reward', idx });
       } else {
         break;
+      }
+    }
+    if (!ps.tempEmpty && typeof ps.resolveTemp === 'function') {
+      ps.resolveTemp();
+    }
+    if (!ps.tempEmpty && typeof ps.tempPieces === 'function') {
+      for (const p of ps.tempPieces()) {
+        if (!p) continue;
+        const slot = typeof ps.handSlot === 'function' ? ps.handSlot(p.kind) : -1;
+        if (slot >= 0) {
+          const area = ps.equipHand && p.kind === 'item' ? 'temp' : 'hand';
+          match.handle(pid, { t: 'g.move', uid: p.uid, to: { area, idx: slot } });
+        } else if (p.kind === 'chess') {
+          match.handle(pid, { t: 'g.sell', uid: p.uid });
+        } else {
+          match.handle(pid, { t: 'g.destroy', uid: p.uid });
+        }
       }
     }
     return match.handle(pid, { t: 'g.ready', ready: true });
@@ -2041,7 +2058,9 @@ function finalizeStepResponse(ctx, adv) {
     coopReward -= computeDangerHpPenalty(prevLp, nowLp, dangerScale);
   }
   const seatPrepSteps = prepStepsBySeat.get(actingPid) ?? 0;
-  if (primary !== READY && seatPrepSteps > 16) {
+  const isRedundantPrepAct =
+    primary === REFRESH || (primary >= PLACE_BASE && primary < READY);
+  if (isRedundantPrepAct && seatPrepSteps > 20) {
     coopReward -= prepWastePen;
   }
   if (execRes?.wasted) coopReward -= 0.005;

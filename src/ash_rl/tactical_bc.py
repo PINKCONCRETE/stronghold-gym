@@ -69,7 +69,7 @@ class TacticalBCCollectConfig:
     diy_preset: str = "none"
     teammates: tuple[str, ...] = ("mixed",)
     bot_rehearsal: int = 2
-    min_rounds_alliance: int = 11
+    min_rounds_alliance: int = 12
     min_rounds_solo: int = 8
     keep_victory_only: bool = False
     multi_mode: bool = True
@@ -356,6 +356,7 @@ class TacticalBCTrainConfig:
     min_lr_ratio: float = 0.05
     weight_decay: float = 0.01
     label_smoothing: float = 0.02
+    equip_loss_weight: float = 3.0
     vf_coef: float = 0.5
     val_frac: float = 0.08
     use_bf16: bool = True
@@ -605,7 +606,12 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                     vf_loss = fn.smooth_l1_loss(v_c, rc_t, beta=1.0) + fn.smooth_l1_loss(
                         v_k, rk_t, beta=1.0
                     )
-                    loss = -joint_lp.mean() + cfg.vf_coef * vf_loss + 0.01 * aux
+                    is_eq = (act_t[:, 0] >= TACTICAL_EQUIP_BASE) & (
+                        act_t[:, 0] < TACTICAL_PLACE_BASE
+                    )
+                    act_w = torch.where(is_eq, float(cfg.equip_loss_weight), 1.0)
+                    actor_loss = (-joint_lp * act_w).mean()
+                    loss = actor_loss + cfg.vf_coef * vf_loss + 0.01 * aux
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(ddp_model.parameters(), 1.0)
@@ -724,7 +730,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--diy-preset", default="none", choices=sorted(DIY_PRESETS.keys()))
     parser.add_argument("--bot-rehearsal", type=int, default=2)
-    parser.add_argument("--min-rounds-alliance", type=int, default=11)
+    parser.add_argument("--min-rounds-alliance", type=int, default=12)
     parser.add_argument("--min-rounds-solo", type=int, default=8)
     parser.add_argument("--keep-victory-only", action="store_true")
     parser.add_argument("--ultimate-only", action="store_true")
@@ -770,6 +776,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--label-smoothing", type=float, default=0.02)
+    parser.add_argument("--equip-loss-weight", type=float, default=3.0)
     parser.add_argument("--vf-coef", type=float, default=0.5)
     parser.add_argument("--val-frac", type=float, default=0.08)
     parser.add_argument("--no-bf16", action="store_true")
@@ -788,6 +795,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
             batch_size=args.batch_size,
             learning_rate=args.lr,
             label_smoothing=args.label_smoothing,
+            equip_loss_weight=args.equip_loss_weight,
             vf_coef=args.vf_coef,
             val_frac=args.val_frac,
             use_bf16=not args.no_bf16,

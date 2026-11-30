@@ -457,3 +457,61 @@ def test_v41_anti_loop_extreme_mode_and_pessimistic_surrogate(tmp_path: Path) ->
         s_raw.close()
         s_pess.close()
 
+
+def test_v42_two_seat_curriculum_and_ready_clears_overflow_stash() -> None:
+    """Verify 2-seat (2 RL + 2 Bot) runs cleanly and READY never loops on TEMP_NOT_EMPTY."""
+    mode = ModeConfig(
+        difficulty=DifficultyMode.ULTIMATE,
+        match_format=MatchFormat.ALLIANCE,
+        num_seats=4,
+        teammate_strategies=("mixed",),
+        teammate_visibility=TeammateVisibility.FULL,
+    )
+    env = StrongholdTacticalEnv(
+        mode=mode,
+        controlled_seats=(0, 1),
+        surrogate_server=None,
+        surrogate_prob=0.0,
+        bot_rehearsal=0,
+        wait_full_match=False,
+    )
+    try:
+        obs_u8, seat, _ = env.reset(seed=108)
+        seen_seats = {seat}
+        done = False
+        steps = 0
+        # Play through opening draft + several rounds buying everything affordable then READY
+        while not done and steps < 120:
+            unp = unpack_tactical_binary_batch(obs_u8[None], torch.device("cpu"))
+            pm = unp["primary_mask"][0].numpy()
+            choices = [
+                a
+                for a in range(
+                    TACTICAL_PICK_OPTION_BASE,
+                    TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES,
+                )
+                if pm[a] > 0
+            ]
+            if choices:
+                act = choices[0]
+            else:
+                buys = [
+                    a
+                    for a in range(TACTICAL_BUY_BASE, TACTICAL_BUY_BASE + TACTICAL_NUM_SHOP)
+                    if pm[a] > 0
+                ]
+                if buys and steps % 4 != 3:
+                    act = buys[0]
+                elif pm[TACTICAL_READY] > 0:
+                    act = TACTICAL_READY
+                else:
+                    act = int(np.flatnonzero(pm > 0)[0])
+            obs_u8, nxt_seat, _, done, info = env.step(act, 0, 0)
+            seen_seats.add(nxt_seat)
+            assert info.get("exec_error") != "TEMP_NOT_EMPTY", "READY must resolve overflow stash"
+            steps += 1
+        assert {0, 1}.issubset(seen_seats), "Expected both controlled seats (0, 1) to act"
+    finally:
+        env.close()
+
+
