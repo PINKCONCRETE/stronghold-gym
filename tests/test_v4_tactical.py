@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -513,5 +514,59 @@ def test_v42_two_seat_curriculum_and_ready_clears_overflow_stash() -> None:
         assert {0, 1}.issubset(seen_seats), "Expected both controlled seats (0, 1) to act"
     finally:
         env.close()
+
+
+def test_v43_endgame_sandbox_handover_and_boss_progress() -> None:
+    """Verify R11 Endgame Boss Sandbox hands over untouched R11 PREP via acceptAiHandover."""
+    mode = ModeConfig(
+        difficulty=DifficultyMode.ULTIMATE,
+        match_format=MatchFormat.ALLIANCE,
+        num_seats=4,
+        teammate_strategies=("mixed",),
+        teammate_visibility=TeammateVisibility.FULL,
+    )
+    env = StrongholdTacticalEnv(
+        mode=mode,
+        controlled_seats=(0, 1, 2, 3),
+        surrogate_server=None,
+        surrogate_prob=0.0,
+        bot_rehearsal=0,
+        start_round=11,
+    )
+    try:
+        obs_u8, _, info0 = env.reset(seed=101)
+        assert info0["start_round"] == 11, f"Expected handover at R11, got {info0}"
+        assert info0["round"] >= 11
+        assert info0["decision_kind"] == "prep"
+        # Play through R11..R14 by clicking READY / picking popups and verify clean termination
+        done = False
+        steps = 0
+        last_info: dict[str, Any] = {}
+        while not done and steps < 80:
+            unp = unpack_tactical_binary_batch(obs_u8[None], torch.device("cpu"))
+            pm = unp["primary_mask"][0].numpy()
+            choices = [
+                a
+                for a in range(
+                    TACTICAL_PICK_OPTION_BASE,
+                    TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES,
+                )
+                if pm[a] > 0
+            ]
+            if choices:
+                act = choices[0]
+            elif pm[TACTICAL_READY] > 0:
+                act = TACTICAL_READY
+            else:
+                act = int(np.flatnonzero(pm > 0)[0])
+            obs_u8, _, _, done, last_info = env.step(act, 0, 0)
+            steps += 1
+        assert done, "Endgame sandbox should terminate quickly within R11..R14"
+        assert int(last_info.get("sim_errors", 0) or 0) == 0
+        bp = float(last_info.get("boss_pool_progress", 0.0) or 0.0)
+        assert 0.0 <= bp <= 1.0
+    finally:
+        env.close()
+
 
 

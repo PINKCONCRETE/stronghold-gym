@@ -2090,6 +2090,8 @@ function finalizeStepResponse(ctx, adv) {
     (acc, p) => acc + Math.max(0, Number(p?.stats?.bossDamage || 0)),
     0
   );
+  const bossMaxHp = Math.max(0, Number(match?.bossPool?.maxHp || 0));
+  const bossPoolProgress = bossMaxHp > 0 ? Math.min(1.0, teamBossDmg / bossMaxHp) : 0.0;
   const myTerm = terminalByPid?.[actingPid] || null;
   const seatCoop = {};
   const seatComp = {};
@@ -2135,6 +2137,7 @@ function finalizeStepResponse(ctx, adv) {
       rounds_passed: summary ? Number(summary.roundsPassed || 0) : nowRound - 1,
       boss_damage: Number(pSummary?.stats?.bossDamage || 0),
       team_boss_damage: teamBossDmg,
+      boss_pool_progress: bossPoolProgress,
       boss_damage_share: Number(myTerm?.bossShare || 0),
       is_boss_mvp: Boolean(myTerm?.isMvp),
       match_errors: match.errorCount,
@@ -2185,9 +2188,13 @@ function handleReset(msg) {
   const numSeats = isAlliance ? Math.max(1, Math.min(4, Number(currentModeCfg.num_seats || 4))) : 1;
   const seed = Number.isInteger(msg.seed) ? msg.seed : 1;
 
-  surrogateProb = Math.max(0.0, Math.min(1.0, Number(msg.surrogate_prob ?? 0.0)));
+  const targetSurrogateProb = Math.max(0.0, Math.min(1.0, Number(msg.surrogate_prob ?? 0.0)));
+  const targetCollectAudit = Boolean(msg.collect_audit);
+  const targetBotRehearsal = Math.max(0, Number(msg.bot_rehearsal ?? 0));
+  const requestedStartRound = Math.max(1, Math.min(14, Math.trunc(Number(msg.start_round ?? 1))));
+  surrogateProb = targetSurrogateProb;
   surrogateRng = makeRng(seed * 747796405 + 2891336453);
-  collectAudit = Boolean(msg.collect_audit);
+  collectAudit = targetCollectAudit;
   useRealUnite = Boolean(msg.use_real_unite);
   waitFullMatch = Boolean(msg.wait_full_match);
 
@@ -2210,58 +2217,117 @@ function handleReset(msg) {
         : officialModeId(data.config, roomMode, difficulty);
   }
   const resolvedDiff = data.config?.modes?.[resolvedModeId]?.difficulty || difficulty;
-  const botStrategySeats = resolveTeammateStrategySeats(currentModeCfg, seed, numSeats, controlledSet);
   const loadoutCfg =
     msg.loadout && typeof msg.loadout === 'object' && Object.keys(msg.loadout).length ? msg.loadout : null;
   const diyCfg = msg.diy && typeof msg.diy === 'object' && Object.keys(msg.diy).length ? msg.diy : null;
 
-  const seats = [];
-  controlledIds = [];
-  for (let i = 0; i < numSeats; i++) {
-    const isControlled = controlledSet.has(i);
-    const pid = isControlled ? `p_${i}` : `ai_${i}`;
-    if (isControlled) controlledIds.push(pid);
-    seats.push({
-      seat: i,
-      playerId: pid,
-      name: isControlled ? `RL4-${i}` : `AI-${i + 1}`,
-      isBot: !isControlled,
-      connected: true,
-      ...(isControlled && loadoutCfg ? { loadout: loadoutCfg } : {}),
-      ...(isControlled && diyCfg ? { diy: diyCfg } : {}),
+  const spawnMatch = (epSeed, startAsAllBots) => {
+    if (match) {
+      match.dispose();
+      match = null;
+    }
+    summary = null;
+    pendingSurrogate = [];
+    pendingAudit = [];
+    const botStrategySeats = resolveTeammateStrategySeats(
+      currentModeCfg,
+      epSeed,
+      numSeats,
+      startAsAllBots ? new Set() : controlledSet
+    );
+    const seats = [];
+    controlledIds = [];
+    for (let i = 0; i < numSeats; i++) {
+      const isControlled = controlledSet.has(i);
+      const pid = isControlled ? `p_${i}` : `ai_${i}`;
+      if (isControlled) controlledIds.push(pid);
+      seats.push({
+        seat: i,
+        playerId: pid,
+        name: isControlled ? `RL4-${i}` : `AI-${i + 1}`,
+        isBot: startAsAllBots ? true : !isControlled,
+        connected: true,
+        ...(isControlled && loadoutCfg ? { loadout: loadoutCfg } : {}),
+        ...(isControlled && diyCfg ? { diy: diyCfg } : {}),
+      });
+    }
+    match = new Match({
+      roomCode: 'RL4',
+      mode: roomMode,
+      difficulty: resolvedDiff,
+      modeId: resolvedModeId,
+      version: gameVersion,
+      seats,
+      seed: epSeed,
+      data,
+      log: SILENT_LOG,
+      scheduler: new VirtualScheduler(),
+      BattleClass: createDynaBattleClass(currentModeCfg.tick_rate),
+      clientCombat: false,
+      battleContent: 'full',
+      botRehearsal: startAsAllBots ? 0 : targetBotRehearsal,
+      botStrategy: 'legacy',
+      botStrategySeats,
+      send: () => true,
+      broadcast: () => {},
+      onEnd: (s) => {
+        summary = s;
+      },
     });
+    match.start();
+  };
+
+  let actualStartRound = 1;
+  if (requestedStartRound > 1) {
+    // v4.3 Endgame Sandbox: fast-forward R1..(start_round-1) with real Battle.js bot play,
+    // then invoke official Match.acceptAiHandover() at untouched Round start_round PHASE.PREP.
+    surrogateProb = 0.0;
+    collectAudit = false;
+    let handedOver = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const attSeed = seed + attempt * 7919;
+      spawnMatch(attSeed, true);
+      let ffSteps = 0;
+      while (
+        !summary &&
+        ffSteps < 400000 &&
+        !(match.phase === PHASE.PREP && Number(match.round || 0) >= requestedStartRound)
+      ) {
+        if (!match.sched.runNext()) break;
+        ffSteps += 1;
+      }
+      if (!summary && match.phase === PHASE.PREP && Number(match.round || 0) >= requestedStartRound) {
+        const aliveControlled = controlledIds.filter((cid) => match.players.get(cid)?.alive);
+        if (aliveControlled.length > 0) {
+          for (const cid of aliveControlled) {
+            const ps = match.players.get(cid);
+            match.acceptAiHandover(cid, `RL4-${ps.seat}`);
+          }
+          match.botRehearsal = targetBotRehearsal;
+          actualStartRound = Number(match.round || requestedStartRound);
+          handedOver = true;
+          break;
+        }
+      }
+    }
+    surrogateProb = targetSurrogateProb;
+    collectAudit = targetCollectAudit;
+    lastBattleStatsBySeat = new Map();
+    pendingAudit = [];
+    if (!handedOver) {
+      spawnMatch(seed, false);
+      actualStartRound = 1;
+    }
+  } else {
+    spawnMatch(seed, false);
   }
 
-  match = new Match({
-    roomCode: 'RL4',
-    mode: roomMode,
-    difficulty: resolvedDiff,
-    modeId: resolvedModeId,
-    version: gameVersion,
-    seats,
-    seed,
-    data,
-    log: SILENT_LOG,
-    scheduler: new VirtualScheduler(),
-    BattleClass: createDynaBattleClass(currentModeCfg.tick_rate),
-    clientCombat: false,
-    battleContent: 'full',
-    botRehearsal: Math.max(0, Number(msg.bot_rehearsal ?? 0)),
-    botStrategy: 'legacy',
-    botStrategySeats,
-    send: () => true,
-    broadcast: () => {},
-    onEnd: (s) => {
-      summary = s;
-    },
-  });
-
-  match.start();
   for (const cid of controlledIds) {
     const ps = match.players.get(cid);
     lastRoundBySeat.set(cid, Math.max(1, Number(match.round || 1)));
     lastLpBySeat.set(cid, Math.max(0, Number(ps?.lp || 0)));
-    prepStepsBySeat.set(cid, 0);
+    prepRoundBySeat.set(cid, actualStartRound > 1 ? Number(match.round || 1) : 0);
+    resetSeatRoundTrackers(cid);
   }
   const adv = advanceUntilDecision();
   const pid = adv.next?.playerId || controlledIds[0];
@@ -2280,6 +2346,8 @@ function handleReset(msg) {
       mode_id: resolvedModeId,
       stage_id: match.stageId,
       boss_id: match.bossId,
+      start_round: actualStartRound,
+      round: Number(match.round || 1),
       decision_kind: adv.next?.kind || null,
       teammate_visibility: String(currentModeCfg?.teammate_visibility || 'full'),
     },

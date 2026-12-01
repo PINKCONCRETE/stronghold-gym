@@ -79,19 +79,24 @@ class TacticalPPOConfig:
     ent_coef_final: float = 0.002
     moe_aux_coef: float = 0.01
     kl_anchor_coef: float = 0.06
-    kl_anchor_final: float = 0.01
+    kl_anchor_final: float = 0.02
     critic_warmup_updates: int = 15
     max_grad_norm: float = 0.5
     update_epochs: int = 4
     minibatch_size: int = 1024
     surrogate_ckpt: Path | None = None
     surrogate_prob: float = 0.60
-    surrogate_prob_final: float = 0.25
+    surrogate_prob_final: float = 0.20
     pessimism_beta: float = 0.12
     online_surrogate_every: int = 10
     online_surrogate_steps: int = 32
     online_surrogate_batch: int = 256
     online_surrogate_lr: float = 5e-5
+    survival_scale_start: float = 1.0
+    survival_scale_final: float = 0.20
+    endgame_prob: float = 0.25
+    endgame_min_round: int = 11
+    endgame_max_round: int = 12
     band_explore_prob: float = 0.25
     bot_rehearsal: int = 1
     enable_multi_env: bool = True
@@ -250,22 +255,54 @@ def train_tactical_dyna_ppo(
 
     cur_sur_prob = [cfg.surrogate_prob]
     cur_progress = [0.0]
+    cur_surv_scale = [cfg.survival_scale_start]
+
+    def _annealed_mode(m_in: ModeConfig) -> ModeConfig:
+        sc = max(0.0, float(cur_surv_scale[0]))
+        rw = m_in.reward.model_copy(
+            update={
+                "round_clear_bonus": m_in.reward.round_clear_bonus * sc,
+                "kill_ratio_bonus": m_in.reward.kill_ratio_bonus * sc,
+                "low_hp_danger_scale": m_in.reward.low_hp_danger_scale * sc,
+            }
+        )
+        return m_in.model_copy(update={"reward": rw})
 
     def _spec_factory(env_idx: int, ep_seed: int) -> TacticalMatchSpec:
         ep_rng = np.random.default_rng(seed + env_idx * 997 + ep_seed * 31)
-        u = float(ep_rng.random())
         s_prob = float(cur_sur_prob[0])
         prog = float(cur_progress[0])
+        m_live = _annealed_mode(base_mode)
+
         if not cfg.enable_multi_env:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_4seat",
-                mode=base_mode,
+                mode=m_live,
                 controlled_seats=(0, 1, 2, 3),
                 surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
+                start_round=1,
             )
-        # v4.2 Progressive Bot-Scaffolded League Curriculum:
+
+        # v4.3 R11-R14 Endgame Boss Sandbox (default 25% of episodes): 5x-10x denser R14 Boss reps!
+        if cfg.endgame_prob > 0.0 and float(ep_rng.random()) < cfg.endgame_prob:
+            lo_r = max(2, min(14, cfg.endgame_min_round))
+            hi_r = max(lo_r, min(14, cfg.endgame_max_round))
+            s_r = int(ep_rng.integers(lo_r, hi_r + 1))
+            eg_seats = (0, 1, 2, 3) if float(ep_rng.random()) < 0.70 else (0, 1)
+            return TacticalMatchSpec(
+                mode_label="endgame:ultimate_boss",
+                mode=m_live,
+                controlled_seats=eg_seats,
+                surrogate_prob=s_prob,
+                bot_rehearsal=cfg.bot_rehearsal,
+                band_explore_prob=0.0,
+                start_round=s_r,
+            )
+
+        u = float(ep_rng.random())
+        # v4.2/v4.3 Progressive Bot-Scaffolded League Curriculum (full R1-R14 episodes):
         # Early: 35% 1-seat (1 RL + 3 Bot) + 35% 2-seat (2 RL + 2 Bot) + 20% 4-seat + 10% Extreme
         # Late : 15% 1-seat + 25% 2-seat + 50% 4-seat + 10% Extreme
         w_1seat = 0.35 - 0.20 * prog
@@ -274,31 +311,34 @@ def train_tactical_dyna_ppo(
         if u < w_1seat:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_bot",
-                mode=base_mode,
+                mode=m_live,
                 controlled_seats=(0,),
                 surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
+                start_round=1,
             )
         if u < w_1seat + w_2seat:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_2seat",
-                mode=base_mode,
+                mode=m_live,
                 controlled_seats=(0, 1),
                 surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
+                start_round=1,
             )
         if u < w_1seat + w_2seat + w_4seat:
             return TacticalMatchSpec(
                 mode_label="alliance:ultimate_4seat",
-                mode=base_mode,
+                mode=m_live,
                 controlled_seats=(0, 1, 2, 3),
                 surrogate_prob=s_prob,
                 bot_rehearsal=cfg.bot_rehearsal,
                 band_explore_prob=cfg.band_explore_prob,
+                start_round=1,
             )
-        m_ext = base_mode.model_copy(update={"difficulty": DifficultyMode.EXTREME})
+        m_ext = m_live.model_copy(update={"difficulty": DifficultyMode.EXTREME})
         return TacticalMatchSpec(
             mode_label="alliance:extreme_4seat",
             mode=m_ext,
@@ -306,6 +346,7 @@ def train_tactical_dyna_ppo(
             surrogate_prob=s_prob,
             bot_rehearsal=cfg.bot_rehearsal,
             band_explore_prob=cfg.band_explore_prob,
+            start_round=1,
         )
 
     async_env = AsyncTacticalVecEnv(
@@ -339,8 +380,8 @@ def train_tactical_dyna_ppo(
         seat_last_obs[(w_idx, s_idx)] = obs_u8
 
     stats: dict[str, dict[str, list[float]]] = {
-        k: {"wins": [], "rounds": [], "shares": [], "mvps": []}
-        for k in ("all", "ultimate")
+        k: {"wins": [], "rounds": [], "shares": [], "mvps": [], "boss_prog": []}
+        for k in ("all", "ultimate", "endgame")
     }
     episodes_completed = 0
     best_ult_score = -1e9
@@ -383,6 +424,10 @@ def train_tactical_dyna_ppo(
                 else 0.0
             )
             cur_progress[0] = progress
+            cur_surv_scale[0] = (
+                cfg.survival_scale_start
+                + (cfg.survival_scale_final - cfg.survival_scale_start) * progress
+            )
             cur_sur_prob[0] = (
                 cfg.surrogate_prob + (cfg.surrogate_prob_final - cfg.surrogate_prob) * progress
             )
@@ -471,7 +516,9 @@ def train_tactical_dyna_ppo(
                         seat_mvps = finfo.get("seat_is_mvp") or {}
                         win_f = 1.0 if finfo.get("victory") else 0.0
                         rds_f = float(finfo.get("rounds_passed", 0))
-                        is_ult = "ultimate" in res.prev_spec.mode_label
+                        bp_f = float(finfo.get("boss_pool_progress", 0.0))
+                        is_eg = res.prev_spec.start_round > 1
+                        is_ult = ("ultimate" in res.prev_spec.mode_label) and not is_eg
                         for s in res.prev_spec.controlled_seats:
                             skey = (w, s)
                             if s != res.acting_seat and traj_rc[skey]:
@@ -486,11 +533,17 @@ def train_tactical_dyna_ppo(
                                 )
                             )
                             mv = 1.0 if seat_mvps.get(f"seat_{s}", False) else 0.0
-                            for bkt in ("all", "ultimate") if is_ult else ("all",):
+                            bkts = (
+                                ("all", "endgame")
+                                if is_eg
+                                else (("all", "ultimate") if is_ult else ("all",))
+                            )
+                            for bkt in bkts:
                                 stats[bkt]["wins"].append(win_f)
                                 stats[bkt]["rounds"].append(rds_f)
                                 stats[bkt]["shares"].append(sh)
                                 stats[bkt]["mvps"].append(mv)
+                                stats[bkt]["boss_prog"].append(bp_f)
                         for s in range(4):
                             seat_done[(w, s)] = 1.0
 
@@ -723,6 +776,9 @@ def train_tactical_dyna_ppo(
                 ult_w = _rec("ultimate", "wins")
                 ult_r = _rec("ultimate", "rounds", sc=1.0)
                 ult_sh = _rec("ultimate", "shares")
+                ult_bp = _rec("ultimate", "boss_prog")
+                eg_w = _rec("endgame", "wins")
+                eg_bp = _rec("endgame", "boss_prog")
                 all_w = _rec("all", "wins")
                 sur_n = surrogate_server.total_battles_served if surrogate_server else 0
                 aud_n = audit_buffer.total_added if audit_buffer else 0
@@ -731,7 +787,8 @@ def train_tactical_dyna_ppo(
                     f"[v4-ppo {update}/{num_updates}] step={global_step} sps={sps:.1f} "
                     f"r_s={rollout_s:.1f} u_s={update_s:.1f} eps={episodes_completed} | "
                     f"all_win={all_w:.1f}% ult_r={ult_r:.2f} "
-                    f"ult_win={ult_w:.1f}% ult_sh={ult_sh:.1f}% | "
+                    f"ult_win={ult_w:.1f}% ult_bp={ult_bp:.1f}% "
+                    f"eg_win={eg_w:.1f}% eg_bp={eg_bp:.1f}% | "
                     f"sur={sur_n} aud={aud_n} lr={lr_now:.2e} akl={akl_v:.4f} "
                     f"clip={cf_v * 100:.1f}% ep={epochs_ran}/{cfg.update_epochs} "
                     f"pg={pg_v:.4f} vf={vf_v:.4f} ent={ent_v:.3f} kl_anc={kla_v:.4f}",
@@ -751,9 +808,12 @@ def train_tactical_dyna_ppo(
                     writer.add_scalar("game_ultimate/win_rate_pct", ult_w, global_step)
                     writer.add_scalar("game_ultimate/mean_rounds", ult_r, global_step)
                     writer.add_scalar("game_ultimate/boss_share_pct", ult_sh, global_step)
+                    writer.add_scalar("game_ultimate/boss_progress_pct", ult_bp, global_step)
+                    writer.add_scalar("game_endgame/win_rate_pct", eg_w, global_step)
+                    writer.add_scalar("game_endgame/boss_progress_pct", eg_bp, global_step)
 
                 if len(stats["ultimate"]["wins"]) >= 80:
-                    sc_now = ult_w + 0.5 * ult_sh + 1.5 * ult_r
+                    sc_now = 2.0 * ult_w + 1.0 * ult_bp + 0.5 * ult_r
                     if sc_now > best_ult_score:
                         best_ult_score = sc_now
                         _save_v4_checkpoint(
@@ -926,10 +986,15 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--surrogate-ckpt", type=Path, default=None)
     parser.add_argument("--surrogate-prob", type=float, default=0.60)
-    parser.add_argument("--surrogate-prob-final", type=float, default=0.25)
+    parser.add_argument("--surrogate-prob-final", type=float, default=0.20)
     parser.add_argument("--pessimism-beta", type=float, default=0.12)
     parser.add_argument("--online-surrogate-every", type=int, default=10)
     parser.add_argument("--online-surrogate-steps", type=int, default=32)
+    parser.add_argument("--survival-scale-start", type=float, default=1.0)
+    parser.add_argument("--survival-scale-final", type=float, default=0.20)
+    parser.add_argument("--endgame-prob", type=float, default=0.25)
+    parser.add_argument("--endgame-min-round", type=int, default=11)
+    parser.add_argument("--endgame-max-round", type=int, default=12)
     parser.add_argument("--band-explore-prob", type=float, default=0.25)
     parser.add_argument("--bot-rehearsal", type=int, default=1)
     parser.add_argument("--total-timesteps", type=int, default=12_000_000)
@@ -944,7 +1009,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--ent-coef", type=float, default=0.008)
     parser.add_argument("--ent-coef-final", type=float, default=0.002)
     parser.add_argument("--kl-anchor-coef", type=float, default=0.06)
-    parser.add_argument("--kl-anchor-final", type=float, default=0.01)
+    parser.add_argument("--kl-anchor-final", type=float, default=0.02)
     parser.add_argument("--critic-warmup-updates", type=int, default=15)
     parser.add_argument("--round-clear-bonus", type=float, default=0.12)
     parser.add_argument("--kill-ratio-bonus", type=float, default=0.03)
@@ -1015,6 +1080,11 @@ def main_v4_train(argv: list[str] | None = None) -> None:
             pessimism_beta=args.pessimism_beta,
             online_surrogate_every=args.online_surrogate_every,
             online_surrogate_steps=args.online_surrogate_steps,
+            survival_scale_start=args.survival_scale_start,
+            survival_scale_final=args.survival_scale_final,
+            endgame_prob=args.endgame_prob,
+            endgame_min_round=args.endgame_min_round,
+            endgame_max_round=args.endgame_max_round,
             band_explore_prob=args.band_explore_prob,
             bot_rehearsal=args.bot_rehearsal,
             enable_multi_env=not args.no_multi_env,
