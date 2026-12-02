@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run full IR diff + bb-audit.mjs + kit-coverage.mjs between two SP versions.",
     )
     audit_cmd.add_argument(
-        "--version", required=True, help="Target version ID (e.g. act3autochess@V3_1)"
+        "--version", required=True, help="Target version ID (e.g. act3autochess@V3_1_1)"
     )
     audit_cmd.add_argument("--base-version", default="act2autochess")
     audit_cmd.add_argument("--sp-root", type=Path, default=_DEFAULT_SP_ROOT)

@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -41,7 +42,7 @@ class BCCollectConfig:
     target_samples: int = 250_000
     num_workers: int = 16
     visibility: TeammateVisibility = TeammateVisibility.FULL
-    loadout_preset: str = "meta_v3_1"
+    loadout_preset: str = "meta_v3_1_1"
     teammates: tuple[str, ...] = ("mixed",)
     bot_rehearsal: int = 2
     min_rounds_alliance: int = 11
@@ -50,7 +51,7 @@ class BCCollectConfig:
     multi_mode: bool = True
     gamma: float = 0.995
     seed_start: int = 10_000
-    game_version: str = "act3autochess@V3_1"
+    game_version: str = DEFAULT_GAME_VERSION
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,7 @@ def _mode_for_episode(cfg: BCCollectConfig, ep_idx: int) -> tuple[ModeConfig, in
                 game_version=cfg.game_version,
                 difficulty=DifficultyMode.ULTIMATE,
                 match_format=MatchFormat.SOLO_STANDARD,
-                mode_id="mode_single_20",
+                mode_id=None if cfg.game_version == "act2autochess" else "mode_single_20",
                 num_seats=1,
                 teammate_strategies=cfg.teammates,
                 teammate_visibility=cfg.visibility,
@@ -286,6 +287,7 @@ def collect_bc_dataset(cfg: BCCollectConfig) -> BCCollectSummary:
         "num_samples": total_samples,
         "obs_bin_bytes": OBS_BIN_BYTES,
         "visibility": cfg.visibility.value,
+        "game_version": cfg.game_version,
         "loadout_preset": cfg.loadout_preset,
         "teammates": list(cfg.teammates),
         "bot_rehearsal": cfg.bot_rehearsal,
@@ -330,7 +332,7 @@ def main_bc_collect(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--loadout-preset",
-        default="meta_v3_1",
+        default="meta_v3_1_1",
         choices=sorted(LOADOUT_PRESETS.keys()),
     )
     parser.add_argument("--teammates", default="mixed")
@@ -341,7 +343,7 @@ def main_bc_collect(argv: list[str] | None = None) -> None:
     parser.add_argument("--pure-ultimate", action="store_true")
     parser.add_argument("--gamma", type=float, default=0.995)
     parser.add_argument("--seed-start", type=int, default=10_000)
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     args = parser.parse_args(argv)
 
     teammates = tuple(s.strip() for s in args.teammates.split(",") if s.strip()) or ("mixed",)

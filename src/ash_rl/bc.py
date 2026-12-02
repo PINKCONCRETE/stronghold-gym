@@ -309,6 +309,7 @@ def train_bc(
     vis_str = str(base_shards[0].meta.get("visibility", "full"))
     loadout_str = str(base_shards[0].meta.get("loadout_preset", "meta_v3_1"))
     resolved_mode = mode_cfg or ModeConfig(
+        game_version=str(base_shards[0].meta.get("game_version", "act3autochess@V3_1")),
         teammate_visibility=TeammateVisibility(vis_str),
         loadout_preset=loadout_str,
     )

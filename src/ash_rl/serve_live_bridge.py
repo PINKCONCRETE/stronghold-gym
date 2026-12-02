@@ -11,6 +11,7 @@ import time
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,21 @@ from pydantic import ValidationError
 
 from ash_core import tactical_schema as tac
 from ash_core.surrogate_schema import SURROGATE_LP_BINS
-from ash_rl.live_observation import Action, LivePosition, Move, encode_surrogate, encode_tactical
-from ash_rl.live_state import LiveNameCatalog, SelectRequest, StrongholdState, hash_entity_id
+from ash_rl.live_observation import (
+    Action,
+    LivePosition,
+    Move,
+    encode_surrogate_batch,
+    encode_tactical,
+    reposition_candidates,
+)
+from ash_rl.live_state import (
+    LiveNameCatalog,
+    RepositionRequest,
+    SelectRequest,
+    StrongholdState,
+    hash_entity_id,
+)
 from ash_rl.surrogate import load_surrogate_from_checkpoint
 from ash_rl.tactical_model import StrongholdTacticalPolicy, load_tactical_policy
 
@@ -30,15 +44,20 @@ __all__ = ["LiveBridgeEngine", "LiveNameCatalog", "create_bridge_server", "hash_
 
 _FALLBACK = "heuristic_fallback"
 _MAX_BODY = 2 * 1024 * 1024
-_ROUTES = {"/health": "GET", "/v1/predict_winrate": "POST", "/v1/select_action": "POST"}
+_ROUTES = {
+    "/health": "GET",
+    "/v1/predict_winrate": "POST",
+    "/v1/select_action": "POST",
+    "/v1/suggest_reposition": "POST",
+}
 _LOG = logging.getLogger(__name__)
 
 
 def _heuristic_distribution(pos: LivePosition) -> NDArray[np.float64]:
     """Perfect-clear logistic model and censored geometric LP loss given a leak.
 
-    Coefficients fitted on 1,265 V3_1 simulated battles (surrogate collector seed
-    90421, mixed modes, one perturbation per round), holding out five whole episodes.
+    Base coefficients fitted on 1,265 V3_1 simulated battles (surrogate collector
+    seed 90421). A positional prior rewards central lane coverage and facing the spawn.
     The simulator caps losses per round, so the cap bin includes the remaining tail.
     """
     s = pos.state
@@ -49,10 +68,20 @@ def _heuristic_distribution(pos: LivePosition) -> NDArray[np.float64]:
         for u, _ in pos.board
     )
     bonds = sum(min(6, n) for k, n in pos.bond_counts.items() if k)
+    geometry = 0.0
+    for u, entity in pos.board:
+        if u.tile is None:
+            continue
+        y, x = divmod(u.tile, 9)
+        front = 4 if entity.record.get("position") == "RANGED" else 5
+        lane = 1 - abs(x - front) / 4 - abs(y - 1.5) / 3
+        facing = {"right": 1, "left": -1}.get(u.direction or "", 0)
+        geometry += (0.45 * lane + 0.25 * facing) * (1 + (u.tier - 1) / 6)
     logit = (
         2.83
         + 0.05 * math.log1p(deployed)
         + quality
+        + geometry / math.sqrt(max(1, deployed))
         + 0.05 * bonds / 10
         + 0.05 * min(80, sum(pos.layers.values())) / 80
         + 1.86 * min(45, s.hp) / 45
@@ -80,14 +109,14 @@ def _heuristic_actions(
     occupied = {u.tile for u, _ in pos.board}
     for p, move in sorted(moves.items()):
         slot = move.slots[0] if move.slots else 0
-        if p < tac.TACTICAL_NUM_SHOP:
-            offer, entity = pos.shop[p]
+        if move.action.kind == "buy_slot" and move.action.slot_index is not None:
+            offer, entity = pos.shop[move.action.slot_index]
             if entity.kind == "equipment" or offer.is_equipment:
                 score = 2.0 + 0.4 * entity.tier + bool(pos.units) - 0.7 * len(pos.items)
             else:
                 copies = pos.copies[entity.canonical_id]
                 pair = any(
-                    i != p
+                    i != move.action.slot_index
                     and other.canonical_id == entity.canonical_id
                     and entity.canonical_id
                     and offer.cost + other_offer.cost <= s.gold
@@ -225,29 +254,69 @@ class LiveBridgeEngine:
         }
 
     @torch.inference_mode()
-    def _estimate(self, pos: LivePosition) -> dict[str, Any]:
+    def _estimates(self, positions: list[LivePosition]) -> list[dict[str, Any]]:
         start = time.perf_counter()
         if self.surrogate is None:
-            probs = _heuristic_distribution(pos)
-            perfect = float(probs[0])
+            probs = np.stack([_heuristic_distribution(pos) for pos in positions])
+            perfect = probs[:, 0]
         else:
-            out = self.surrogate(encode_surrogate(pos, self.device))
-            probs = out["lp_probs"][0].double().cpu().numpy()
-            probs /= probs.sum()
+            out = self.surrogate(encode_surrogate_batch(positions, self.device))
+            probs = out["lp_probs"].double().cpu().numpy()
+            probs /= probs.sum(axis=1, keepdims=True)
             # Use the same blended perfect-clear head as BattleSurrogatePredictor.
-            perfect = 0.5 * float(probs[0]) + 0.5 * torch.sigmoid(out["perfect_logit"]).item()
-        bins = np.arange(SURROGATE_LP_BINS)
+            perfect = 0.5 * (probs[:, 0] + out["perfect_logit"].sigmoid().cpu().numpy())
+        expected = probs @ np.arange(SURROGATE_LP_BINS)
+        p90 = (probs.cumsum(axis=1) < 0.9).sum(axis=1)
+        latency = (time.perf_counter() - start) * 1000
+        return [
+            {
+                "perfect_prob": float(perfect[i]),
+                "expected_lp_loss": float(expected[i]),
+                "p90_lp_loss": float(p90[i]),
+                "lp_distribution": row.tolist(),
+                "model_tag": self.model_tag,
+                "latency_ms": latency,
+            }
+            for i, row in enumerate(probs)
+        ]
+
+    def suggest_reposition(
+        self, state: StrongholdState | dict[str, Any], max_candidates: int = 256, top_k: int = 5
+    ) -> dict[str, Any]:
+        start = time.perf_counter()
+        if not 1 <= max_candidates <= 512 or not 1 <= top_k <= 20:
+            raise ValueError("max_candidates must be 1..512 and top_k must be 1..20")
+        pos = LivePosition(StrongholdState.model_validate(state), self.catalog)
+        candidates = list(islice(reposition_candidates(pos), max_candidates))
+        baseline, *estimates = self._estimates(
+            [pos, *(LivePosition(c.state, self.catalog) for c in candidates)]
+        )
+        ranked = sorted(
+            zip(candidates, estimates, strict=True),
+            key=lambda pair: (-pair[1]["perfect_prob"], pair[1]["expected_lp_loss"]),
+        )
         return {
-            "perfect_prob": perfect,
-            "expected_lp_loss": float(probs @ bins),
-            "p90_lp_loss": float(np.searchsorted(np.cumsum(probs), 0.9)),
-            "lp_distribution": probs.tolist(),
-            "model_tag": self.model_tag,
+            "baseline": baseline,
+            "candidates_evaluated": len(candidates),
+            "suggestions": [
+                {
+                    "action": asdict(c.action),
+                    "description": c.description,
+                    "winrate": est,
+                    "delta_perfect_prob": est["perfect_prob"] - baseline["perfect_prob"],
+                    "delta_expected_lp_loss": est["expected_lp_loss"]
+                    - baseline["expected_lp_loss"],
+                }
+                for c, est in ranked[:top_k]
+            ],
             "latency_ms": (time.perf_counter() - start) * 1000,
+            "model_tag": self.model_tag,
         }
 
     def predict_winrate(self, state: StrongholdState | dict[str, Any]) -> dict[str, Any]:
-        return self._estimate(LivePosition(StrongholdState.model_validate(state), self.catalog))
+        return self._estimates([LivePosition(StrongholdState.model_validate(state), self.catalog)])[
+            0
+        ]
 
     @torch.inference_mode()
     def select_action(
@@ -258,7 +327,7 @@ class LiveBridgeEngine:
         start = time.perf_counter()
         pos = LivePosition(StrongholdState.model_validate(state), self.catalog)
         moves = pos.legal_moves(action_mask)
-        winrate = self._estimate(pos)
+        winrate = self._estimates([pos])[0]
         if self.policy is None:
             ranked = _heuristic_actions(
                 pos, moves, not action_mask or action_mask.get("noop", False), self.top_k
@@ -356,7 +425,11 @@ def create_bridge_server(
                     body.decode("utf-8"), parse_constant=_finite_float, parse_float=_finite_float
                 )
                 if path == "/v1/select_action":
-                    request: SelectRequest | StrongholdState = SelectRequest.model_validate(obj)
+                    request: SelectRequest | RepositionRequest | StrongholdState
+                    request = SelectRequest.model_validate(obj)
+                elif path == "/v1/suggest_reposition":
+                    wrapped = obj if isinstance(obj, dict) and "state" in obj else {"state": obj}
+                    request = RepositionRequest.model_validate(wrapped)
                 else:
                     request = StrongholdState.model_validate(obj)
             except ValidationError as exc:
@@ -367,11 +440,14 @@ def create_bridge_server(
             except (ValueError, RecursionError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            result = (
-                engine.select_action(request.state, request.action_mask)
-                if isinstance(request, SelectRequest)
-                else engine.predict_winrate(request)
-            )
+            if isinstance(request, SelectRequest):
+                result = engine.select_action(request.state, request.action_mask)
+            elif isinstance(request, RepositionRequest):
+                result = engine.suggest_reposition(
+                    request.state, request.max_candidates, request.top_k
+                )
+            else:
+                result = engine.predict_winrate(request)
             self._json(200, result)
 
         do_GET = _dispatch  # noqa: N815 (stdlib HTTP method dispatch)

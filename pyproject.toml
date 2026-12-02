@@ -70,6 +70,7 @@ ash-bench = "ash_rl.train:main_bench"
 ash-viz = "ash_rl.visualizer:main"
 ash-serve-ai = "ash_rl.serve_sp_ai:main"
 ash-serve-live = "ash_rl.serve_live_bridge:main"
+ash-live-import = "ash_rl.live_replay_import:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ash_core", "src/ash_data", "src/ash_sim", "src/ash_rl"]

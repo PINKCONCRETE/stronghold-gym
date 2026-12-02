@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -46,7 +47,7 @@ class SurrogateCollectConfig:
     out_dir: Path
     target_samples: int = 300_000
     num_workers: int = 16
-    loadout_preset: str = "meta_v3_1"
+    loadout_preset: str = "meta_v3_1_1"
     diy_preset: str = "none"
     teammates: tuple[str, ...] = ("mixed",)
     bot_rehearsal: int = 1
@@ -54,7 +55,7 @@ class SurrogateCollectConfig:
     max_samples_per_episode: int = 256
     multi_mode: bool = True
     seed_start: int = 50_000
-    game_version: str = "act3autochess@V3_1"
+    game_version: str = DEFAULT_GAME_VERSION
 
 
 @dataclass(frozen=True)
@@ -338,7 +339,7 @@ def main_surrogate_collect(argv: list[str] | None = None) -> None:
     parser.add_argument("--num-workers", type=int, default=32)
     parser.add_argument(
         "--loadout-preset",
-        default="meta_v3_1",
+        default="meta_v3_1_1",
         choices=sorted(LOADOUT_PRESETS.keys()),
     )
     parser.add_argument(
@@ -351,7 +352,7 @@ def main_surrogate_collect(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-samples-per-episode", type=int, default=256)
     parser.add_argument("--ultimate-only", action="store_true")
     parser.add_argument("--seed-start", type=int, default=50_000)
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     args = parser.parse_args(argv)
 
     summary = collect_surrogate_dataset(

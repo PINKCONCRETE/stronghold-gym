@@ -124,7 +124,7 @@ if [[ "$SKIP_COLLECT" != "1" ]]; then
     --target-samples "${TARGET_SAMPLES}" \
     --num-workers "${COLLECT_WORKERS}" \
     --teammate-visibility "${VISIBILITY}" \
-    --loadout-preset meta_v3_1 \
+    --loadout-preset meta_v3_1_1 \
     --diy-preset none \
     --bot-rehearsal "${BOT_REHEARSAL}" \
     --min-rounds-alliance "${MIN_ROUNDS_ALLIANCE}" \
@@ -188,7 +188,7 @@ if [[ "$SKIP_RL" != "1" ]]; then
     -m ash_rl.tactical_ppo \
     --model-preset "${MODEL_PRESET}" \
     --teammate-visibility "${VISIBILITY}" \
-    --loadout-preset meta_v3_1 \
+    --loadout-preset meta_v3_1_1 \
     --diy-preset none \
     --total-timesteps "${TOTAL_TIMESTEPS}" \
     --num-envs "${NUM_ENVS}" \

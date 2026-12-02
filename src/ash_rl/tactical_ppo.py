@@ -30,6 +30,7 @@ from numpy.typing import NDArray
 from torch.nn.parallel import DistributedDataParallel
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -160,7 +161,7 @@ def train_tactical_dyna_ppo(
         num_seats=4,
         teammate_strategies=("mixed",),
         teammate_visibility=TeammateVisibility.FULL,
-        loadout_preset="meta_v3_1",
+        loadout_preset="meta_v3_1_1",
         diy_preset="none",
         reward=RewardConfig(
             round_clear_bonus=0.12,
@@ -878,6 +879,7 @@ def evaluate_tactical_policy_real(
     checkpoint_path: Path,
     *,
     seeds: list[int],
+    game_version: str = DEFAULT_GAME_VERSION,
     four_seat: bool = False,
     visibility: TeammateVisibility = TeammateVisibility.FULL,
     lineup: str = "mixed",
@@ -892,12 +894,13 @@ def evaluate_tactical_policy_real(
     policy = load_tactical_policy(checkpoint_path, device)
     policy.eval()
     mode = ModeConfig(
+        game_version=game_version,
         difficulty=DifficultyMode.ULTIMATE,
         match_format=MatchFormat.ALLIANCE,
         num_seats=4,
         teammate_strategies=(lineup,),
         teammate_visibility=visibility,
-        loadout_preset="meta_v3_1",
+        loadout_preset="meta_v3_1_1",
         diy_preset="none",
         tick_rate=TickRateConfig(normal_fps=30, boss_fps=20, enable_boss_frame_drop_jitter=True),
     )
@@ -970,14 +973,14 @@ def main_v4_train(argv: list[str] | None = None) -> None:
         prog="ash-v4-train",
         description="v4 Zero-Crutch End-to-End Tactical Dyna PPO / 4-Seat Self-Play Trainer.",
     )
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--teammate-visibility",
         default="full",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
-        "--loadout-preset", default="meta_v3_1", choices=sorted(LOADOUT_PRESETS.keys())
+        "--loadout-preset", default="meta_v3_1_1", choices=sorted(LOADOUT_PRESETS.keys())
     )
     parser.add_argument("--diy-preset", default="none", choices=sorted(DIY_PRESETS.keys()))
     parser.add_argument(
@@ -1113,6 +1116,7 @@ def main_v4_eval(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--seed-start", type=int, default=101)
     parser.add_argument("--num-games", type=int, default=10)
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument("--four-seat", action="store_true")
     parser.add_argument("--lineup", default="mixed")
     parser.add_argument(
@@ -1126,6 +1130,7 @@ def main_v4_eval(argv: list[str] | None = None) -> None:
     res = evaluate_tactical_policy_real(
         args.checkpoint,
         seeds=seeds,
+        game_version=args.game_version,
         four_seat=args.four_seat,
         visibility=TeammateVisibility(args.teammate_visibility),
         lineup=args.lineup,

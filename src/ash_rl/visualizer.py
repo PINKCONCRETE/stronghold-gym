@@ -11,7 +11,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ash_core.actions import describe_rich_action
-from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TickRateConfig
+from ash_core.config import (
+    DEFAULT_GAME_VERSION,
+    DifficultyMode,
+    MatchFormat,
+    ModeConfig,
+    TickRateConfig,
+)
 from ash_rl.baselines import HeuristicStrongholdPolicy, RandomMaskedPolicy, RichPolicy
 from ash_rl.battle_viewer import write_battle_studio_html
 from ash_sim.rich_env import StrongholdRichEnv
@@ -163,7 +169,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--deterministic", action="store_true")
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--difficulty", default="ultimate", choices=[d.value for d in DifficultyMode]
     )

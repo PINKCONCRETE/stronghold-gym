@@ -63,7 +63,7 @@ if [[ "$SKIP_COLLECT" != "1" ]]; then
     --out-dir "${DATA_DIR}" \
     --target-samples "${TARGET_SAMPLES}" \
     --num-workers "${COLLECT_WORKERS}" \
-    --loadout-preset meta_v3_1 \
+    --loadout-preset meta_v3_1_1 \
     --diy-preset none \
     --bot-rehearsal "${BOT_REHEARSAL}" \
     --perturb-per-round "${PERTURB_PER_ROUND}"

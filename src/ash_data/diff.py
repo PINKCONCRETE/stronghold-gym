@@ -45,7 +45,14 @@ class DiffReport(BaseModel):
     added_operators: tuple[str, ...] = ()
     removed_operators: tuple[str, ...] = ()
     modified_operators: tuple[str, ...] = ()
+    added_characters: tuple[str, ...] = ()
+    removed_characters: tuple[str, ...] = ()
+    added_diy_operators: tuple[str, ...] = ()
+    removed_diy_operators: tuple[str, ...] = ()
+    modified_bonds: tuple[str, ...] = ()
+    modified_bands: tuple[str, ...] = ()
     added_enemies: tuple[str, ...] = ()
+    removed_enemies: tuple[str, ...] = ()
     modified_enemies: tuple[str, ...] = ()
     added_equips: tuple[str, ...] = ()
     modified_equips: tuple[str, ...] = ()
@@ -123,13 +130,31 @@ def diff_ir(
                     )
                 )
 
+    # Chess slot IDs can be reassigned between versions. charId identifies the rotation.
+    old_chars = {op.char_id for op in old_ir.operators.values() if op.char_id}
+    new_chars = {op.char_id for op in new_ir.operators.values() if op.char_id}
     return DiffReport(
         old_version=old_ir.game_version,
         new_version=new_ir.game_version,
         added_operators=added_ops,
         removed_operators=removed_ops,
         modified_operators=modified_ops,
+        added_characters=tuple(sorted(new_chars - old_chars)),
+        removed_characters=tuple(sorted(old_chars - new_chars)),
+        added_diy_operators=tuple(sorted(new_ir.diy_operators.keys() - old_ir.diy_operators)),
+        removed_diy_operators=tuple(sorted(old_ir.diy_operators.keys() - new_ir.diy_operators)),
+        modified_bonds=tuple(
+            sorted(
+                k for k in old_ir.bonds.keys() & new_ir.bonds if old_ir.bonds[k] != new_ir.bonds[k]
+            )
+        ),
+        modified_bands=tuple(
+            sorted(
+                k for k in old_ir.bands.keys() & new_ir.bands if old_ir.bands[k] != new_ir.bands[k]
+            )
+        ),
         added_enemies=added_en,
+        removed_enemies=tuple(sorted(old_en_keys - new_en_keys)),
         modified_enemies=modified_en,
         added_equips=added_eq,
         modified_equips=modified_eq,
@@ -148,6 +173,13 @@ def render_diff_markdown(report: DiffReport) -> str:
         f"{', '.join(report.removed_operators) or 'none'}",
         f"- Modified operators ({len(report.modified_operators)}): "
         f"{', '.join(report.modified_operators) or 'none'}",
+        f"- Added characters: {', '.join(report.added_characters) or 'none'}",
+        f"- Removed characters: {', '.join(report.removed_characters) or 'none'}",
+        f"- Added DIY characters: {', '.join(report.added_diy_operators) or 'none'}",
+        f"- Removed DIY characters: {', '.join(report.removed_diy_operators) or 'none'}",
+        f"- Modified bonds: {', '.join(report.modified_bonds) or 'none'}",
+        f"- Modified strategies: {', '.join(report.modified_bands) or 'none'}",
+        f"- Removed enemies: {', '.join(report.removed_enemies) or 'none'}",
         f"- Added enemies ({len(report.added_enemies)}): "
         f"{', '.join(report.added_enemies) or 'none'}",
         f"- Modified enemies ({len(report.modified_enemies)}): "

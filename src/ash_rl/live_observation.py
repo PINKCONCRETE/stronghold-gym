@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations, zip_longest
 from typing import Any
 
 import numpy as np
@@ -13,7 +15,7 @@ from numpy.typing import NDArray
 
 from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
-from ash_rl.live_state import LiveEntity, LiveNameCatalog, StrongholdState, hash_entity_id
+from ash_rl.live_state import LiveEntity, LiveNameCatalog, StrongholdState, Unit, hash_entity_id
 
 Frame = dict[str, NDArray[Any]]
 _PROFESSIONS = ("", "PIONEER", "WARRIOR", "TANK", "SNIPER", "CASTER", "MEDIC", "SUPPORT", "SPECIAL")
@@ -37,6 +39,13 @@ class Move:
     slots: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class Counterfactual:
+    action: Action
+    description: str
+    state: StrongholdState
+
+
 class LivePosition:
     """One request's catalog lookups and model-slot to physical-slot correspondence."""
 
@@ -47,13 +56,10 @@ class LivePosition:
             (u, catalog.resolve(u.operator_id, "operator"))
             for u in state.board_units[: sur.SURROGATE_NUM_UNITS]
         ]
-        bench = [
-            (u, catalog.resolve(u.operator_id, "operator"))
-            for u in state.bench_units[: tac.TACTICAL_NUM_BENCH]
-        ]
-        self.units = dict(enumerate(bench))
+        bench = state.bench_slots()
+        self.units = {i: (u, catalog.resolve(u.operator_id, "operator")) for i, u in bench.items()}
         self.units.update(enumerate(self.board[: tac.TACTICAL_NUM_BOARD], tac.TACTICAL_NUM_BENCH))
-        self.addresses = {i: i for i in range(len(bench))}
+        self.addresses = {i: i for i in bench}
         self.addresses.update(
             {
                 i: tac.TACTICAL_NUM_BENCH + u.tile
@@ -117,7 +123,7 @@ class LivePosition:
         }.get(s.phase)
         if choice_kind:
             # Live band/reward dialogs can be recognized before card text is available.
-            for i in range(min(16, len(s.adaptation_choices) or 1)):
+            for i in range(min(tac.TACTICAL_NUM_CHOICES, len(s.adaptation_choices) or 1)):
                 add(tac.TACTICAL_PICK_OPTION_BASE + i, Action(choice_kind, slot_index=i))
         if s.phase != "prep":
             return moves
@@ -130,7 +136,8 @@ class LivePosition:
                 else len(s.bench_units) < tac.TACTICAL_NUM_BENCH
             )
             if slot.cost <= s.gold and capacity and s.shop_expanded is not False:
-                add(i, Action("buy_slot", slot_index=i))
+                primary = tac.TACTICAL_EXTRA_SHOP if i == tac.TACTICAL_NUM_SHOP else i
+                add(primary, Action("buy_slot", slot_index=i))
         if s.gold >= 1:
             add(tac.TACTICAL_REFRESH, Action("refresh_shop"))
         if s.shop_level < 6 and s.gold >= s.upgrade_cost:
@@ -150,7 +157,13 @@ class LivePosition:
             if on_board and len(s.bench_units) < tac.TACTICAL_NUM_BENCH:
                 add(
                     tac.TACTICAL_RETREAT_BASE + i - tac.TACTICAL_NUM_BENCH,
-                    Action("retreat_unit", unit_index=address, slot_index=len(s.bench_units)),
+                    Action(
+                        "retreat_unit",
+                        unit_index=address,
+                        slot_index=next(
+                            j for j in range(tac.TACTICAL_NUM_BENCH) if j not in self.units
+                        ),
+                    ),
                 )
             slots = tuple(
                 t
@@ -165,7 +178,8 @@ class LivePosition:
             targets = tuple(
                 u
                 for u in self.addresses
-                if len(self.units[u][0].equipment_ids) < _max_items(self.units[u][1])
+                if len(self.units[u][0].equipment_ids)
+                < _unit_record(*self.units[u], self.catalog).get("equipSlotNum", 2)
             )
             if targets and not str(item.record.get("kind")).startswith("consume_on_equip"):
                 add(tac.TACTICAL_EQUIP_BASE + i, Action("equip_item", item_index=i), targets)
@@ -184,8 +198,103 @@ class LivePosition:
         return move.action
 
 
-def _max_items(entity: LiveEntity) -> int:
-    return 4 if entity.record.get("baseId") == "chess_char_5_22_a" else 2
+def reposition_candidates(pos: LivePosition) -> Iterator[Counterfactual]:
+    """Interleave move families so a capped search still considers swaps and equipment."""
+    s = pos.state
+    if s.phase != "prep" or s.has_popup:
+        return
+    board = {10 + u.tile: u for u in s.board_units if u.tile is not None}
+    bench = s.bench_slots()
+    units = board | bench
+    entities = {i: pos.catalog.resolve(u.operator_id, "operator") for i, u in units.items()}
+    terrain = [pos.terrain(t) for t in range(tac.TACTICAL_NUM_TILES)]
+    empty = sorted(
+        (t for t in range(len(terrain)) if 10 + t not in board),
+        key=lambda t: (abs(4 - t % 9) + abs(1.5 - t // 9), -(t % 9), t),
+    )
+    if not any(terrain):
+        empty = [t for t in empty if t not in (27, 35, 8)] or empty
+    directions = tuple(d.lower() for d in tac.TACTICAL_DIRS)
+
+    def placement(src: int, tile: int, facing: str) -> Counterfactual:
+        unit = units[src]
+        x, y = tile % 9, tile // 9
+        placed = unit.model_copy(
+            update=dict(is_deployed=True, tile_x=x, tile_y=y, direction=facing)
+        )
+        occupant = board.get(10 + tile)
+        changes: dict[str, Any] = {}
+        if src in bench:
+            verb, origin = "Deploy", f"bench {src}"
+            changes["bench_units"] = [u for u in s.bench_units if u is not unit]
+            changes["board_units"] = [*s.board_units, placed]
+            changes["deploy_count"] = s.deployed + 1
+        else:
+            verb = "Rotate" if occupant is unit else "Swap" if occupant else "Move"
+            origin = f"board {unit.tile_x}, {unit.tile_y}"
+            replacements = {id(unit): placed}
+            if occupant is not None and occupant is not unit:
+                replacements[id(occupant)] = occupant.model_copy(
+                    update=dict(tile_x=unit.tile_x, tile_y=unit.tile_y)
+                )
+            changes["board_units"] = [replacements.get(id(u), u) for u in s.board_units]
+        return Counterfactual(
+            Action("deploy_unit", unit_index=src, tile_x=x, tile_y=y, direction=facing),
+            f"{verb} {unit.operator_id} ({origin}) -> ({x}, {y}) {facing}",
+            s.model_copy(update=changes),
+        )
+
+    def equipment() -> Iterator[Counterfactual]:
+        for item, name in enumerate(s.item_inventory[: tac.TACTICAL_NUM_EQUIP]):
+            for target, unit in units.items():
+                if len(unit.equipment_ids) >= _unit_record(unit, entities[target], pos.catalog).get(
+                    "equipSlotNum", 2
+                ):
+                    continue
+                equipped = unit.model_copy(update={"equipment_ids": [*unit.equipment_ids, name]})
+                field = "board_units" if target in board else "bench_units"
+                roster = s.board_units if target in board else s.bench_units
+                yield Counterfactual(
+                    Action("equip_item", item_index=item, target_unit_index=target),
+                    f"Equip {name} -> {unit.operator_id} (unit {target})",
+                    s.model_copy(
+                        update={
+                            field: [equipped if u is unit else u for u in roster],
+                            "item_inventory": s.item_inventory[:item]
+                            + s.item_inventory[item + 1 :],
+                        }
+                    ),
+                )
+
+    rotations = (
+        placement(src, src - 10, d)
+        for d in directions
+        for src, u in board.items()
+        if d != (u.direction or "right")
+    )
+    swaps = (
+        placement(src, dst - 10, board[src].direction or "right")
+        for src, dst in combinations(board, 2)
+        if _placeable(terrain[dst - 10], entities[src])
+        and _placeable(terrain[src - 10], entities[dst])
+    )
+    sources = (bench | board) if s.deployed < s.deploy_limit else board
+    placements = (
+        placement(src, tile, d)
+        for tile in empty
+        for d in directions
+        for src in sources
+        if _placeable(terrain[tile], entities[src])
+    )
+    for group in zip_longest(placements, rotations, swaps, equipment()):
+        yield from (candidate for candidate in group if candidate is not None)
+
+
+def _unit_record(unit: Unit, entity: LiveEntity, catalog: LiveNameCatalog) -> dict[str, Any]:
+    rec = entity.record
+    if unit.is_golden and rec.get("goldenId"):
+        return catalog.resolve(rec["goldenId"], "operator").record or rec
+    return rec
 
 
 def _high_ground(rec: dict[str, Any]) -> bool:
@@ -247,12 +356,10 @@ def _units(frame: Frame, pos: LivePosition, tactical: bool) -> None:
     for i, (u, e) in units.items():
         board = not tactical or i >= tac.TACTICAL_NUM_BENCH
         tile = u.tile if board else None
-        rec = e.record
-        if u.is_golden and rec.get("goldenId"):
-            rec = pos.catalog.resolve(rec["goldenId"], "operator").record or rec
+        rec = _unit_record(u, e, pos.catalog)
         golden = u.is_golden or bool(rec.get("isGolden"))
         items = [pos.catalog.resolve(k, "equipment") for k in u.equipment_ids]
-        cap = _max_items(e)
+        cap = rec.get("equipSlotNum", 2)
         tier = u.tier if "tier" in u.model_fields_set else e.tier or 1
         row, col = divmod(tile or 0, 9)
         facing = (u.direction or "right").upper()
@@ -291,7 +398,8 @@ def _units(frame: Frame, pos: LivePosition, tactical: bool) -> None:
         token[32] = _scaled(hits, 10, 1)
         token[38] = any(it.record.get("giveBondId") or it.record.get("canGiveBond") for it in items)
         frame[family + "_ids"][i] = e.vocab_id
-        frame[family + "_item_ids"][i, : len(items)] = [it.vocab_id for it in items]
+        embedded = items[: sur.SURROGATE_MAX_UNIT_ITEMS]
+        frame[family + "_item_ids"][i, : len(embedded)] = [it.vocab_id for it in embedded]
         frame[family + "_mask"][i] = 1
         if tile is not None:
             t = frame["tile_tokens"][tile]
@@ -482,9 +590,18 @@ def _batch(frame: Frame, device: torch.device) -> dict[str, torch.Tensor]:
 
 
 def encode_surrogate(pos: LivePosition, device: torch.device) -> dict[str, torch.Tensor]:
-    frame = _frame(False)
-    _shared(frame, pos, False)
-    return _batch(frame, device)
+    return encode_surrogate_batch([pos], device)
+
+
+def encode_surrogate_batch(
+    positions: Sequence[LivePosition], device: torch.device
+) -> dict[str, torch.Tensor]:
+    raw = np.zeros((len(positions), sur.SURROGATE_BIN_BYTES), dtype=np.uint8)
+    tensors = sur.unpack_surrogate_binary_batch(raw, torch.device("cpu"))
+    arrays = {k: v.numpy() for k, v in tensors.items()}
+    for i, pos in enumerate(positions):
+        _shared({k: a[i] for k, a in arrays.items()}, pos, False)
+    return {k: v.to(device) for k, v in tensors.items()}
 
 
 def encode_tactical(
@@ -502,6 +619,13 @@ def encode_tactical(
         elif tac.is_equip_primary(p):
             frame["equip_target_mask"][p - tac.TACTICAL_EQUIP_BASE, list(move.slots)] = 1
     for i, (slot, entity) in pos.shop.items():
+        if i == tac.TACTICAL_NUM_SHOP:
+            if s.phase == "prep" and not s.has_popup:
+                frame["choice_ids"][-1], frame["choice_mask"][-1] = entity.vocab_id, 1
+                frame["choice_tokens"][-1, [0, 10, 11, 18]] = [
+                    1, slot.cost / 10, (entity.tier or 1) / 6, tac.TACTICAL_EXTRA_SHOP in moves
+                ]
+            continue
         equip = slot.is_equipment or entity.kind == "equipment"
         token = frame["shop_tokens"][i]
         token[:7] = [

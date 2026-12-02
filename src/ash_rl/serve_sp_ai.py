@@ -46,6 +46,7 @@ from ash_core.actions import (
     UNIT_FEAT_DIM,
 )
 from ash_rl.baselines import HeuristicStrongholdPolicy, RichPolicy
+from ash_rl.live_state import hash_entity_id
 from ash_rl.visualizer import _TorchCheckpointPolicy
 
 _OPTION_TYPES = {"g.band", "g.choice", "g.reward", "g.offer", "g.commandChoice"}
@@ -132,6 +133,10 @@ def _encode_sp_observation(
                 if 0 <= slot < NUM_SHOP_SLOTS:
                     action_mask[slot] = 1
                     intent_map[slot] = dict(intent)
+                elif slot == NUM_SHOP_SLOTS and not option_actions:
+                    aid = ACTION_PICK_OPTION_BASE + NUM_CHOICE_SLOTS - 1
+                    action_mask[aid] = 1
+                    intent_map[aid] = dict(intent)
             elif t == "g.refresh":
                 action_mask[ACTION_REFRESH] = 1
                 intent_map[ACTION_REFRESH] = dict(intent)
@@ -148,11 +153,23 @@ def _encode_sp_observation(
                 action_mask[ACTION_END_PREP_READY] = 1
                 intent_map[ACTION_END_PREP_READY] = dict(intent)
 
-        for idx, s in enumerate((shop.get("slots") or [])[:NUM_SHOP_SLOTS]):
+        for idx, s in enumerate((shop.get("slots") or [])[: NUM_SHOP_SLOTS + 1]):
             if not s or s.get("sold"):
                 continue
             price = int(s.get("price") or 0)
             tier = int(s.get("tier") or 1)
+            if idx == NUM_SHOP_SLOTS:
+                if not option_actions:
+                    choice_mask[-1] = 1
+                    choice_ids[-1] = hash_entity_id(s.get("id"))
+                    choice_tokens[-1, [0, 10, 11, 14, 23]] = [
+                        1,
+                        price / 10,
+                        tier / 6,
+                        1,
+                        action_mask[-1],
+                    ]
+                continue
             shop_mask[idx] = 1
             shop_tokens[idx, 0] = 1.0
             shop_tokens[idx, 1] = 1.0 if s.get("kind") == "item" else 0.0

@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Protocol
 
-from ash_core.config import ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_core.schema import ActionKind, GamePhase, StrongholdAction, StrongholdState
 
 
@@ -45,7 +45,7 @@ class NodeIpcBackend:
         self,
         worker_script: Path | None = None,
         node_binary: str = "node",
-        game_version: str = "act3autochess@V3_1",
+        game_version: str = DEFAULT_GAME_VERSION,
     ) -> None:
         self._worker_script = worker_script or default_rl_bridge_script()
         self._node_binary = node_binary
@@ -86,6 +86,11 @@ class NodeIpcBackend:
         return buf
 
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Upstream binds kits and sim data at import time, once per Node process.
+        game_version = payload.get("mode", {}).get("game_version", self._game_version)
+        if game_version != self._game_version:
+            self.close()
+            self._game_version = game_version
         proc = self._ensure_started()
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -120,7 +125,15 @@ class NodeIpcBackend:
         seed: int,
         mode: ModeConfig,
     ) -> tuple[StrongholdState, dict[ActionKind, bool]]:
-        resp = self._rpc({"cmd": "reset", "seed": seed, "mode": mode.model_dump()})
+        resp = self._rpc(
+            {
+                "cmd": "reset",
+                "seed": seed,
+                "mode": mode.model_dump(),
+                "loadout": mode.resolved_loadout(),
+                "diy": mode.resolved_diy(),
+            }
+        )
         state = StrongholdState.model_validate(resp["state"])
         mask = {ActionKind(k): bool(v) for k, v in resp["action_mask"].items()}
         return state, mask

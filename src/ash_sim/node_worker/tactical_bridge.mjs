@@ -28,8 +28,8 @@ const SILENT_LOG = { info() {}, debug() {}, warn() {}, error() {} };
 
 const { getData, getVersionData, setData } = await import(modUrl('server/data.js'));
 const { rememberOfficialBounds } = await import(modUrl('shared/plugins/officialBounds.js'));
-const { officialModeId, versionOfData } = await import(modUrl('shared/versions.js'));
-const BOOT_VERSION = process.env.ASH_GAME_VERSION || 'act3autochess@V3_1';
+const { LOBBY_DEFAULT_VERSION, officialModeId, versionOfData } = await import(modUrl('shared/versions.js'));
+const BOOT_VERSION = process.env.ASH_GAME_VERSION || LOBBY_DEFAULT_VERSION;
 const bootData = getVersionData(BOOT_VERSION, { log: SILENT_LOG });
 setData(bootData);
 rememberOfficialBounds(bootData);
@@ -49,7 +49,7 @@ const { PHASE } = await import(modUrl('shared/constants.js'));
 const { dirVec, rotateOffset, normDir } = await import(modUrl('server/sim/dir.js'));
 const { meleeOnHighGround } = await import(modUrl('shared/highGround.js'));
 const { attackRangeGrid, loadoutRecord } = await import(modUrl('shared/loadoutRecord.js'));
-const { SURROGATE_BIN_BYTES, encodeSurrogateBattle } = await import('./surrogate_bridge.mjs');
+const { SURROGATE_BIN_BYTES, applyBotPresets, encodeSurrogateBattle } = await import('./surrogate_bridge.mjs');
 
 // ---- Canonical v4 Tactical Constants (must match ash_core/tactical_schema.py bit-for-bit) ----
 const GLOBAL_DIM = 64;
@@ -68,6 +68,9 @@ const NUM_UNITS = NUM_PLACE_UNITS + NUM_EQUIP; // 23
 const UNIT_FEAT_DIM = 44;
 const MAX_UNIT_ITEMS = 4;
 const NUM_CHOICES = 64;
+// A level IV+ shop can have five chess plus an item. Keep all old BUY indices and
+// use the last choice in prep for that sixth physical slot.
+const EXTRA_SHOP_CHOICE = NUM_CHOICES - 1;
 const CHOICE_FEAT_DIM = 24;
 const NUM_TEAMMATES = 3;
 const TEAMMATE_FEAT_DIM = 24;
@@ -367,7 +370,6 @@ function seatStateKey(ps) {
 
 function shopSnapshotKey(own) {
   const slots = (own?.shop?.slots || [])
-    .slice(0, NUM_SHOP)
     .map((s) => (s ? `${s.id}:${s.sold ? 1 : 0}:${s.frozen ? 1 : 0}` : '_'))
     .join(',');
   return `${match?.round || 0}:${slots}`;
@@ -796,10 +798,8 @@ function buildTacticalObservation(pid, kind, mObj = match) {
   const roundIndex = Math.max(1, Number(mObj.round || 1));
   const bossRound = Math.max(1, Number(gd.bossRound || 14));
   const isBossRound = roundIndex >= bossRound;
-  const bossSide = isBossRound && typeof mObj.bossGroupOf === 'function'
-    ? (mObj.bossGroupOf(ps)?.players?.[1] === pid ? 'R' : 'L')
-    : 'L';
-  const deployField = isBossRound ? (bossSide === 'R' ? 'bossR' : 'bossL') : 'normal';
+  const deployField = mObj.deployFieldOf(ps);
+  const bossSide = deployField === 'bossR' ? 'R' : 'L';
   const deployMap = ps.deployMap();
 
   // Stable bench(0..9), board(10..17), equip(18..22) slot arrays
@@ -861,6 +861,9 @@ function buildTacticalObservation(pid, kind, mObj = match) {
       for (let i = 0; i < optionActions.length; i++) primaryMask[PICK_OPTION_BASE + i] = 1;
     }
     if (canPrepAct && optionActions.length === 0) {
+      if (actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === NUM_SHOP)) {
+        primaryMask[PICK_OPTION_BASE + EXTRA_SHOP_CHOICE] = 1;
+      }
       // Shop buy / refresh / upgrade / freeze
       for (let slot = 0; slot < NUM_SHOP; slot++) {
         const s = own.shop?.slots?.[slot];
@@ -1246,7 +1249,7 @@ function buildTacticalObservation(pid, kind, mObj = match) {
     const airHit = hitsFlyRec(rec);
     const golden = Boolean(rec?.isGolden);
 
-    const itemsArr = Array.isArray(p.items) ? p.items.slice(0, MAX_UNIT_ITEMS) : [];
+    const itemsArr = Array.isArray(p.items) ? p.items : [];
     let itemAtk = 0;
     let itemHp = 0;
     let itemAspd = 0;
@@ -1256,7 +1259,7 @@ function buildTacticalObservation(pid, kind, mObj = match) {
     const hashedItems = [0, 0, 0, 0];
     for (let k = 0; k < itemsArr.length; k++) {
       const itId = typeof itemsArr[k] === 'string' ? itemsArr[k] : itemsArr[k]?.id || '';
-      hashedItems[k] = entityIdBucket(itId);
+      if (k < MAX_UNIT_ITEMS) hashedItems[k] = entityIdBucket(itId);
       const irec = gd.item(itId);
       const ibb = irec?.stats || irec?.bb || {};
       itemAtk += Number(ibb.atk || ibb.ATK || 0);
@@ -1290,7 +1293,7 @@ function buildTacticalObservation(pid, kind, mObj = match) {
 
     const bonds = rec?.bonds || [];
     const bondHits = bonds.reduce((acc, bId) => acc + Number(ownedBondMap.get(bId)?.count || 0), 0);
-    const maxSlots = base === 'chess_char_5_22_a' || p.id === 'chess_char_5_22_a' ? 4.0 : 2.0;
+    const maxSlots = gd.equipSlots(p.id);
 
     unitTokens.push([
       1.0,
@@ -1495,6 +1498,18 @@ function buildTacticalObservation(pid, kind, mObj = match) {
   const choiceMask = [];
   for (let i = 0; i < NUM_CHOICES; i++) {
     const act = optionActions[i];
+    const extra = i === EXTRA_SHOP_CHOICE && kind === 'prep' && !optionActions.length && own.shop?.slots?.[NUM_SHOP];
+    if (extra && !extra.sold) {
+      const token = new Array(CHOICE_FEAT_DIM).fill(0);
+      token[0] = 1;
+      token[10] = extra.price / 10;
+      token[11] = (gd.item(extra.id)?.tier || 1) / 6;
+      token[18] = primaryMask[PICK_OPTION_BASE + i];
+      choiceTokens.push(token);
+      choiceIds.push(entityIdBucket(extra.id));
+      choiceMask.push(1);
+      continue;
+    }
     if (!act) {
       choiceTokens.push(new Array(CHOICE_FEAT_DIM).fill(0.0));
       choiceIds.push(0);
@@ -1892,10 +1907,10 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
         break;
       }
     }
-    if (!ps.tempEmpty && typeof ps.resolveTemp === 'function') {
+    if (ps.tempBlocksReady) {
       ps.resolveTemp();
     }
-    if (!ps.tempEmpty && typeof ps.tempPieces === 'function') {
+    if (ps.tempBlocksReady) {
       for (const p of ps.tempPieces()) {
         if (!p) continue;
         const slot = typeof ps.handSlot === 'function' ? ps.handSlot(p.kind) : -1;
@@ -1912,6 +1927,10 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
     return match.handle(pid, { t: 'g.ready', ready: true });
   }
   if (primary >= PICK_OPTION_BASE && primary < NUM_PRIMARY) {
+    if (kind === 'prep' && primary === PICK_OPTION_BASE + EXTRA_SHOP_CHOICE &&
+        !meta.options.length && meta.primaryMask[primary]) {
+      return match.handle(pid, { t: 'g.buy', slot: NUM_SHOP });
+    }
     const opt = meta?.options?.[primary - PICK_OPTION_BASE];
     if (!opt?.intent) return { ok: false, error: 'NO_OPTION' };
     return match.handle(pid, opt.intent);
@@ -2179,7 +2198,7 @@ function handleReset(msg) {
   pausedStepCtx = null;
 
   currentModeCfg = msg.mode || {};
-  const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
+  const gameVersion = currentModeCfg.game_version || BOOT_VERSION;
   const fmt = String(currentModeCfg.match_format || 'alliance');
   const isAlliance = fmt === 'alliance';
   const roomMode = isAlliance ? 'coop' : 'solo';
@@ -2191,7 +2210,7 @@ function handleReset(msg) {
   const targetSurrogateProb = Math.max(0.0, Math.min(1.0, Number(msg.surrogate_prob ?? 0.0)));
   const targetCollectAudit = Boolean(msg.collect_audit);
   const targetBotRehearsal = Math.max(0, Number(msg.bot_rehearsal ?? 0));
-  const requestedStartRound = Math.max(1, Math.min(14, Math.trunc(Number(msg.start_round ?? 1))));
+  const requestedStartRound = Math.max(1, Math.min(14, Math.trunc(Number(msg.start_round ?? (msg.endgame_sandbox ? 11 : 1)))));
   surrogateProb = targetSurrogateProb;
   surrogateRng = makeRng(seed * 747796405 + 2891336453);
   collectAudit = targetCollectAudit;
@@ -2274,6 +2293,7 @@ function handleReset(msg) {
         summary = s;
       },
     });
+    applyBotPresets(match, seats);
     match.start();
   };
 
@@ -2301,7 +2321,8 @@ function handleReset(msg) {
         if (aliveControlled.length > 0) {
           for (const cid of aliveControlled) {
             const ps = match.players.get(cid);
-            match.acceptAiHandover(cid, `RL4-${ps.seat}`);
+            const result = match.acceptAiHandover(cid, `RL4-${ps.seat}`);
+            if (!result.ok) throw new Error(`AI handover failed for ${cid}: ${result.error}`);
           }
           match.botRehearsal = targetBotRehearsal;
           actualStartRound = Number(match.round || requestedStartRound);
@@ -2394,7 +2415,8 @@ function mapBotIntentToTacticalTuple(pid, kind, intent, meta) {
   const t = intent?.t;
   if (!t || !meta) return null;
   if (t === 'g.buy' && Number.isInteger(intent.slot)) {
-    const p = BUY_BASE + intent.slot;
+    if (intent.slot < 0 || intent.slot > NUM_SHOP) return null;
+    const p = intent.slot === NUM_SHOP ? PICK_OPTION_BASE + EXTRA_SHOP_CHOICE : BUY_BASE + intent.slot;
     return meta.primaryMask[p] ? [p, 0, 0] : null;
   }
   if (t === 'g.refresh') return meta.primaryMask[REFRESH] ? [REFRESH, 0, 0] : null;
@@ -2486,7 +2508,7 @@ function handleCollectTacticalBcEpisode(msg) {
   collectAudit = false;
   waitFullMatch = false;
 
-  const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
+  const gameVersion = currentModeCfg.game_version || BOOT_VERSION;
   const fmt = String(currentModeCfg.match_format || 'alliance');
   const isAlliance = fmt === 'alliance';
   const roomMode = isAlliance ? 'coop' : 'solo';
@@ -2662,6 +2684,7 @@ function handleCollectTacticalBcEpisode(msg) {
     },
   });
 
+  applyBotPresets(match, seats);
   // Intercept every atomic PlayerState action called by bot.js (including ps.move & ps.equip!)
   for (const seatObj of seats) {
     const pid = seatObj.playerId;

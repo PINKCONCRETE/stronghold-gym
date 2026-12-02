@@ -171,7 +171,7 @@ def test_v3_1_data_singleton_and_async_multi_env_rollout() -> None:
     try:
         obs_list, infos = vec.reset_all()
         assert len(obs_list) == 2
-        assert all(i.get("data_singleton_version") == "act3autochess@V3_1" for i in infos)
+        assert all(i.get("data_singleton_version") == "act3autochess@V3_1_1" for i in infos)
         acts = [int(np.flatnonzero(o["action_mask"] > 0)[0]) for o in obs_list]
         vec.submit_actions([0, 1], acts)
         ready_ids, next_obs, rewards, dones, _ = vec.recv_ready(wait_all=True)

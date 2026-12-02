@@ -17,13 +17,31 @@ const modUrl = (rel) => pathToFileURL(path.join(SP_ROOT, rel)).href;
 const { FIELD, fieldTile, legalTiles, tileKey, parseKey } = await import(
   modUrl('server/match/board.js')
 );
-const { fieldModel, faRehearsalTicks } = await import(modUrl('server/match/bot.js'));
+const { fieldModel } = await import(modUrl('server/match/bot.js'));
 const { runHeadless } = await import(modUrl('server/match/fields.js'));
 const { Battle } = await import(modUrl('server/sim/Battle.js'));
 const { SharedBossPool } = await import(modUrl('server/match/finalAssault.js'));
 const { DIRS, dirVec, rotateOffset, normDir } = await import(modUrl('server/sim/dir.js'));
 const { meleeOnHighGround } = await import(modUrl('shared/highGround.js'));
 const { attackRangeGrid, loadoutRecord } = await import(modUrl('shared/loadoutRecord.js'));
+const { checkLoadout } = await import(modUrl('shared/protocol.js'));
+
+// Upstream reads lobby loadouts only for human seats. Collectors and sandbox warm-ups
+// start with bots, so install their requested presets before any stock or shop is drawn.
+export function applyBotPresets(match, seats) {
+  for (const seat of seats) {
+    if (!seat.isBot) continue;
+    const ps = match.players.get(seat.playerId);
+    if (seat.loadout) {
+      const checked = checkLoadout(seat.loadout, (id) => ps.gd.chess(id));
+      if (!checked.ok) throw new Error(checked.detail);
+      ps.loadout = Object.freeze(checked.loadout);
+    }
+    if (seat.diy && !ps.setDiy(seat.diy, { allowBot: true })) {
+      throw new Error(`Invalid DIY roster for ${seat.playerId}`);
+    }
+  }
+}
 
 export const SURROGATE_GLOBAL_DIM = 32;
 export const SURROGATE_NUM_GLOBAL_IDS = 4;
@@ -438,7 +456,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
     const airHit = hitsFlyRec(rec);
     const golden = Boolean(rec?.isGolden);
 
-    const itemIdsRaw = Array.isArray(u.items) ? u.items.slice(0, SURROGATE_MAX_UNIT_ITEMS) : [];
+    const itemIdsRaw = Array.isArray(u.items) ? u.items : [];
     let itemAtk = 0;
     let itemHp = 0;
     let itemAspd = 0;
@@ -448,7 +466,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
     const hashedItems = [0, 0, 0, 0];
     for (let k = 0; k < itemIdsRaw.length; k++) {
       const itId = typeof itemIdsRaw[k] === 'string' ? itemIdsRaw[k] : itemIdsRaw[k]?.id || '';
-      hashedItems[k] = entityIdBucket(itId);
+      if (k < SURROGATE_MAX_UNIT_ITEMS) hashedItems[k] = entityIdBucket(itId);
       const irec = gd.item(itId);
       const ibb = irec?.stats || irec?.bb || {};
       itemAtk += Number(ibb.atk || ibb.ATK || 0);
@@ -484,7 +502,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
 
     const bonds = rec?.bonds || [];
     const bondHits = bonds.reduce((acc, bId) => acc + Number(ownedBondMap.get(bId)?.count || 0), 0);
-    const maxSlots = base === 'chess_char_5_22_a' || rawId === 'chess_char_5_22_a' ? 4.0 : 2.0;
+    const maxSlots = gd.equipSlots(rawId);
 
     boardTokens.push([
       1.0,
@@ -953,6 +971,7 @@ export function collectSurrogateEpisode({
   const samples = []; // { obsBin, targets, meta }
   let pairSeq = (seed & 0x7fff) * 256;
   let matchRef = null;
+  let captureErrors = 0;
 
   class SurrogateCaptureBattle extends Battle {
     constructor(opts = {}) {
@@ -974,7 +993,7 @@ export function collectSurrogateEpisode({
             const obsBin = encodeSurrogateBattle(matchRef, ps, opts, pIn);
             this._preEncoded.push({ j, playerId: pIn.playerId, pIn, ps, obsBin, isBoss });
           } catch {
-            // Skip malformed edge case without crashing collector
+            captureErrors++;
           }
         }
       }
@@ -1002,7 +1021,7 @@ export function collectSurrogateEpisode({
           for (let pk = 0; pk < nPert; pk++) {
             if (samples.length >= maxSamplesPerEpisode) break;
             const kind = 1 + Math.floor(rng() * 5); // 1..5
-            const pMut = perturbPlayerInput(matchRef.gd, item.ps, item.pIn, kind, rng);
+            const pMut = perturbPlayerInput(item.ps.gd, item.ps, item.pIn, kind, rng);
             if (!pMut) continue;
             try {
               const pPlayers = (this._captureOpts.players || []).map((pl, idx) =>
@@ -1024,9 +1043,13 @@ export function collectSurrogateEpisode({
               const pertObsBin = encodeSurrogateBattle(matchRef, item.ps, pertOpts, pMut);
               const pertBattle = new Battle(pertOpts);
               pertBattle.dt = this.dt;
-              const maxTicks = item.isBoss ? faRehearsalTicks(matchRef) : 7200;
-              runHeadless(pertBattle, { maxTicks });
-              const pRes = pertBattle.result();
+              const { result: pRes, crashed } = runHeadless(pertBattle, {
+                players: pPlayers.map((p) => p.playerId),
+              });
+              if (crashed || pRes.synthetic || pRes.errors) {
+                captureErrors += Math.max(1, Number(pRes.errors) || 0);
+                continue;
+              }
               const pPp = pRes?.perPlayer?.[item.playerId];
               if (pPp && !pRes?.synthetic) {
                 samples.push({
@@ -1036,7 +1059,7 @@ export function collectSurrogateEpisode({
                 });
               }
             } catch {
-              // Ignore rare illegal perturbation
+              captureErrors++;
             }
           }
         }
@@ -1083,17 +1106,20 @@ export function collectSurrogateEpisode({
     },
   });
 
+  applyBotPresets(matchRef, seats);
   matchRef.start();
   let guard = 0;
   while (!epSummary && guard++ < 800000 && matchRef.sched.runNext()) {
     // Advance full bot episode
   }
 
-  const simErrors = Number(matchRef.simErrors || 0);
+  const simErrors = matchRef.simErrors + captureErrors;
+  const matchErrors = matchRef.errorCount;
   const victory = Boolean(epSummary?.victory);
   const roundsPassed = Number(epSummary?.roundsPassed || matchRef.round || 0);
   matchRef.dispose();
   matchRef = null;
+  if (!epSummary) throw new Error('Surrogate episode ended without a match summary');
 
   const n = samples.length;
   const binPayload = n > 0 ? Buffer.concat(samples.map((s) => s.obsBin)) : null;
@@ -1110,6 +1136,7 @@ export function collectSurrogateEpisode({
     victory,
     rounds_passed: roundsPassed,
     sim_errors: simErrors,
+    match_errors: matchErrors,
     total_samples: n,
     bin_obs_bytes: n * SURROGATE_BIN_BYTES,
     targets: targetsFlat,

@@ -12,7 +12,7 @@ from gymnasium import spaces
 from numpy.typing import NDArray
 
 from ash_core.actions import NUM_RICH_ACTIONS
-from ash_core.config import ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_sim.backend import NodeIpcBackend
 from ash_sim.rich_env import build_rich_obs_space, pack_response_obs
 
@@ -177,7 +177,7 @@ class AsyncSelfPlayVecEnv:
         num_envs: int,
         spec_factory: Callable[[int, int], SelfPlayMatchSpec],
         *,
-        game_version: str = "act3autochess@V3_1",
+        game_version: str = DEFAULT_GAME_VERSION,
         base_seed: int = 1,
         fast_obs: bool = True,
         binary_obs: bool | None = None,

@@ -26,7 +26,7 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from ash_core.config import ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_core.surrogate_schema import (
     SURROGATE_BIN_BYTES,
     SURROGATE_META_DIM,
@@ -48,7 +48,7 @@ class TacticalNodeBackend:
         self,
         *,
         node_bin: str | None = None,
-        game_version: str = "act3autochess@V3_1",
+        game_version: str = DEFAULT_GAME_VERSION,
     ) -> None:
         self._node_bin = node_bin or shutil.which("node") or "node"
         self._game_version = game_version
@@ -86,6 +86,11 @@ class TacticalNodeBackend:
         return buf
 
     def rpc_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Upstream binds kits and sim data at import time, once per Node process.
+        game_version = payload.get("mode", {}).get("game_version", self._game_version)
+        if game_version != self._game_version:
+            self.close()
+            self._game_version = game_version
         proc = self._ensure_started()
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -226,7 +231,8 @@ class StrongholdTacticalEnv:
         band_explore_prob: float = 0.0,
         band_explore_k: int = 6,
         wait_full_match: bool = False,
-        start_round: int = 1,
+        start_round: int | None = None,
+        endgame_sandbox: bool = False,
     ) -> None:
         self._mode = mode or ModeConfig()
         self._seats = tuple(controlled_seats)
@@ -238,7 +244,9 @@ class StrongholdTacticalEnv:
         self._band_explore_prob = band_explore_prob
         self._band_explore_k = band_explore_k
         self._wait_full_match = wait_full_match
-        self._start_round = max(1, int(start_round))
+        self._start_round = max(
+            1, start_round if start_round is not None else (11 if endgame_sandbox else 1)
+        )
         self._backend = TacticalNodeBackend(game_version=self._mode.game_version)
 
     def reset(self, seed: int = 0) -> tuple[NDArray[np.uint8], int, dict[str, Any]]:
@@ -329,7 +337,7 @@ class AsyncTacticalVecEnv:
         num_envs: int,
         spec_factory: Callable[[int, int], TacticalMatchSpec],
         *,
-        game_version: str = "act3autochess@V3_1",
+        game_version: str = DEFAULT_GAME_VERSION,
         base_seed: int = 1,
         surrogate_server: SurrogatePredictor | None = None,
         audit_buffer: OnlineAuditBuffer | None = None,
@@ -398,9 +406,7 @@ class AsyncTacticalVecEnv:
         seeds = [self._next_seed() for _ in range(self.num_envs)]
         return list(self._pool.map(lambda p: self._reset_worker(p[0], p[1]), enumerate(seeds)))
 
-    def _step_one(
-        self, idx: int, primary: int, arg_slot: int, arg_dir: int
-    ) -> TacticalStepResult:
+    def _step_one(self, idx: int, primary: int, arg_slot: int, arg_dir: int) -> TacticalStepResult:
         prev_spec = self._specs[idx]
         assert prev_spec is not None
         acting_seat = self._active_seat[idx]
@@ -423,9 +429,7 @@ class AsyncTacticalVecEnv:
 
         if terminated:
             final_info = dict(info)
-            _, next_seat, new_obs, reset_info, new_spec = self._reset_worker(
-                idx, self._next_seed()
-            )
+            _, next_seat, new_obs, reset_info, new_spec = self._reset_worker(idx, self._next_seed())
             reset_info["final_info"] = final_info
             return TacticalStepResult(
                 env_idx=idx,
@@ -464,9 +468,7 @@ class AsyncTacticalVecEnv:
     ) -> None:
         for pos, env_idx in enumerate(env_indices):
             a = actions_3[pos]
-            fut = self._pool.submit(
-                self._step_one, int(env_idx), int(a[0]), int(a[1]), int(a[2])
-            )
+            fut = self._pool.submit(self._step_one, int(env_idx), int(a[0]), int(a[1]), int(a[2]))
             self._pending[fut] = int(env_idx)
 
     def recv_ready(

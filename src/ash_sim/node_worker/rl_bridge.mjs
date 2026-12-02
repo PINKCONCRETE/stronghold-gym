@@ -30,8 +30,8 @@ const SILENT_LOG = { info() {}, debug() {}, warn() {}, error() {} };
 // without setData() first, act3autochess@V3_1 matches silently fall back to act2autochess kits.
 const { getData, getVersionData, setData } = await import(modUrl('server/data.js'));
 const { rememberOfficialBounds } = await import(modUrl('shared/plugins/officialBounds.js'));
-const { officialModeId, versionOfData } = await import(modUrl('shared/versions.js'));
-const BOOT_VERSION = process.env.ASH_GAME_VERSION || 'act3autochess@V3_1';
+const { LOBBY_DEFAULT_VERSION, officialModeId, versionOfData } = await import(modUrl('shared/versions.js'));
+const BOOT_VERSION = process.env.ASH_GAME_VERSION || LOBBY_DEFAULT_VERSION;
 const bootData = getVersionData(BOOT_VERSION, { log: SILENT_LOG });
 setData(bootData);
 rememberOfficialBounds(bootData);
@@ -55,6 +55,7 @@ const { diySlot } = await import(modUrl('shared/diy.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 const {
   SURROGATE_BIN_BYTES,
+  applyBotPresets,
   collectSurrogateEpisode,
   encodeSurrogateBattle,
 } = await import('./surrogate_bridge.mjs');
@@ -84,6 +85,7 @@ const MAX_BATTLE_HANDLER_ERRORS = 200;
 const NUM_BOND_SLOTS = 26;
 const NUM_SHOP_SLOTS = 5;
 const NUM_CHOICE_SLOTS = 64;
+const EXTRA_SHOP_CHOICE = NUM_CHOICE_SLOTS - 1;
 const NUM_TEAMMATE_SLOTS = 3;
 const NUM_RICH_ACTIONS = 107;
 const ENTITY_VOCAB_SIZE = 2048;
@@ -568,7 +570,6 @@ function layoutRosterKey(ps) {
 
 function shopFreezeKey(own) {
   const slots = (own?.shop?.slots || [])
-    .slice(0, NUM_SHOP_SLOTS)
     .map((s) => (s ? `${s.id}:${s.sold ? 1 : 0}` : '_'));
   return `${match?.round || 0}:${slots.join(',')}`;
 }
@@ -764,6 +765,9 @@ function buildRichObservation(pid, kind) {
   // ---- Rich 107-action mask ----
   const richMask = new Array(NUM_RICH_ACTIONS).fill(0);
   if (allowPrepEdit) {
+    if (!optionActions.length && actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === NUM_SHOP_SLOTS)) {
+      richMask[ACTION_PICK_OPTION_BASE + EXTRA_SHOP_CHOICE] = 1;
+    }
     for (let slot = 0; slot < NUM_SHOP_SLOTS; slot++) {
       if (actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === slot)) {
         richMask[slot] = 1;
@@ -849,7 +853,7 @@ function buildRichObservation(pid, kind) {
   }
 
   // ---- Structured StrongholdState ----
-  const shopSlots = (own.shop?.slots || []).slice(0, 5).map((s, idx) => ({
+  const shopSlots = (own.shop?.slots || []).map((s, idx) => ({
     slot_index: idx,
     entity_id: s?.id ?? null,
     is_equipment: s?.kind === 'item',
@@ -866,7 +870,7 @@ function buildRichObservation(pid, kind) {
     tile_x: deployed && Number.isInteger(p.col) ? p.col : null,
     tile_y: deployed && Number.isInteger(p.row) ? p.row : null,
     direction: deployed && p.dir ? DIR_MAP[String(p.dir).toUpperCase()] || 'right' : null,
-    equipment_ids: (p.items || []).slice(0, 2).map((it) => String(it.id)),
+    equipment_ids: (p.items || []).map((it) => String(it.id)),
   });
 
   const benchUnits = (own.hand || []).filter((p) => p && p.kind === 'chess').map((p) => toOp(p, false));
@@ -1263,6 +1267,18 @@ function buildRichObservation(pid, kind) {
   const choiceMask = [];
   for (let i = 0; i < NUM_CHOICE_SLOTS; i++) {
     const act = optionActions[i];
+    const extra = i === EXTRA_SHOP_CHOICE && kind === 'prep' && !optionActions.length && own.shop?.slots?.[NUM_SHOP_SLOTS];
+    if (extra && !extra.sold) {
+      const token = new Array(24).fill(0);
+      token[0] = token[14] = 1;
+      token[10] = extra.price / 10;
+      token[11] = (match.gd.item(extra.id)?.tier || 1) / 6;
+      token[23] = richMask[ACTION_PICK_OPTION_BASE + i];
+      choiceTokens.push(token);
+      choiceIds.push(entityIdBucket(extra.id));
+      choiceMask.push(1);
+      continue;
+    }
     if (!act) {
       choiceTokens.push(new Array(24).fill(0.0));
       choiceIds.push(0);
@@ -1653,6 +1669,9 @@ function executeRichAction(pid, actionId) {
   }
   if (actionId >= ACTION_PICK_OPTION_BASE && actionId < NUM_RICH_ACTIONS) {
     const options = buildOptionIntents(kind, actions);
+    if (kind === 'prep' && !options.length && actionId === ACTION_PICK_OPTION_BASE + EXTRA_SHOP_CHOICE) {
+      return match.handle(pid, { t: 'g.buy', slot: NUM_SHOP_SLOTS });
+    }
     const chosen = options[actionId - ACTION_PICK_OPTION_BASE];
     if (!chosen) return { ok: false, error: 'INVALID_OPTION' };
     return match.handle(pid, chosen.intent);
@@ -1729,7 +1748,7 @@ function handleReset(msg) {
   battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
-  const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
+  const gameVersion = currentModeCfg.game_version || BOOT_VERSION;
   const fmt = String(currentModeCfg.match_format || 'alliance');
   const isAlliance = fmt === 'alliance';
   const roomMode = isAlliance ? 'coop' : 'solo';
@@ -2123,7 +2142,7 @@ function handleCollectBcEpisode(msg) {
   battleTickLog = [];
 
   currentModeCfg = msg.mode || {};
-  const gameVersion = currentModeCfg.game_version || 'act3autochess@V3_1';
+  const gameVersion = currentModeCfg.game_version || BOOT_VERSION;
   const fmt = String(currentModeCfg.match_format || 'alliance');
   const isAlliance = fmt === 'alliance';
   const roomMode = isAlliance ? 'coop' : 'solo';
@@ -2331,14 +2350,15 @@ function handleCollectBcEpisode(msg) {
     },
   });
 
+  applyBotPresets(match, seats);
   // Intercept PlayerState action methods on every seat before match.start()
   for (const pid of controlledIds) {
     const ps = match.players.get(pid);
     if (!ps) continue;
     const origBuy = ps.buy.bind(ps);
     ps.buy = (slot) => {
-      if (match.phase === PHASE.PREP && slot >= 0 && slot < NUM_SHOP_SLOTS) {
-        recordStep(pid, 'prep', Number(slot));
+      if (match.phase === PHASE.PREP && slot >= 0 && slot <= NUM_SHOP_SLOTS) {
+        recordStep(pid, 'prep', slot === NUM_SHOP_SLOTS ? ACTION_PICK_OPTION_BASE + EXTRA_SHOP_CHOICE : Number(slot));
       }
       return origBuy(slot);
     };
@@ -2546,7 +2566,7 @@ function handleCollectSurrogateEpisode(msg) {
   }
   summary = null;
   const modeCfg = msg.mode || {};
-  const gameVersion = modeCfg.game_version || 'act3autochess@V3_1';
+  const gameVersion = modeCfg.game_version || BOOT_VERSION;
   const fmt = String(modeCfg.match_format || 'alliance');
   const isAlliance = fmt === 'alliance';
   const roomMode = isAlliance ? 'coop' : 'solo';

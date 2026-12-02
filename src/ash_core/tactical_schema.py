@@ -74,6 +74,7 @@ TACTICAL_PLACE_BASE = 37
 TACTICAL_RETREAT_BASE = 55
 TACTICAL_READY = 63
 TACTICAL_PICK_OPTION_BASE = 64
+TACTICAL_EXTRA_SHOP = TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES - 1
 TACTICAL_NUM_PRIMARY = 128
 
 TACTICAL_DIRS: tuple[str, ...] = ("RIGHT", "UP", "DOWN", "LEFT")
@@ -159,6 +160,61 @@ def describe_tactical_action(primary: int, arg_slot: int = 0, arg_dir: int = 0) 
     if TACTICAL_PICK_OPTION_BASE <= primary < TACTICAL_NUM_PRIMARY:
         return f"pick_option_{primary - TACTICAL_PICK_OPTION_BASE}"
     return f"unknown_{primary}"
+
+
+def pack_tactical_binary_obs(obs: dict[str, torch.Tensor]) -> bytes:
+    """Pack one live encoder observation in the Node collector's little-endian field order."""
+    sections = (
+        (
+            "<f4",
+            (
+                "global_vec",
+                "tile_tokens",
+                "bond_tokens",
+                "shop_tokens",
+                "unit_tokens",
+                "choice_tokens",
+                "teammate_tokens",
+                "wave_tokens",
+            ),
+        ),
+        (
+            "<i4",
+            (
+                "global_ids",
+                "tile_ids",
+                "bond_ids",
+                "shop_ids",
+                "unit_ids",
+                "unit_item_ids",
+                "choice_ids",
+                "teammate_ids",
+                "wave_ids",
+            ),
+        ),
+        (
+            "i1",
+            (
+                "bond_mask",
+                "shop_mask",
+                "unit_mask",
+                "choice_mask",
+                "teammate_mask",
+                "wave_mask",
+                "primary_mask",
+                "place_tile_mask",
+                "equip_target_mask",
+            ),
+        ),
+    )
+    raw = b"".join(
+        obs[name].detach().cpu().numpy().astype(dtype, copy=False).tobytes()
+        for dtype, names in sections
+        for name in names
+    )
+    if len(raw) != TACTICAL_BIN_BYTES:
+        raise ValueError(f"Expected one tactical observation ({TACTICAL_BIN_BYTES} bytes)")
+    return raw
 
 
 def unpack_tactical_binary_batch(
@@ -254,9 +310,7 @@ def unpack_tactical_binary_batch(
         "teammate_tokens": t_f32[:, o_mate_f:o_wave_f].view(
             bsz, TACTICAL_NUM_TEAMMATES, TACTICAL_TEAMMATE_FEAT_DIM
         ),
-        "wave_tokens": t_f32[:, o_wave_f:].view(
-            bsz, TACTICAL_NUM_WAVES, TACTICAL_WAVE_FEAT_DIM
-        ),
+        "wave_tokens": t_f32[:, o_wave_f:].view(bsz, TACTICAL_NUM_WAVES, TACTICAL_WAVE_FEAT_DIM),
         "global_ids": t_ids[:, :o_tile_i],
         "tile_ids": t_ids[:, o_tile_i:o_bond_i],
         "bond_ids": t_ids[:, o_bond_i:o_shop_i],

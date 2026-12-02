@@ -1,4 +1,4 @@
-"""Meta skill/module loadouts and 12-slot DIY outer-aid presets for act3autochess@V3_1.
+"""Meta skill/module loadouts and 12-slot DIY outer-aid presets for Regulation.
 
 References:
   - Official Stronghold-Protocol: Regulation (`act3autochess@V3_1`) `backups.json` DIY slots
@@ -123,19 +123,43 @@ META_V3_1_DIY_PICKS: dict[str, dict[str, Any]] = {
 LOADOUT_PRESETS: dict[str, dict[str, dict[str, Any]]] = {
     "default": {},
     "meta_v3_1": META_V3_1_LOADOUT,
+    "meta_v3_1_1": {
+        **META_V3_1_LOADOUT,
+        "chess_char_1_20_a": {"skill": 1, "module": "uniequip_002_caledo"},  # 镜匠
+        "chess_char_2_24_a": {"skill": 1, "module": "uniequip_002_bdhkgt"},  # 截云
+        "chess_char_3_27_a": {"skill": 1, "module": "uniequip_002_swire"},  # 诗怀雅
+    },
 }
 
 DIY_PRESETS: dict[str, dict[str, dict[str, Any]]] = {
     "none": {},
     "meta_v3_1": META_V3_1_DIY_PICKS,
+    "meta_v3_1_1": {
+        **META_V3_1_DIY_PICKS,
+        "chess_char_6_diy5_a": {
+            "charId": "char_4152_morphs",  # 莫菲丝 and her summon 卡尔顿
+            "skillIndex": 2,
+            "uniEquipId": "uniequip_002_morphs",
+        },
+    },
 }
+
+
+def _version_preset(preset: str, game_version: str | None, empty: str) -> str:
+    if game_version is None or preset not in {"meta_v3_1", "meta_v3_1_1"}:
+        return preset
+    return {"act3autochess@V3_1": "meta_v3_1", "act3autochess@V3_1_1": "meta_v3_1_1"}.get(
+        game_version, empty
+    )
 
 
 def resolve_loadout_config(
     preset: str = "default",
     overrides: dict[str, dict[str, Any]] | None = None,
+    game_version: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Resolve named loadout preset merged with optional per-operator overrides."""
+    preset = _version_preset(preset, game_version, "default")
     if preset not in LOADOUT_PRESETS:
         msg = f"Unknown loadout_preset '{preset}'. Choose from {sorted(LOADOUT_PRESETS)}."
         raise ValueError(msg)
@@ -149,8 +173,10 @@ def resolve_loadout_config(
 def resolve_diy_config(
     preset: str = "none",
     overrides: dict[str, dict[str, Any]] | None = None,
+    game_version: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Resolve named DIY outer-aid preset merged with optional per-slot overrides."""
+    preset = _version_preset(preset, game_version, "none")
     if preset not in DIY_PRESETS:
         msg = f"Unknown diy_preset '{preset}'. Choose from {sorted(DIY_PRESETS)}."
         raise ValueError(msg)

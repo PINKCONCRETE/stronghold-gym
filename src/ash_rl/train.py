@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -70,7 +71,7 @@ def main_train(argv: list[str] | None = None) -> None:
         prog="ash-train",
         description="Train Pointer Entity Transformer Masked PPO (RTX 4060 -> 4x B20Z 4B).",
     )
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--difficulty", default="ultimate", choices=[d.value for d in DifficultyMode]
     )
@@ -93,13 +94,13 @@ def main_train(argv: list[str] | None = None) -> None:
         "--loadout-preset",
         default="default",
         choices=sorted(LOADOUT_PRESETS.keys()),
-        help="Skill/module preset: 'default' or 'meta_v3_1' (weishu/PRTS meta skills).",
+        help="Skill/module preset: 'default' or a versioned meta preset (weishu/PRTS meta skills).",
     )
     parser.add_argument(
         "--diy-preset",
         default="none",
         choices=sorted(DIY_PRESETS.keys()),
-        help="Outer-aid DIY roster preset: 'none' or 'meta_v3_1' (12-op roster + RL CUSTOM_CHECK).",
+        help="Select a 12-operator DIY roster for CUSTOM_CHECK or 'none'.",
     )
     parser.add_argument(
         "--model-preset",
@@ -221,7 +222,7 @@ def main_bench(argv: list[str] | None = None) -> None:
         prog="ash-bench",
         description="Benchmark baselines or PPO checkpoints (cross-play & visibility ablations).",
     )
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--difficulty", default="ultimate", choices=[d.value for d in DifficultyMode]
     )

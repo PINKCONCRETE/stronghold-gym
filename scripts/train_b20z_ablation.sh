@@ -24,8 +24,8 @@ LR="1e-4"
 TARGET_KL="0.02"
 DEADLINE_HOURS="6.0"
 TARGET_ULT_WIN="0.75"
-LOADOUT_PRESET="meta_v3_1"
-DIY_PRESET="meta_v3_1"
+LOADOUT_PRESET="meta_v3_1_1"
+DIY_PRESET="meta_v3_1_1"
 GPUS="4"
 START_STAGE="0"
 GRAD_CKPT=""
@@ -92,7 +92,7 @@ run_variant() {
     --nproc_per_node="${gpu_count}" \
     --master_port="${master_port}" \
     -m ash_rl.train \
-    --game-version act3autochess@V3_1 \
+    --game-version act3autochess@V3_1_1 \
     --model-preset "${PRESET}" \
     --teammates mixed \
     --teammate-visibility "${vis}" \

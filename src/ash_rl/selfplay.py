@@ -26,6 +26,7 @@ from torch.distributions import Categorical
 from torch.nn.parallel import DistributedDataParallel
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -1011,7 +1012,7 @@ def main_selfplay(argv: list[str] | None = None) -> None:
         prog="ash-selfplay",
         description="Phase 2: 4-Seat Async League Self-Play DDP PPO Trainer.",
     )
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--difficulty", default="ultimate", choices=[d.value for d in DifficultyMode]
     )

@@ -30,7 +30,7 @@ GPUS="4"
 DEADLINE_HOURS="7"
 MAX_SNAPS="16"
 SAVE_EVERY="100"
-LOADOUT_PRESET="meta_v3_1"
+LOADOUT_PRESET="meta_v3_1_1"
 DIY_PRESET="none"
 COMPILE_FLAG="--compile"
 PARALLEL_ABLATION="1"
@@ -112,7 +112,7 @@ run_variant() {
     --nproc_per_node="${gpu_count}" \
     --master_port="${master_port}" \
     -m ash_rl.selfplay \
-    --game-version act3autochess@V3_1 \
+    --game-version act3autochess@V3_1_1 \
     --model-preset "${PRESET}" \
     --teammate-visibility "${vis}" \
     --loadout-preset "${LOADOUT_PRESET}" \

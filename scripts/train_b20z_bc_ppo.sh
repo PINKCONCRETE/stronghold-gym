@@ -46,7 +46,7 @@ CRITIC_WARMUP="8"
 ENT_COEF="0.004"
 DEADLINE_HOURS="4.5"
 TARGET_ULT_WIN="0.75"
-LOADOUT_PRESET="meta_v3_1"
+LOADOUT_PRESET="meta_v3_1_1"
 DIY_PRESET="none"
 COMPILE_FLAG="--compile"
 OVERLAP_FLAG="--overlap-rollout"
@@ -167,7 +167,7 @@ run_variant() {
     --nproc_per_node="${gpu_count}" \
     --master_port="${master_port_ppo}" \
     -m ash_rl.train \
-    --game-version act3autochess@V3_1 \
+    --game-version act3autochess@V3_1_1 \
     --model-preset "${PRESET}" \
     --resume "${bc_init}" \
     --teammates mixed \

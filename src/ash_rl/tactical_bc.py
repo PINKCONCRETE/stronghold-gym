@@ -28,6 +28,7 @@ from numpy.typing import NDArray
 from torch.nn.parallel import DistributedDataParallel
 
 from ash_core.config import (
+    DEFAULT_GAME_VERSION,
     DifficultyMode,
     MatchFormat,
     ModeConfig,
@@ -65,7 +66,7 @@ class TacticalBCCollectConfig:
     target_samples: int = 400_000
     num_workers: int = 32
     visibility: TeammateVisibility = TeammateVisibility.FULL
-    loadout_preset: str = "meta_v3_1"
+    loadout_preset: str = "meta_v3_1_1"
     diy_preset: str = "none"
     teammates: tuple[str, ...] = ("mixed",)
     bot_rehearsal: int = 2
@@ -75,7 +76,7 @@ class TacticalBCCollectConfig:
     multi_mode: bool = True
     gamma: float = 1.0
     seed_start: int = 80_000
-    game_version: str = "act3autochess@V3_1"
+    game_version: str = DEFAULT_GAME_VERSION
 
 
 @dataclass(frozen=True)
@@ -420,6 +421,24 @@ def _load_tactical_bc_shards(
     )
 
 
+class TacticalBCDataset:
+    """Random access to the raw observation, factorized action and returns in a v4 shard."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.obs, self.actions, self.ret_coop, self.ret_comp = _load_tactical_bc_shards((data_dir,))
+
+    def __len__(self) -> int:
+        return len(self.obs)
+
+    def __getitem__(self, index: int) -> tuple[NDArray[np.uint8], NDArray[np.int64], float, float]:
+        return (
+            self.obs[index],
+            self.actions[index],
+            float(self.ret_coop[index]),
+            float(self.ret_comp[index]),
+        )
+
+
 def _compute_tactical_bc_loss(
     model: StrongholdTacticalPolicy,
     obs: dict[str, torch.Tensor],
@@ -726,7 +745,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
-        "--loadout-preset", default="meta_v3_1", choices=sorted(LOADOUT_PRESETS.keys())
+        "--loadout-preset", default="meta_v3_1_1", choices=sorted(LOADOUT_PRESETS.keys())
     )
     parser.add_argument("--diy-preset", default="none", choices=sorted(DIY_PRESETS.keys()))
     parser.add_argument("--bot-rehearsal", type=int, default=2)
@@ -736,7 +755,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
     parser.add_argument("--ultimate-only", action="store_true")
     parser.add_argument("--gamma", type=float, default=1.0)
     parser.add_argument("--seed-start", type=int, default=80_000)
-    parser.add_argument("--game-version", default="act3autochess@V3_1")
+    parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     args = parser.parse_args(argv)
 
     summary = collect_tactical_bc_dataset(

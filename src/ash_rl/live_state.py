@@ -1,4 +1,4 @@
-"""Live HTTP input schema and read-only V3_1 entity vocabulary."""
+"""Live HTTP input schema and read-only Regulation entity vocabulary."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class _WireModel(BaseModel):
 
 
 class ShopSlot(_WireModel):
-    slot_index: int = Field(ge=0, le=4)
+    slot_index: int = Field(ge=0, le=5)
     entity_id: str | None = None
     is_equipment: bool = False
     cost: Nonnegative = 0
@@ -49,7 +49,7 @@ class Unit(_WireModel):
     tile_x: int | None = None
     tile_y: int | None = None
     direction: Direction | None = None
-    equipment_ids: list[str] = Field(default_factory=list, max_length=4)
+    equipment_ids: list[str] = Field(default_factory=list)
     is_golden: bool = False
     hp_ratio: float | None = Field(default=None, ge=0, le=1)
 
@@ -101,10 +101,27 @@ class StrongholdState(_WireModel):
     def deployed(self) -> int:
         return max(self.deploy_count, len(self.board_units))
 
+    def bench_slots(self) -> dict[int, Unit]:
+        """Occupancy-only recordings identify sparse bench slots as bench-0 … bench-9."""
+        physical = {f"bench-{i}": i for i in range(10)}
+        units = self.bench_units[:10]
+        slots = {physical[u.instance_id]: u for u in units if u.instance_id in physical}
+        for i, unit in enumerate(units):
+            if unit.instance_id not in physical:
+                slot = i if i not in slots else next(j for j in range(10) if j not in slots)
+                slots[slot] = unit
+        return slots
+
 
 class SelectRequest(_WireModel):
     state: StrongholdState
     action_mask: dict[str, bool]
+
+
+class RepositionRequest(_WireModel):
+    state: StrongholdState
+    max_candidates: int = Field(default=256, ge=1, le=512)
+    top_k: int = Field(default=5, ge=1, le=20)
 
 
 def hash_entity_id(entity_id: str | None) -> int:
@@ -135,7 +152,8 @@ class LiveEntity:
 _UNKNOWN = LiveEntity("", "unknown", 0, 0, 1)
 _EMPTY = LiveEntity("", "empty", 0, 0, 0)
 _DATA = Path(__file__).resolve().parents[2] / "third_party" / "stronghold-protocol" / "data"
-_VERSION = Path("versions/act3autochess-v3_1")
+_VERSION = Path("versions/act3autochess-v3_1_1")
+_PREVIOUS_VERSION = Path("versions/act3autochess-v3_1")
 
 
 def _table(path: Path) -> dict[str, Any]:
@@ -148,9 +166,11 @@ class LiveNameCatalog:
 
     def __init__(self, data_root: Path | None = None) -> None:
         root = Path(data_root) if data_root is not None else _DATA
-        if (root / "data" / _VERSION).is_dir():
+        if (root / "data" / "versions").is_dir():
             root = root / "data"
-        directory = root / _VERSION if (root / _VERSION).is_dir() else root
+        directory = next(
+            (root / v for v in (_VERSION, _PREVIOUS_VERSION) if (root / v).is_dir()), root
+        )
         self.ir = load_stronghold_protocol_dir(directory)
         config = _table(directory / "config.json")
         self.modes = config["modes"]
@@ -190,6 +210,20 @@ class LiveNameCatalog:
             ("choices", "choice"),
         ):
             rows = _table(directory / (table + ".json"))
+            if kind == "operator":
+                # A named DIY character has a charId. Its chess slot is chosen by the player.
+                backups = _table(directory / "backups.json")
+                for char_id, name in self.ir.diy_operators.items():
+                    unit = backups["units"].get(char_id)
+                    if unit:
+                        form = unit["forms"].get("2/1/4/0", {})
+                        rows[char_id] = {
+                            **unit,
+                            **form,
+                            "name": name,
+                            "isDiy": True,
+                            "bonds": backups["diy"]["operators"][char_id]["bonds"],
+                        }
             if kind == "choice":
                 rows = {
                     card["effectId"]: card
@@ -232,6 +266,22 @@ class LiveNameCatalog:
                     norm = _name_key(alias)
                     self._aliases.setdefault((kind, norm), ent)
                     self._aliases.setdefault(("", norm), ent)
+        # Preserve historical OCR names without letting a reused chess ID shadow its live owner.
+        previous = directory.with_name(_PREVIOUS_VERSION.name)
+        if directory.name == _VERSION.name and previous.is_dir():
+            for key, rec in _table(previous / "chess.json").items():
+                if rec.get("isGolden") or rec.get("isDiy") or not rec.get("charId"):
+                    continue
+                if self.resolve(rec["charId"], "operator").canonical_id:
+                    continue
+                ent = LiveEntity(
+                    key, "operator", rec["tier"], rec["price"], hash_entity_id(key), rec
+                )
+                for alias in (rec["name"], rec["charId"], rec.get("appellation")):
+                    if alias:
+                        norm = _name_key(alias)
+                        self._aliases.setdefault(("operator", norm), ent)
+                        self._aliases.setdefault(("", norm), ent)
         self.bonds = sorted(
             (self.resolve(k, "bond") for k in self.ir.bonds),
             key=lambda b: (b.record["identifier"], b.canonical_id),

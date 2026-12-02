@@ -233,12 +233,15 @@ DEFAULT_CURRICULUM_STAGES: tuple[CurriculumStage, ...] = (
 )
 
 
+DEFAULT_GAME_VERSION = "act3autochess@V3_1_1"
+
+
 class ModeConfig(BaseModel):
     """Rule parameters for Ultimate & Alliance Stronghold Protocol simulations."""
 
     model_config = ConfigDict(frozen=True)
 
-    game_version: str = "act3autochess@V3_1"
+    game_version: str = DEFAULT_GAME_VERSION
     mode_id: str | None = None
     difficulty: DifficultyMode = DifficultyMode.ULTIMATE
     match_format: MatchFormat = MatchFormat.ALLIANCE
@@ -265,11 +268,13 @@ class ModeConfig(BaseModel):
 
     def resolved_loadout(self) -> dict[str, dict[str, Any]]:
         """Return effective operator skill/module loadout map passed to Stronghold-Protocol."""
-        return resolve_loadout_config(self.loadout_preset, self.loadout_overrides)
+        return resolve_loadout_config(
+            self.loadout_preset, self.loadout_overrides, self.game_version
+        )
 
     def resolved_diy(self) -> dict[str, dict[str, Any]]:
         """Return effective 5★/6★ DIY outer-aid slot map passed to Stronghold-Protocol."""
-        return resolve_diy_config(self.diy_preset, self.diy_overrides)
+        return resolve_diy_config(self.diy_preset, self.diy_overrides, self.game_version)
 
     def enemy_speed_multiplier(self, round_index: int) -> float:
         """Return effective enemy movement-speed multiplier for a round."""
