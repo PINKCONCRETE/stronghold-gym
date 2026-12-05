@@ -163,6 +163,7 @@ def train_tactical_dyna_ppo(
         teammate_visibility=TeammateVisibility.FULL,
         loadout_preset="meta_v3_1_1",
         diy_preset="none",
+        tick_rate=TickRateConfig(boss_fps=30),
         reward=RewardConfig(
             round_clear_bonus=0.12,
             round_clear_convex=True,
@@ -902,7 +903,7 @@ def evaluate_tactical_policy_real(
         teammate_visibility=visibility,
         loadout_preset="meta_v3_1_1",
         diy_preset="none",
-        tick_rate=TickRateConfig(normal_fps=30, boss_fps=20, enable_boss_frame_drop_jitter=True),
+        tick_rate=TickRateConfig(boss_fps=30),
     )
     seats = (0, 1, 2, 3) if four_seat else (0,)
     env = StrongholdTacticalEnv(
@@ -913,6 +914,7 @@ def evaluate_tactical_policy_real(
         bot_rehearsal=0,
         band_explore_prob=0.0,
         wait_full_match=True,
+        exact_engine=True,
     )
     wins = 0
     full_summaries = 0
@@ -1042,7 +1044,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
         diy_preset=args.diy_preset,
         tick_rate=TickRateConfig(
             normal_fps=30,
-            boss_fps=20,
+            boss_fps=20 if args.boss_jitter else 30,
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(

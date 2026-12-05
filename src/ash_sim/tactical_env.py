@@ -233,6 +233,7 @@ class StrongholdTacticalEnv:
         wait_full_match: bool = False,
         start_round: int | None = None,
         endgame_sandbox: bool = False,
+        exact_engine: bool = False,
     ) -> None:
         self._mode = mode or ModeConfig()
         self._seats = tuple(controlled_seats)
@@ -243,6 +244,9 @@ class StrongholdTacticalEnv:
         self._bot_rehearsal = bot_rehearsal
         self._band_explore_prob = band_explore_prob
         self._band_explore_k = band_explore_k
+        self._exact_engine = exact_engine
+        if exact_engine and (self._surrogate_prob or self._collect_audit):
+            raise ValueError("Exact evaluation requires native battle settlement.")
         self._wait_full_match = wait_full_match
         self._start_round = max(
             1, start_round if start_round is not None else (11 if endgame_sandbox else 1)
@@ -264,6 +268,7 @@ class StrongholdTacticalEnv:
                 "surrogate_prob": self._surrogate_prob,
                 "collect_audit": self._collect_audit,
                 "bot_rehearsal": self._bot_rehearsal,
+                "exact_engine": self._exact_engine,
                 "wait_full_match": self._wait_full_match,
                 "start_round": self._start_round,
             }

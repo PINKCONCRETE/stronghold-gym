@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 import torch
 
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TeammateVisibility
@@ -266,7 +267,9 @@ def test_v4_model_forward_factorized_bc_and_anchor_kl() -> None:
     assert len(grads) > 0
 
 
-def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
+def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # 1. Harvest tiny atomic BC shard from bot.js
     bc_data = tmp_path / "v4_bc_data"
     col = collect_tactical_bc_dataset(
@@ -334,6 +337,8 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
     assert ppo_sum.checkpoint_path is not None and ppo_sum.checkpoint_path.exists()
 
     # 4. Run 100% real Battle.js, zero-bot.js-crutch eval (verifies wait_full_match summary)
+    replay_check = Path(__file__).parent / "fixtures" / "check_eval_battle.mjs"
+    monkeypatch.setenv("NODE_OPTIONS", f"--import={replay_check.as_uri()}")
     ev = evaluate_tactical_policy_real(
         ppo_sum.checkpoint_path,
         seeds=[101],

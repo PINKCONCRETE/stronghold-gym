@@ -165,7 +165,7 @@ function extractBattleTargets(pp, gd, durationSec) {
 
 function createDynaBattleClass(tickCfg) {
   const normalFps = Math.max(10, Math.min(60, Number(tickCfg?.normal_fps ?? 30)));
-  const bossFps = Math.max(10, Math.min(60, Number(tickCfg?.boss_fps ?? 20)));
+  const bossFps = Math.max(10, Math.min(60, Number(tickCfg?.boss_fps ?? 30)));
   const enableJitter = Boolean(tickCfg?.enable_boss_frame_drop_jitter);
   const jitterMin = Math.max(5, Math.min(bossFps, Number(tickCfg?.jitter_min_fps ?? 15)));
 
@@ -911,7 +911,7 @@ function handleReset(msg) {
       data,
       log: SILENT_LOG,
       scheduler: new VirtualScheduler(),
-      BattleClass: createDynaBattleClass(currentModeCfg.tick_rate),
+      BattleClass: msg.exact_engine ? Battle : createDynaBattleClass(currentModeCfg.tick_rate),
       clientCombat: false,
       battleContent: 'full',
       botRehearsal: startAsAllBots ? 0 : targetBotRehearsal,
