@@ -83,6 +83,14 @@ function resolveTeammateStrategySeats(modeCfg, seed, numSeats, controlledSet) {
 // ---- Episode runtime state ----
 let match = null;
 let summary = null;
+let idBuckets = null;
+
+function configureTrainingWorker(m, enabled) {
+  idBuckets = enabled ? new Map() : null;
+  // FieldRunner drains events, then checks watchers before building a streaming snapshot.
+  // Training consumes observations directly from Match. No seat receives streamed frames.
+  if (enabled) m.watchersOf = () => [];
+}
 let currentModeCfg = {};
 let controlledIds = ['p_0'];
 let activePlayerId = 'p_0';
@@ -492,7 +500,7 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
 
 function buildTacticalObservation(pid, kind, mObj = match) {
   const obs = encodeTacticalObservation(pid, kind, mObj, {
-    currentModeCfg, prepStepsBySeat, moveCountBySeat, visitedTilesBySeat,
+    idBuckets, currentModeCfg, prepStepsBySeat, moveCountBySeat, visitedTilesBySeat,
     selfRotatedBySeat, freezeBlockedShopBySeat, commandBlockedStateBySeat, bandMaskOverrideBySeat,
   });
   lastObsMetaBySeat.set(pid, obs.meta);
@@ -923,6 +931,7 @@ function handleReset(msg) {
         summary = s;
       },
     });
+    configureTrainingWorker(match, msg.training_worker === true && !msg.exact_engine);
     applyBotPresets(match, seats);
     match.start();
   };
@@ -1243,6 +1252,7 @@ function handleCollectTacticalBcEpisode(msg) {
   });
 
   applyBotPresets(match, seats);
+  configureTrainingWorker(match, true);
   // Intercept every atomic PlayerState action called by bot.js (including ps.move & ps.equip!)
   for (const seatObj of seats) {
     const pid = seatObj.playerId;

@@ -279,6 +279,11 @@ function packTacticalBinary(spec) {
 
 function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const { currentModeCfg, prepStepsBySeat, moveCountBySeat, visitedTilesBySeat, selfRotatedBySeat, freezeBlockedShopBySeat, commandBlockedStateBySeat, bandMaskOverrideBySeat } = context;
+  const cache = context.idBuckets;
+  const bucket = cache ? (id) => {
+    if (!cache.has(id)) cache.set(id, entityIdBucket(id));
+    return cache.get(id);
+  } : entityIdBucket;
   const ps = mObj.players.get(pid);
   const gd = ps?.gd || mObj.gd;
   const pub = views?.public ?? mObj.publicView();
@@ -700,7 +705,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       0.0,
       0.0,
     ]);
-    teammateIds.push(entityIdBucket(tm.bandId || topB?.bondId));
+    teammateIds.push(bucket(tm.bandId || topB?.bondId));
     teammateMask.push(1);
   }
 
@@ -752,7 +757,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     const hashedItems = [0, 0, 0, 0];
     for (let k = 0; k < itemsArr.length; k++) {
       const itId = typeof itemsArr[k] === 'string' ? itemsArr[k] : itemsArr[k]?.id || '';
-      if (k < MAX_UNIT_ITEMS) hashedItems[k] = entityIdBucket(itId);
+      if (k < MAX_UNIT_ITEMS) hashedItems[k] = bucket(itId);
       const irec = gd.item(itId);
       const ibb = irec?.stats || irec?.bb || {};
       itemAtk += Number(ibb.atk || ibb.ATK || 0);
@@ -834,7 +839,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       tm ? tm.isSpd : 0.0,
       ti >= 0 && isGroundRoute[ti] ? 1.0 : 0.0,
     ]);
-    unitIds.push(entityIdBucket(base));
+    unitIds.push(bucket(base));
     unitItemIds.push(hashedItems);
     unitMask.push(1);
   };
@@ -879,7 +884,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       Math.min(5.0, allyAirCover[ti]),
       Math.min(1.0, allyHealCover[ti] / 3.0),
     ]);
-    tileIds.push(entityIdBucket(tm.tKey));
+    tileIds.push(bucket(tm.tKey));
   }
 
   // ---- Bond tokens (26x18) ----
@@ -924,7 +929,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       0.0,
       0.0,
     ]);
-    bondIds.push(entityIdBucket(bId));
+    bondIds.push(bucket(bId));
     bondMask.push(1);
   }
 
@@ -979,7 +984,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       primaryMask[BUY_BASE + i],
       0.0,
     ]);
-    shopIds.push(entityIdBucket(base));
+    shopIds.push(bucket(base));
     shopMask.push(1);
   }
 
@@ -999,7 +1004,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       token[11] = (gd.item(extra.id)?.tier || 1) / 6;
       token[18] = primaryMask[PICK_OPTION_BASE + i];
       choiceTokens.push(token);
-      choiceIds.push(entityIdBucket(extra.id));
+      choiceIds.push(bucket(extra.id));
       choiceMask.push(1);
       continue;
     }
@@ -1063,7 +1068,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       0.0,
       0.0,
     ]);
-    choiceIds.push(entityIdBucket(entityKey));
+    choiceIds.push(bucket(entityKey));
     choiceMask.push(1);
   }
 
@@ -1153,7 +1158,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       Math.min(1.5, g.gateR / 15.0),
       Math.min(1.5, g.gateC / 20.0),
     ]);
-    waveIds.push(entityIdBucket(g.enemyKey));
+    waveIds.push(bucket(g.enemyKey));
     waveMask.push(1);
   }
 
@@ -1170,10 +1175,10 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const equipCount = equipSlots.filter(Boolean).length;
 
   const globalIds = [
-    entityIdBucket(mObj.stageId),
-    entityIdBucket(pub.bossId || mObj.bossId),
-    entityIdBucket(own.bandId),
-    entityIdBucket(cmdV?.effectId || ''),
+    bucket(mObj.stageId),
+    bucket(pub.bossId || mObj.bossId),
+    bucket(own.bandId),
+    bucket(cmdV?.effectId || ''),
   ];
   const globalVec = [
     roundIndex / 15.0,

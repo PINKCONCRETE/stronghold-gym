@@ -234,6 +234,7 @@ class StrongholdTacticalEnv:
         start_round: int | None = None,
         endgame_sandbox: bool = False,
         exact_engine: bool = False,
+        training_worker: bool = False,
     ) -> None:
         self._mode = mode or ModeConfig()
         self._seats = tuple(controlled_seats)
@@ -244,6 +245,7 @@ class StrongholdTacticalEnv:
         self._bot_rehearsal = bot_rehearsal
         self._band_explore_prob = band_explore_prob
         self._band_explore_k = band_explore_k
+        self._training_worker = training_worker
         self._exact_engine = exact_engine
         if exact_engine and (self._surrogate_prob or self._collect_audit):
             raise ValueError("Exact evaluation requires native battle settlement.")
@@ -269,6 +271,7 @@ class StrongholdTacticalEnv:
                 "collect_audit": self._collect_audit,
                 "bot_rehearsal": self._bot_rehearsal,
                 "exact_engine": self._exact_engine,
+                "training_worker": self._training_worker,
                 "wait_full_match": self._wait_full_match,
                 "start_round": self._start_round,
             }
@@ -391,6 +394,7 @@ class AsyncTacticalVecEnv:
                 "controlled_seats": list(spec.controlled_seats),
                 "surrogate_prob": s_prob,
                 "collect_audit": self._audit_buffer is not None,
+                "training_worker": True,
                 "bot_rehearsal": spec.bot_rehearsal,
                 "start_round": spec.start_round,
             }
