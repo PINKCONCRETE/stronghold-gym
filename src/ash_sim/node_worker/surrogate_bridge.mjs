@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
-const SP_ROOT = path.join(REPO_ROOT, 'third_party', 'stronghold-protocol');
+const SP_ROOT = new URL(import.meta.url).searchParams.get('protocol') || path.join(REPO_ROOT, 'third_party', 'stronghold-protocol');
 const modUrl = (rel) => pathToFileURL(path.join(SP_ROOT, rel)).href;
 
 const { FIELD, fieldTile, legalTiles, tileKey, parseKey } = await import(
@@ -806,7 +806,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
   });
 }
 
-function extractTargets(pp, gd, durationSec) {
+export function extractTargets(pp, gd, durationSec) {
   const cap = Number(gd?.lpCapPerRound || 30);
   const counted = (pp?.leaked || []).filter((l) => l && l.counted !== false).length;
   const lpLoss = Math.min(cap, counted);
