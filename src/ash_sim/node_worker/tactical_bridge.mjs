@@ -52,7 +52,7 @@ const { getBotStrategy } = await import(modUrl('server/match/botStrategies.js'))
 const { defineBotStrategy } = await import(modUrl('server/match/botStrategyContract.js'));
 const { PHASE } = await import(modUrl('shared/constants.js'));
 const { normDir } = await import(modUrl('server/sim/dir.js'));
-const { SURROGATE_BIN_BYTES, applyBotPresets, encodeSurrogateBattle } = await import('./surrogate_bridge.mjs');
+const { SURROGATE_BIN_BYTES, applyBotPresets, encodeSurrogateBattle, predictedLayerGains } = await import('./surrogate_bridge.mjs');
 
 const DIFF_MAP = {
   fast: 'FAST',
@@ -331,21 +331,7 @@ function createDynaBattleClass(tickCfg) {
       const durationSec = Math.max(5.0, Math.min(120.0, Number(pred.duration_s || 30.0)));
       const coins = Math.max(0, Math.round(Number(pred.coins || 0)));
 
-      // Distribute predicted layer_gain proportionally across player's active bonds
-      const layerGains = {};
-      const totalLayerGain = Math.max(0, Math.round(Number(pred.layer_gain || 0)));
-      if (totalLayerGain > 0 && Array.isArray(pIn.bonds)) {
-        const activeBonds = pIn.bonds.filter((b) => b && b.bondId && Number(b.tier || 0) > 0);
-        if (activeBonds.length > 0) {
-          const per = Math.floor(totalLayerGain / activeBonds.length);
-          let rem = totalLayerGain - per * activeBonds.length;
-          for (const b of activeBonds) {
-            const add = per + (rem > 0 ? 1 : 0);
-            if (rem > 0) rem -= 1;
-            if (add > 0) layerGains[b.bondId] = add;
-          }
-        }
-      }
+      const layerGains = predictedLayerGains(pIn, gd, Number(pred.layer_gain || 0));
 
       const unitsEnd = (pIn.units || []).map((u) => ({
         uid: u.uid,

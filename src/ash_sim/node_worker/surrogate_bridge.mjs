@@ -17,6 +17,7 @@ const modUrl = (rel) => pathToFileURL(path.join(SP_ROOT, rel)).href;
 const { FIELD, fieldTile, legalTiles, tileKey, parseKey } = await import(
   modUrl('server/match/board.js')
 );
+const { layerGainRoom } = await import(modUrl('shared/constants.js'));
 const { fieldModel } = await import(modUrl('server/match/bot.js'));
 const { runHeadless } = await import(modUrl('server/match/fields.js'));
 const { Battle } = await import(modUrl('server/sim/Battle.js'));
@@ -227,6 +228,98 @@ function packSurrogateBinary(spec) {
   return buf;
 }
 
+function battleBondMap(bonds) {
+  if (Array.isArray(bonds)) {
+    return new Map(bonds.filter(b => b?.bondId).map(b => [b.bondId, b]));
+  }
+  return new Map(Object.entries(bonds || {}));
+}
+
+function normalizedBond(cur, def) {
+  const cnt = Number(cur.count || 0);
+  const tier = Number(cur.tier || 0);
+  const layers = Number(cur.layers || 0);
+  const thresholds = Array.isArray(def.thresholds) ? def.thresholds : [];
+  const nextThresh = thresholds.find((th) => th > cnt) ?? 0;
+  const gap = nextThresh > 0 ? nextThresh - cnt : 0;
+  const maxReached = thresholds.length > 0 && cnt >= thresholds[thresholds.length - 1] ? 1.0 : 0.0;
+  return [
+    Math.min(1.0, cnt / 10.0),
+    Math.min(1.0, tier / 4.0),
+    Math.min(2.0, layers / 60.0),
+    nextThresh / 10.0,
+    gap / 10.0,
+    maxReached,
+  ];
+}
+
+function deployedUnits(playerInput) {
+  const rawUnits = Array.isArray(playerInput?.units) ? playerInput.units : [];
+  return rawUnits
+    .slice()
+    .sort((a, b) => (a.kind === 'token' ? 1 : 0) - (b.kind === 'token' ? 1 : 0) || (a.uid || 0) - (b.uid || 0))
+    .slice(0, SURROGATE_NUM_UNITS);
+}
+
+function unitBondHits(rec, bonds) {
+  const hits = (rec?.bonds || []).reduce((sum, id) => sum + Number(bonds.get(id)?.count || 0), 0);
+  return Math.min(1.0, hits / 10.0);
+}
+
+function bondLayerFeature(bonds) {
+  let total = 0;
+  for (const state of bonds.values()) total += Number(state.layers || 0);
+  return Math.min(3.0, total / 100.0);
+}
+
+// The prediction is an aggregate. Share it evenly among active, stackable bonds,
+// redistributing overflow when a bond reaches the engine cap.
+export function predictedLayerGains(input, gd, prediction) {
+  const gains = {};
+  let remaining = Number.isFinite(prediction) ? Math.max(0, Math.round(prediction)) : 0;
+  const active = [...battleBondMap(input.bonds)].filter(([id, b]) =>
+    b.tier > 0 && !(gd.regulationLayers && gd.bond(id)?.noStack));
+  active.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  while (remaining > 0 && active.length) {
+    for (let i = 0; i < active.length && remaining > 0;) {
+      const share = Math.ceil(remaining / (active.length - i));
+      const [id, b] = active[i];
+      const before = Number(b.layers || 0) + (gains[id] || 0);
+      const add = layerGainRoom(before, Math.min(share, remaining));
+      if (add > 0) gains[id] = (gains[id] || 0) + add;
+      remaining -= add;
+      if (add < share) active.splice(i, 1);
+      else i++;
+    }
+  }
+  return gains;
+}
+
+// Historical journals have full match-only features already packed. Recompute every
+// bond-dependent float from the authoritative spec while retaining the other bytes.
+export function restoreRecordedBonds(raw, gd, input) {
+  if (raw.length !== SURROGATE_BIN_BYTES || !input?.bonds) throw Error('Missing recorded bond inputs');
+  const bonds = battleBondMap(input.bonds);
+  const board = SURROGATE_GLOBAL_DIM + SURROGATE_NUM_TILES * SURROGATE_TILE_FEAT_DIM;
+  const bond = board + SURROGATE_NUM_UNITS * SURROGATE_UNIT_FEAT_DIM;
+  const ids = F32_COUNT * 4 + 4 * (SURROGATE_NUM_GLOBAL_IDS + SURROGATE_NUM_TILES +
+    SURROGATE_NUM_UNITS * (1 + SURROGATE_MAX_UNIT_ITEMS));
+  const put = (index, value) => raw.writeFloatLE(value, index * 4);
+  put(11, bondLayerFeature(bonds));
+  deployedUnits(input).forEach((u, i) => {
+    put(board + i * SURROGATE_UNIT_FEAT_DIM + 32, unitBondHits(resolveUnitRec(gd, null, u), bonds));
+  });
+  for (const [i, id] of gd.bondIds.slice(0, SURROGATE_NUM_BONDS).entries()) {
+    if (raw.readInt32LE(ids + 4 * i) !== entityIdBucket(id)) throw Error('Recorded bond ID mismatch');
+    const cur = bonds.get(id) || {};
+    const offset = bond + i * SURROGATE_BOND_FEAT_DIM;
+    normalizedBond(cur, gd.bond(id)).forEach((v, j) => put(offset + 1 + j, v));
+    put(offset + 10, Number(cur.tier > 0));
+    put(offset + 11, Number(cur.count > 0));
+  }
+  return raw;
+}
+
 /**
  * Encode a complete pre-battle snapshot for one player seat in one battle into a 9,790-byte buffer.
  */
@@ -398,25 +491,14 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
   }
 
   // Bonds map for unit bond_hits & bond_tokens
-  const ownBondsArr = Array.isArray(playerInput?.bonds) ? playerInput.bonds : [];
-  const ownedBondMap = new Map();
-  let totalLayers = 0;
-  for (const b of ownBondsArr) {
-    if (!b?.bondId) continue;
-    ownedBondMap.set(b.bondId, b);
-    totalLayers += Number(b.layers || 0);
-  }
+  const ownedBondMap = battleBondMap(playerInput?.bonds);
   const disabledSet = new Set([
     ...(matchObj.disabledBonds?.drawn || []),
     ...(matchObj.disabledBonds?.staticOff || []),
   ]);
 
   // Process deployed units (up to 12: chess first, then tokens) & compute live ally tile coverage
-  const rawUnits = Array.isArray(playerInput?.units) ? playerInput.units : [];
-  const sortedUnits = rawUnits
-    .slice()
-    .sort((a, b) => (a.kind === 'token' ? 1 : 0) - (b.kind === 'token' ? 1 : 0) || (a.uid || 0) - (b.uid || 0))
-    .slice(0, SURROGATE_NUM_UNITS);
+  const sortedUnits = deployedUnits(playerInput);
 
   const occBlocker = new Uint8Array(SURROGATE_NUM_TILES);
   const occHealer = new Uint8Array(SURROGATE_NUM_TILES);
@@ -500,8 +582,6 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
       }
     }
 
-    const bonds = rec?.bonds || [];
-    const bondHits = bonds.reduce((acc, bId) => acc + Number(ownedBondMap.get(bId)?.count || 0), 0);
     const maxSlots = gd.equipSlots(rawId);
 
     boardTokens.push([
@@ -537,7 +617,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
       Math.min(1.5, rs.side / 3.0),
       rs.selfOnly,
       canHighGroundRec(rec) ? 1.0 : 0.0,
-      Math.min(1.0, bondHits / 10.0),
+      unitBondHits(rec, ownedBondMap),
       Math.min(2.0, itemAtk / 1000.0),
       Math.min(2.0, itemHp / 5000.0),
       Math.min(2.0, itemAspd / 100.0),
@@ -609,26 +689,15 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
     }
     const def = gd.bond(bId) || {};
     const cur = ownedBondMap.get(bId) || {};
-    const cnt = Number(cur.count || 0);
-    const tier = Number(cur.tier || 0);
-    const layers = Number(cur.layers || 0);
     const thresholds = Array.isArray(def.thresholds) ? def.thresholds : [];
-    const nextThresh = thresholds.find((th) => th > cnt) ?? 0;
-    const gap = nextThresh > 0 ? nextThresh - cnt : 0;
-    const maxReached = thresholds.length > 0 && cnt >= thresholds[thresholds.length - 1] ? 1.0 : 0.0;
     bondTokens.push([
       1.0,
-      Math.min(1.0, cnt / 10.0),
-      Math.min(1.0, tier / 4.0),
-      Math.min(2.0, layers / 60.0),
-      nextThresh / 10.0,
-      gap / 10.0,
-      maxReached,
+      ...normalizedBond(cur, def),
       disabledSet.has(bId) ? 1.0 : 0.0,
       def.isCore ? 1.0 : 0.0,
       def.isFaction ? 1.0 : 0.0,
-      tier > 0 ? 1.0 : 0.0,
-      cnt > 0 ? 1.0 : 0.0,
+      cur.tier > 0 ? 1.0 : 0.0,
+      cur.count > 0 ? 1.0 : 0.0,
       Math.min(1.0, thresholds.length / 4.0),
       0.0,
       0.0,
@@ -762,7 +831,7 @@ export function encodeSurrogateBattle(matchObj, ps, battleOpts, playerInput) {
     Number(ps?.shop?.level || 1) / 6.0,
     Math.min(1.5, sortedUnits.length / 8.0),
     Math.min(1.5, Number(ps?.deployCap || 8) / 8.0),
-    Math.min(3.0, totalLayers / 100.0),
+    bondLayerFeature(ownedBondMap),
     Math.min(3.0, liveHpMul / 5.0),
     Math.min(3.0, liveAtkMul / 3.0),
     Math.min(2.0, liveSpdMul / 1.5),

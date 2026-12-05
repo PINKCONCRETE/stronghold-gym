@@ -37,6 +37,7 @@ from ash_core.config import (
     TickRateConfig,
 )
 from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
+from ash_core.shard_metadata import TACTICAL_ENCODING, check_shard_encoding
 from ash_core.tactical_schema import (
     TACTICAL_BIN_BYTES,
     TACTICAL_EQUIP_BASE,
@@ -309,7 +310,7 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
     elapsed = max(1e-6, time.perf_counter() - started)
     mean_kept_r = kept_rounds_sum / max(1, seats_kept)
     meta_info = {
-        "schema_version": "tactical_v4_1",
+        "schema_version": TACTICAL_ENCODING,
         "game_version": cfg.game_version,
         "visibility": cfg.visibility.value,
         "loadout_preset": cfg.loadout_preset,
@@ -365,6 +366,7 @@ class TacticalBCTrainConfig:
     resume_from: Path | None = None
     seed: int = 42
     device: str = "auto"
+    allow_legacy_encoding: bool = False
 
 
 @dataclass(frozen=True)
@@ -385,13 +387,14 @@ class TacticalBCTrainSummary:
 
 
 def _load_tactical_bc_shards(
-    data_dirs: tuple[Path, ...],
+    data_dirs: tuple[Path, ...], *, allow_legacy: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.int64], NDArray[np.float32], NDArray[np.float32]]:
     obs_l: list[NDArray[np.uint8]] = []
     act_l: list[NDArray[np.int64]] = []
     rc_l: list[NDArray[np.float32]] = []
     rk_l: list[NDArray[np.float32]] = []
     for d in data_dirs:
+        check_shard_encoding(d, TACTICAL_ENCODING, allow_legacy=allow_legacy)
         op = d / "obs_bin.u8"
         n = op.stat().st_size // TACTICAL_BIN_BYTES
         if n <= 0:
@@ -424,8 +427,10 @@ def _load_tactical_bc_shards(
 class TacticalBCDataset:
     """Random access to the raw observation, factorized action and returns in a v4 shard."""
 
-    def __init__(self, data_dir: Path) -> None:
-        self.obs, self.actions, self.ret_coop, self.ret_comp = _load_tactical_bc_shards((data_dir,))
+    def __init__(self, data_dir: Path, *, allow_legacy: bool = False) -> None:
+        self.obs, self.actions, self.ret_coop, self.ret_comp = _load_tactical_bc_shards(
+            (data_dir,), allow_legacy=allow_legacy
+        )
 
     def __len__(self) -> int:
         return len(self.obs)
@@ -539,7 +544,9 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
         torch.set_float32_matmul_precision("high")
     bf16_active = bool(cfg.use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
 
-    obs_raw, act_all, rc_all, rk_all = _load_tactical_bc_shards(cfg.data_dirs)
+    obs_raw, act_all, rc_all, rk_all = _load_tactical_bc_shards(
+        cfg.data_dirs, allow_legacy=cfg.allow_legacy_encoding
+    )
     n_total = len(obs_raw)
     n_val = max(1, min(n_total - 1, round(n_total * cfg.val_frac))) if n_total > 2 else 1
     tr_idx = np.arange(0, n_total - n_val, dtype=np.int64)
@@ -784,6 +791,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
         prog="ash-v4-bc",
         description="Pure-GPU DDP Factorized Atomic BC + Dual-Critic pretrainer (v4).",
     )
+    parser.add_argument("--allow-legacy-encoding", action="store_true")
     parser.add_argument("--data-dir", type=Path, nargs="+", required=True)
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument(
@@ -808,6 +816,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
     summary = train_tactical_bc(
         TacticalBCTrainConfig(
             data_dirs=tuple(args.data_dir),
+            allow_legacy_encoding=args.allow_legacy_encoding,
             checkpoint_dir=args.checkpoint_dir,
             model_preset=args.model_preset,
             epochs=args.epochs,

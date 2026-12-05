@@ -6,6 +6,7 @@ import argparse
 import base64
 import json
 import struct
+import subprocess
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
@@ -18,6 +19,7 @@ import numpy as np
 
 from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
+from ash_core.shard_metadata import SURROGATE_ENCODING, TACTICAL_ENCODING
 
 
 def _blob(value: str, width: int, floats: int) -> bytes:
@@ -73,6 +75,7 @@ class MatchSamples:
     header: dict[str, Any]
     actions: dict[int, tuple[str, bytes, tuple[int, int, int]]] = field(default_factory=dict)
     pending: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bond_inputs: list[dict[str, Any]] = field(default_factory=list)
     battles: list[tuple[str, str, int, bool, bytes, bytes]] = field(default_factory=list)
     raw_only: Counter[str] = field(default_factory=Counter)
     encoder_errors: int = 0
@@ -104,6 +107,10 @@ class MatchSamples:
                 )
                 if len(target) != sur.SURROGATE_TARGET_DIM or not np.isfinite(target).all():
                     raise ValueError("invalid battle targets")
+                player = next((p for p in spec["players"] if p["playerId"] == pid), None)
+                if not player or "bonds" not in player:
+                    raise ValueError("missing authoritative battle bond input")
+                self.bond_inputs.append(player)
                 self.battles.append(
                     (
                         bid,
@@ -142,6 +149,22 @@ def _read(path: Path) -> MatchSamples:
             match.accept(row)
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             raise ValueError(f"{path}:{row['seq'] + 1}: {exc}") from exc
+    if match.battles:
+        script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_bonds.mjs"
+        rows = [
+            (player, base64.b64encode(battle[4]).decode("ascii"))
+            for player, battle in zip(match.bond_inputs, match.battles, strict=True)
+        ]
+        payload = {"version": header["version"], "modeId": header["modeId"], "rows": rows}
+        run = subprocess.run(
+            ["node", str(script)], input=json.dumps(payload).encode(), capture_output=True
+        )
+        width = sur.SURROGATE_BIN_BYTES
+        if run.returncode or len(run.stdout) != len(rows) * width:
+            raise ValueError(f"{path}: bond re-encoding failed: {run.stderr.decode()}")
+        for i, (bid, pid, rd, boss, _, targets) in enumerate(match.battles):
+            raw = run.stdout[i * width : (i + 1) * width]
+            match.battles[i] = bid, pid, rd, boss, raw, targets
     return match
 
 
@@ -264,7 +287,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
             (
                 bc,
                 {
-                    "schema_version": "tactical_v4_1",
+                    "schema_version": TACTICAL_ENCODING,
                     "tactical_bin_bytes": tac.TACTICAL_BIN_BYTES,
                     "total_samples": counts["bc_rows"],
                     "gamma": 1,
@@ -273,6 +296,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
             (
                 battle,
                 {
+                    "schema_version": SURROGATE_ENCODING,
                     "surrogate_bin_bytes": sur.SURROGATE_BIN_BYTES,
                     "total_samples": counts["surrogate_rows"],
                 },
@@ -282,7 +306,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
         (partial / "meta.json").write_text(
             json.dumps(
                 {
-                    "schema_version": "tactical_v4_1",
+                    "schema_version": TACTICAL_ENCODING,
                     "tactical_bin_bytes": tac.TACTICAL_BIN_BYTES,
                     "total_samples": counts["actor_only_rows"],
                     "terminal_targets": None,

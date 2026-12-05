@@ -12,10 +12,66 @@ import numpy as np
 import pytest
 import torch
 
+from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
 from ash_rl.human_replay_import import convert
 from ash_rl.surrogate import _load_surrogate_shards
 from ash_rl.tactical_bc import _load_tactical_bc_shards
+
+
+def _assert_bond_columns(raw: np.ndarray, spec: dict, pid: str) -> None:
+    batch = sur.unpack_surrogate_binary_batch(raw.reshape(1, -1), torch.device("cpu"))
+    columns = batch["bond_tokens"][0, :, 1:4].numpy()
+    bonds = next(p["bonds"] for p in spec["players"] if p["playerId"] == pid)
+    expected = {}
+    for name, state in bonds.items():
+        h = 2166136261
+        for char in name:
+            h = ((h ^ ord(char)) * 16777619) & 0xFFFFFFFF
+        expected[2 + h % 2046] = [
+            min(1, state["count"] / 10),
+            min(1, state["tier"] / 4),
+            min(2, state["layers"] / 60),
+        ]
+    ids = batch["bond_ids"][0].tolist()
+    assert len(expected) == len(ids) == len(bonds)
+    np.testing.assert_array_equal(columns, np.float32([expected[i] for i in ids]))
+
+
+def test_object_and_array_bond_encoding_and_settlement() -> None:
+    fixtures = Path(__file__).parent / "fixtures"
+    spec = json.loads((fixtures / "r14_boss.json").read_bytes())
+    raw = subprocess.check_output(["node", str(fixtures / "check_surrogate_bonds.mjs")])
+    _assert_bond_columns(np.frombuffer(raw, np.uint8), spec, "seat0")
+
+
+def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
+    directory = Path(__file__).resolve().parents[2] / "human_replays"
+    files = list(directory.glob("*13891c6b-85ef-46e6-a199-a62598201708.jsonl"))
+    if not files:
+        pytest.skip("original 15-battle solo journal is not installed")
+    out = tmp_path / "dataset"
+    assert convert(files, out)["surrogate_rows"] == 15
+    shard = out / "surrogate"
+    raw, _, _ = _load_surrogate_shards((shard,))
+    with files[0].open(encoding="utf8") as stream:
+        specs = {
+            s["battleId"]: s
+            for line in stream
+            if (r := json.loads(line))["type"] == "battle" and (s := r["spec"])
+        }
+    for obs, row in zip(raw, (shard / "rows.jsonl").read_bytes().splitlines(), strict=True):
+        _, pid, bid = json.loads(row)
+        _assert_bond_columns(obs, specs[bid], pid)
+        rd = specs[bid]["round"]
+        if rd in (1, 14):
+            cols = sur.unpack_surrogate_binary_batch(obs[None], torch.device("cpu"))["bond_tokens"]
+            assert int((cols[0, :, 1] > 0).sum()) == (2 if rd == 1 else 10)
+    for meta in ({}, {"schema_version": "surrogate_v4_1"}):
+        (shard / "meta.json").write_text(json.dumps(meta), encoding="utf8")
+        with pytest.raises(ValueError, match="expected encoding"):
+            _load_surrogate_shards((shard,))
+        assert _load_surrogate_shards((shard,), allow_legacy=True)[0].shape == raw.shape
 
 
 def test_partial_journal_and_invalid_mask(tmp_path: Path) -> None:
