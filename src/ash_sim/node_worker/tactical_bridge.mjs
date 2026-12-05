@@ -111,6 +111,7 @@ let surrogateRng = makeRng(1);
 let collectAudit = false;
 let useRealUnite = false;
 let waitFullMatch = false;
+let surrogateBattles = 0;
 let pendingSurrogate = []; // [{ battle, playerId, obsBin, round, isBoss }]
 let pendingAudit = []; // [{ obsBin, targets, meta }]
 let pausedStepCtx = null;
@@ -192,6 +193,7 @@ function createDynaBattleClass(tickCfg) {
         surrogateRng() < surrogateProb;
 
       if (canUseSurrogate) {
+        surrogateBattles++;
         this._isSurrogate = true;
         this._opts = opts;
         this.fieldId = opts.fieldId ?? null;
@@ -734,7 +736,9 @@ function finalizeStepResponse(ctx, adv) {
     0
   );
   const bossMaxHp = Math.max(0, Number(match?.bossPool?.maxHp || 0));
-  const bossPoolProgress = bossMaxHp > 0 ? Math.min(1.0, teamBossDmg / bossMaxHp) : 0.0;
+  // A hidden round has a new pool. Reaching it means the R14 pool was cleared.
+  const bossPoolProgress = summary?.victory ? 1.0 :
+    bossMaxHp > 0 ? Math.max(0, Math.min(1, 1 - match.bossPool.hp / bossMaxHp)) : 0.0;
   const myTerm = terminalByPid?.[actingPid] || null;
   const seatCoop = {};
   const seatComp = {};
@@ -777,6 +781,12 @@ function finalizeStepResponse(ctx, adv) {
       comp_reward: compReward,
       victory: summary ? Boolean(summary.victory) : null,
       has_full_summary: Boolean(summary),
+      ...(terminated ? {
+        exact_engine: match.BattleClass === Battle,
+        surrogate_battles: surrogateBattles,
+        terminal_reason: summary?.reason ?? null,
+        handler_errors: Number(match.dispatcher?.errors || 0) + match.sched.errors.length,
+      } : {}),
       rounds_passed: summary ? Number(summary.roundsPassed || 0) : nowRound - 1,
       boss_damage: Number(pSummary?.stats?.bossDamage || 0),
       team_boss_damage: teamBossDmg,
@@ -870,6 +880,7 @@ function handleReset(msg) {
       match = null;
     }
     summary = null;
+    surrogateBattles = 0;
     pendingSurrogate = [];
     pendingAudit = [];
     const botStrategySeats = resolveTeammateStrategySeats(
@@ -929,7 +940,7 @@ function handleReset(msg) {
     surrogateProb = 0.0;
     collectAudit = false;
     let handedOver = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < (msg.exact_engine ? 1 : 3); attempt++) {
       const attSeed = seed + attempt * 7919;
       spawnMatch(attSeed, true);
       let ffSteps = 0;
@@ -990,6 +1001,7 @@ function handleReset(msg) {
     info: {
       game_version: gameVersion,
       mode_id: resolvedModeId,
+      seed: match.seed,
       stage_id: match.stageId,
       boss_id: match.bossId,
       start_round: actualStartRound,
