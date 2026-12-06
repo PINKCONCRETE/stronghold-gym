@@ -1,6 +1,9 @@
 // Shared by the training worker and the live match recorder. A live host supplies
 // its protocol root so all helpers use that version's installed game data.
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
+
+const visibility = JSON.parse(readFileSync(new URL('../../ash_core/tactical_visibility.json', import.meta.url), 'utf8'));
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = new URL(import.meta.url).searchParams.get('protocol') ||
@@ -278,12 +281,7 @@ function packTacticalBinary(spec) {
 }
 
 // These built-in consume effects accept every chess target after the shared equip checks.
-const untargetedConsumes = new Set([
-  'use_equip_bond_layer', 'use_equip_next_gold', 'equip_destory_gain_random_coin',
-  'use_equip_spe_goods_equip', 'use_equip_take_shop', 'equip_use_deploy',
-  'equip_destory_first_bond_char', 'equip_destory_gain_coin', 'equip_destory_skill_pool',
-  'equip_use_main_bond',
-]);
+const untargetedConsumes = new Set(visibility.equip_consumes);
 const { chessIsDiy, itemForbidsDiy } = await import(modUrl('shared/itemRules.js'));
 
 function equipAllowed(ps, rec, target, slot) {
@@ -437,6 +435,102 @@ export function fillPrepMasks(ps, own, slots, masks, context) {
   }
 }
 
+function encodeWave(gd, roundIndex, own, waveObj, full, bucket) {
+  // ---- Wave tokens (16x16) ----
+  const modeKnown = gd.modeId === 'mode_multi_abyss' || /^mode_single_\d+$/.test(gd.modeId);
+  const scale = (full || modeKnown) && typeof gd.enemyScale === 'function' ? gd.enemyScale(roundIndex) : null;
+  const liveHpMul = Number(scale?.hpMul ?? 1.0);
+  const liveAtkMul = Number(scale?.atkMul ?? 1.0);
+  const liveSpdMul = Number(scale?.speedMul ?? 1.0);
+
+  const routesArr = Array.isArray(waveObj?.routes) ? waveObj.routes : [];
+  // The OCR field carries enemy names. Drop server timing, route, per-spawn modifiers and bounty.
+  const spawnsArr = full ? (waveObj?.spawns ?? []) : (own.nextEnemies ?? []).map(({ enemyKey }) => ({ enemyKey }));
+  const wGroups = new Map();
+  let totalSpawns = 0;
+  let flyCount = 0;
+  let eliteCount = 0;
+  for (const s of spawnsArr) {
+    if (!s || !s.enemyKey || s.tag === 'part') continue;
+    const e = gd.enemy(s.enemyKey);
+    const est = e?.stats || {};
+    const cnt = Math.max(1, Number(s.count || 1));
+    const isFly = Boolean(e?.isFlyEnemy || est.motion === 'FLY');
+    const isElite = Boolean((full ? e?.levelType : e?.rank) === 'ELITE' || s.tag === 'elite');
+    const isBossUnit = Boolean((full ? e?.levelType : e?.rank) === 'BOSS' || s.tag === 'boss');
+    totalSpawns += cnt;
+    if (isFly) flyCount += cnt;
+    if (isElite) eliteCount += cnt;
+    const rIdx = Number(s.routeIndex ?? 0);
+    const gk = `${s.enemyKey}|${rIdx}`;
+    const tSpawn = Number(s.time ?? s.t ?? 0);
+    const rt = routesArr[rIdx];
+    const startPt = Array.isArray(rt?.start) ? rt.start : [0, 0];
+    let g = wGroups.get(gk);
+    if (!g) {
+      g = {
+        enemyKey: s.enemyKey,
+        count: 0,
+        hp: Number(est.maxHp || 1000) * liveHpMul * Number(s.mods?.hpMul ?? 1.0),
+        atk: Number(est.atk || 200) * liveAtkMul * Number(s.mods?.atkMul ?? 1.0),
+        def: Number(est.def || 0),
+        res: Number(est.res || 0),
+        spd: Number(est.moveSpeed || 1.0) * liveSpdMul * Number(s.mods?.speedMul ?? 1.0),
+        isFly: isFly ? 1.0 : 0.0,
+        isElite: isElite ? 1.0 : 0.0,
+        isBoss: isBossUnit ? 1.0 : 0.0,
+        isBounty: s.bounty ? 1.0 : 0.0,
+        lpReduce: full ? Number(est.lifePointReduce || 1) : Number(est.lpr ?? 0),
+        tMin: tSpawn,
+        tMax: tSpawn,
+        gateR: Number(startPt[0] || 0),
+        gateC: Number(startPt[1] || 0),
+      };
+      wGroups.set(gk, g);
+    }
+    g.count += cnt;
+    if (tSpawn < g.tMin) g.tMin = tSpawn;
+    if (tSpawn > g.tMax) g.tMax = tSpawn;
+  }
+  const sortedWave = [...wGroups.values()]
+    .sort((a, b) => b.isBoss - a.isBoss || b.hp * b.count - a.hp * a.count)
+    .slice(0, NUM_WAVES);
+  const waveTokens = [];
+  const waveIds = [];
+  const waveMask = [];
+  for (let i = 0; i < NUM_WAVES; i++) {
+    const g = sortedWave[i];
+    if (!g) {
+      waveTokens.push(new Array(WAVE_FEAT_DIM).fill(0.0));
+      waveIds.push(0);
+      waveMask.push(0);
+      continue;
+    }
+    waveTokens.push([
+      1.0,
+      Math.min(2.0, g.count / 20.0),
+      Math.min(5.0, Math.log1p(Math.max(0, g.hp)) / 14.0),
+      Math.min(3.0, g.atk / 3000.0),
+      Math.min(2.0, g.def / 2000.0),
+      Math.min(1.0, g.res / 100.0),
+      Math.min(2.0, g.spd / 2.0),
+      g.isFly,
+      g.isElite,
+      g.isBoss,
+      g.isBounty,
+      Math.min(1.0, g.lpReduce / 10.0),
+      Math.min(2.0, g.tMin / 60.0),
+      Math.min(2.0, g.tMax / 60.0),
+      Math.min(1.5, g.gateR / 15.0),
+      Math.min(1.5, g.gateC / 20.0),
+    ]);
+    waveIds.push(bucket(g.enemyKey));
+    waveMask.push(1);
+  }
+
+  return { liveHpMul, liveAtkMul, liveSpdMul, totalSpawns, flyCount, eliteCount, waveTokens, waveMask, waveIds };
+}
+
 function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const { currentModeCfg, prepStepsBySeat, commandBlockedStateBySeat, bandMaskOverrideBySeat } = context;
   const cache = context.idBuckets;
@@ -451,7 +545,9 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const digest = kind ? aiDigest(mObj, ps, kind, pub, own, null) : { actions: [] };
   const actions = digest.actions || [];
   const optionActions = kind ? buildOptionIntents(kind, actions) : [];
-  const isBlind = String(currentModeCfg?.teammate_visibility || 'full') === 'blind';
+  const profile = currentModeCfg?.teammate_visibility ?? visibility.default_mode;
+  const isBlind = profile === 'blind';
+  const full = profile === 'full';
 
   const roundIndex = Math.max(1, Number(mObj.round || 1));
   const bossRound = Math.max(1, Number(gd.bossRound || 14));
@@ -595,7 +691,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const isBossBody = new Uint8Array(NUM_TILES);
   const isBossStrike = new Uint8Array(NUM_TILES);
   try {
-    const fm = fieldModel(mObj, ps, true);
+    const fm = full ? fieldModel(mObj, ps, true) : null;
     for (const rt of fm?.routes || []) {
       const tiles = rt.tiles || [];
       const len = Math.max(1, tiles.length - 1);
@@ -702,7 +798,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       continue;
     }
     if (tm.bandId) teammateBandIds.add(String(tm.bandId));
-    const tps = mObj.players.get(tm.playerId);
+    const tps = full ? mObj.players.get(tm.playerId) : null;
     const tBoard = tps ? [...tps.board.values()] : [];
     let tGolden = 0;
     let tHighTier = 0;
@@ -742,7 +838,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       0.0,
       0.0,
     ]);
-    teammateIds.push(bucket(tm.bandId || topB?.bondId));
+    teammateIds.push(bucket(full ? tm.bandId || topB?.bondId : topB?.bondId));
     teammateMask.push(1);
   }
 
@@ -990,7 +1086,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     const ownedCopies = ownedBaseCounts.get(base) || 0;
     const mateCopies = isBlind ? 0 : teammateBaseCounts.get(base) || 0;
     const bondHits = bonds.reduce((acc, bId) => acc + Number(ownedBondMap.get(bId)?.count || 0), 0);
-    const poolLeft = Number(mObj.pool?.remaining?.(base) ?? 0);
+    const poolLeft = full ? Number(mObj.pool?.remaining?.(base) ?? 0) : 0;
     shopTokens.push([
       1.0,
       isChess ? 1.0 : 0.0,
@@ -1109,100 +1205,14 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     choiceMask.push(1);
   }
 
-  // ---- Wave tokens (16x16) ----
-  const scale = typeof gd.enemyScale === 'function' ? gd.enemyScale(roundIndex) : null;
-  const liveHpMul = Number(scale?.hpMul ?? 1.0);
-  const liveAtkMul = Number(scale?.atkMul ?? 1.0);
-  const liveSpdMul = Number(scale?.speedMul ?? 1.0);
-  const waveObj = mObj.wave || (typeof mObj.bossGroupOf === 'function' ? mObj.bossGroupOf(ps)?.wave : null);
-  const routesArr = Array.isArray(waveObj?.routes) ? waveObj.routes : [];
-  const spawnsArr = Array.isArray(waveObj?.spawns) ? waveObj.spawns : [];
-  const wGroups = new Map();
-  let totalSpawns = 0;
-  let flyCount = 0;
-  let eliteCount = 0;
-  for (const s of spawnsArr) {
-    if (!s || !s.enemyKey || s.tag === 'part') continue;
-    const e = gd.enemy(s.enemyKey);
-    const est = e?.stats || {};
-    const cnt = Math.max(1, Number(s.count || 1));
-    const isFly = Boolean(e?.isFlyEnemy || est.motion === 'FLY');
-    const isElite = Boolean(e?.levelType === 'ELITE' || s.tag === 'elite');
-    const isBossUnit = Boolean(e?.levelType === 'BOSS' || s.tag === 'boss');
-    totalSpawns += cnt;
-    if (isFly) flyCount += cnt;
-    if (isElite) eliteCount += cnt;
-    const rIdx = Number(s.routeIndex ?? 0);
-    const gk = `${s.enemyKey}|${rIdx}`;
-    const tSpawn = Number(s.time ?? s.t ?? 0);
-    const rt = routesArr[rIdx];
-    const startPt = Array.isArray(rt?.start) ? rt.start : [0, 0];
-    let g = wGroups.get(gk);
-    if (!g) {
-      g = {
-        enemyKey: s.enemyKey,
-        count: 0,
-        hp: Number(est.maxHp || 1000) * liveHpMul * Number(s.mods?.hpMul ?? 1.0),
-        atk: Number(est.atk || 200) * liveAtkMul * Number(s.mods?.atkMul ?? 1.0),
-        def: Number(est.def || 0),
-        res: Number(est.res || 0),
-        spd: Number(est.moveSpeed || 1.0) * liveSpdMul * Number(s.mods?.speedMul ?? 1.0),
-        isFly: isFly ? 1.0 : 0.0,
-        isElite: isElite ? 1.0 : 0.0,
-        isBoss: isBossUnit ? 1.0 : 0.0,
-        isBounty: s.bounty ? 1.0 : 0.0,
-        lpReduce: Number(est.lifePointReduce || 1),
-        tMin: tSpawn,
-        tMax: tSpawn,
-        gateR: Number(startPt[0] || 0),
-        gateC: Number(startPt[1] || 0),
-      };
-      wGroups.set(gk, g);
-    }
-    g.count += cnt;
-    if (tSpawn < g.tMin) g.tMin = tSpawn;
-    if (tSpawn > g.tMax) g.tMax = tSpawn;
-  }
-  const sortedWave = [...wGroups.values()]
-    .sort((a, b) => b.isBoss - a.isBoss || b.hp * b.count - a.hp * a.count)
-    .slice(0, NUM_WAVES);
-  const waveTokens = [];
-  const waveIds = [];
-  const waveMask = [];
-  for (let i = 0; i < NUM_WAVES; i++) {
-    const g = sortedWave[i];
-    if (!g) {
-      waveTokens.push(new Array(WAVE_FEAT_DIM).fill(0.0));
-      waveIds.push(0);
-      waveMask.push(0);
-      continue;
-    }
-    waveTokens.push([
-      1.0,
-      Math.min(2.0, g.count / 20.0),
-      Math.min(5.0, Math.log1p(Math.max(0, g.hp)) / 14.0),
-      Math.min(3.0, g.atk / 3000.0),
-      Math.min(2.0, g.def / 2000.0),
-      Math.min(1.0, g.res / 100.0),
-      Math.min(2.0, g.spd / 2.0),
-      g.isFly,
-      g.isElite,
-      g.isBoss,
-      g.isBounty,
-      Math.min(1.0, g.lpReduce / 10.0),
-      Math.min(2.0, g.tMin / 60.0),
-      Math.min(2.0, g.tMax / 60.0),
-      Math.min(1.5, g.gateR / 15.0),
-      Math.min(1.5, g.gateC / 20.0),
-    ]);
-    waveIds.push(bucket(g.enemyKey));
-    waveMask.push(1);
-  }
+  const waveObj = full ? mObj.wave || mObj.bossGroupOf?.(ps)?.wave : null;
+  const { liveHpMul, liveAtkMul, liveSpdMul, totalSpawns, flyCount, eliteCount, waveTokens, waveMask, waveIds } =
+    encodeWave(gd, roundIndex, own, waveObj, full, bucket);
 
   // ---- Global vec (64) & Global IDs (4) ----
-  const alivePlayers = typeof mObj.alivePlayers === 'function' ? mObj.alivePlayers() : [];
+  const alivePlayers = !full ? (pub.players || []).filter(p => p.alive) : typeof mObj.alivePlayers === 'function' ? mObj.alivePlayers() : [];
   const teamHpTotal = isBlind
-    ? Math.max(0, Number(ps.lp || 0))
+    ? 0
     : alivePlayers.reduce((acc, p) => acc + Math.max(0, Number(p?.lp || 0)), 0);
   const cmdV = ps.command ? commandView(ps) : null;
   const factionSet = new Set((mObj.factions || []).map(String));
@@ -1226,7 +1236,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     kind === 'card' ? 1.0 : 0.0,
     kind === 'prep' ? 1.0 : 0.0,
     bossSide === 'R' ? 1.0 : 0.0,
-    Math.min(1.0, alivePlayers.length / 4.0),
+    Math.min(1.0, (isBlind ? Number(ps.alive) : alivePlayers.length) / 4.0),
     0.0,
     Math.min(2.0, Number(own.funds || 0) / 50.0),
     Number(own.shop?.level || 1) / 6.0,
@@ -1319,7 +1329,51 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     placeTileMaskFlat,
     equipTargetMaskFlat,
   });
+  if (!full) projectVisible(binBuf);
   return { binBuf, meta, primaryMask, placeTileMaskFlat, equipTargetMaskFlat, optionActions };
+}
+
+// Float section of the packed contract, in wire order. Apply the same projection on import.
+const floatLayout = [
+  ['global_vec', 1, GLOBAL_DIM], ['tile_tokens', NUM_TILES, TILE_FEAT_DIM],
+  ['bond_tokens', NUM_BONDS, BOND_FEAT_DIM], ['shop_tokens', NUM_SHOP, SHOP_FEAT_DIM],
+  ['unit_tokens', NUM_UNITS, UNIT_FEAT_DIM], ['choice_tokens', NUM_CHOICES, CHOICE_FEAT_DIM],
+  ['teammate_tokens', NUM_TEAMMATES, TEAMMATE_FEAT_DIM], ['wave_tokens', NUM_WAVES, WAVE_FEAT_DIM],
+];
+function projectVisible(raw) {
+  let offset = 0;
+  for (const [name, rows, width] of floatLayout) {
+    const columns = visibility.hidden_columns[name];
+    for (let row = 0; row < rows; row++) {
+      for (const col of columns) raw.writeFloatLE(0, 4 * (offset + col));
+      offset += width;
+    }
+  }
+  raw.writeInt32LE(0, 4 * (F32_COUNT + 1));
+  raw.writeInt32LE(0, 4 * (F32_COUNT + 3));
+}
+
+export function projectRecordedVisibility(raw, state, gd, pid) {
+  const { waveTokens, waveMask, waveIds, flyCount, eliteCount, totalSpawns, liveHpMul, liveAtkMul, liveSpdMul } =
+    encodeWave(gd, Math.max(1, state.round), state.own, null, false, entityIdBucket);
+  const waveOffset = F32_COUNT - NUM_WAVES * WAVE_FEAT_DIM;
+  for (let i = 0; i < NUM_WAVES; i++) {
+    for (let j = 0; j < WAVE_FEAT_DIM; j++) raw.writeFloatLE(waveTokens[i][j], 4 * (waveOffset + i * WAVE_FEAT_DIM + j));
+    raw.writeInt32LE(waveIds[i], 4 * (F32_COUNT + I32_COUNT - NUM_WAVES + i));
+    raw[4 * (F32_COUNT + I32_COUNT) + NUM_BONDS + NUM_SHOP + NUM_UNITS + NUM_CHOICES + NUM_TEAMMATES + i] = waveMask[i];
+  }
+  raw.writeFloatLE(Math.min(3, liveHpMul / 5), 25 * 4);
+  raw.writeFloatLE(Math.min(3, liveAtkMul / 3), 26 * 4);
+  raw.writeFloatLE(liveSpdMul / 1.5, 27 * 4);
+  raw.writeFloatLE(Math.min(2, totalSpawns / 40), 44 * 4);
+  raw.writeFloatLE(flyCount / Math.max(1, totalSpawns), 45 * 4);
+  raw.writeFloatLE(eliteCount / Math.max(1, totalSpawns), 46 * 4);
+  const mates = state.public.players.filter(p => p.playerId !== pid).slice(0, NUM_TEAMMATES);
+  for (let i = 0; i < NUM_TEAMMATES; i++) {
+    const bonds = [...(mates[i]?.bonds ?? [])].sort((a,b) => b.tier - a.tier || b.count - a.count);
+    raw.writeInt32LE(entityIdBucket(bonds[0]?.bondId), 4 * (F32_COUNT + I32_COUNT - NUM_WAVES - NUM_TEAMMATES + i));
+  }
+  projectVisible(raw);
 }
 
 // Update the action-dependent feature columns alongside the packed masks in v1 journals.

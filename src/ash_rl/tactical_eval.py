@@ -26,6 +26,7 @@ def rule_fingerprint(mode: ModeConfig) -> str:
     root = src.parent
     engine = root / "third_party/stronghold-protocol"
     files = [
+        src / "ash_core/tactical_visibility.json",
         *engine.joinpath("server").rglob("*.js"),
         *engine.joinpath("shared").rglob("*.js"),
         *engine.joinpath("data").rglob("*.json"),

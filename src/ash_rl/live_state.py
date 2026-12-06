@@ -73,6 +73,9 @@ class StrongholdState(_WireModel):
     is_alliance: bool = True
     phase: Phase = "prep"
     is_boss_round: bool = False
+    boss_side: Literal["L", "R"] | None = None
+    # Optional producer metadata. Legacy clients send carried/default values without provenance.
+    ocr_missing_fields: list[str] | None = None
     gold: Nonnegative
     shop_level: int = Field(default=1, ge=1, le=6)
     upgrade_cost: Nonnegative = 0

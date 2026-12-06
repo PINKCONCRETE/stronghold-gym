@@ -202,7 +202,7 @@ def train_tactical_dyna_ppo(
         match_format=MatchFormat.ALLIANCE,
         num_seats=4,
         teammate_strategies=("mixed",),
-        teammate_visibility=TeammateVisibility.FULL,
+        teammate_visibility=TeammateVisibility.VISIBLE,
         loadout_preset="meta_v3_1_1",
         diy_preset="none",
         tick_rate=TickRateConfig(boss_fps=30),
@@ -910,7 +910,7 @@ def evaluate_tactical_policy_real(
     game_version: str = DEFAULT_GAME_VERSION,
     four_seat: bool = False,
     start_round: int = 1,
-    visibility: TeammateVisibility = TeammateVisibility.FULL,
+    visibility: TeammateVisibility = TeammateVisibility.VISIBLE,
     lineup: str = "mixed",
     device_str: str = "auto",
 ) -> dict[str, Any]:
@@ -1037,7 +1037,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--teammate-visibility",
-        default="full",
+        default="visible",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
@@ -1182,7 +1182,7 @@ def main_v4_eval(argv: list[str] | None = None) -> None:
     parser.add_argument("--lineup", default="mixed")
     parser.add_argument(
         "--teammate-visibility",
-        default="full",
+        default="visible",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument("--device", default="auto")

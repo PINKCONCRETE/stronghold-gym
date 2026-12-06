@@ -157,7 +157,7 @@ def _restore_actions(match: MatchSamples, path: Path) -> None:
     restored = json.loads(run.stdout)
     for label in restored["labels"]:
         if label["action"] is None:
-            match.raw_reasons[label["reason"]] += 1
+            match.raw_reasons[label.get("reason") or "outside_slots_or_mask"] += 1
             continue
         raw = _blob(label["obs"], tac.TACTICAL_BIN_BYTES, tac.TACTICAL_F32_COUNT)
         seq = label["seq"]
@@ -188,7 +188,8 @@ def _read(path: Path) -> MatchSamples:
         original = [v[0] for entries in match.returns.values() for v in entries]
         if len(original) != len(match.actions) or set(original) != match.actions.keys():
             raise ValueError(f"{path}: missing or duplicate terminal returns")
-    if match.raw_only.keys() & {"g.move", "g.equip", "g.sell", "g.freeze", "g.buy"}:
+    prep_types = {"g.move", "g.equip", "g.sell", "g.freeze", "g.buy"}
+    if match.actions or match.raw_only.keys() & prep_types:
         _restore_actions(match, path)
     if match.battles:
         script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_bonds.mjs"

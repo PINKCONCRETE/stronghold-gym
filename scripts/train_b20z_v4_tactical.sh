@@ -14,7 +14,7 @@ set -euo pipefail
 RUN_ROOT="runs/b20z_v4_tactical"
 SURROGATE_CKPT=""
 MODEL_PRESET="large_120m"
-VISIBILITY="full"
+VISIBILITY="visible"
 TARGET_SAMPLES="800000"
 MIN_ROUNDS_ALLIANCE="12"
 COLLECT_WORKERS="48"
@@ -132,6 +132,8 @@ if [[ "$SKIP_COLLECT" != "1" ]]; then
 fi
 
 if [[ "$SKIP_BC" != "1" ]]; then
+  BC_VISIBILITY_ARGS=()
+  if [[ "$VISIBILITY" == "full" ]]; then BC_VISIBILITY_ARGS+=(--allow-full-observations); fi
   echo "=================================================================="
   echo "Stage 2: ${GPUS}-GPU DDP v4.2 Factorized Atomic BC (${MODEL_PRESET}, ${BC_EPOCHS} epochs)"
   echo "  data=${DATA_DIR} | ckpt=${BC_DIR} | batch/gpu=${BC_BATCH_SIZE} | lr=${BC_LR} | eq_w=${EQUIP_LOSS_WEIGHT}"
@@ -141,6 +143,7 @@ if [[ "$SKIP_BC" != "1" ]]; then
     --nproc_per_node="${GPUS}" \
     --master_port="29711" \
     -m ash_rl.tactical_bc \
+    "${BC_VISIBILITY_ARGS[@]}" \
     --data-dir "${DATA_DIR}" \
     --checkpoint-dir "${BC_DIR}" \
     --model-preset "${MODEL_PRESET}" \

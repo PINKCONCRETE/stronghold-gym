@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import combinations, zip_longest
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -16,6 +18,20 @@ from numpy.typing import NDArray
 from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
 from ash_rl.live_state import LiveEntity, LiveNameCatalog, StrongholdState, Unit, hash_entity_id
+
+VISIBILITY = json.loads(
+    (Path(tac.__file__).with_name("tactical_visibility.json")).read_text(encoding="utf-8")
+)
+
+
+def missing_wire_fields(state: StrongholdState) -> list[str]:
+    return sorted(
+        name for name in VISIBILITY["fields"]
+        if name in StrongholdState.model_fields
+        and (name not in state.model_fields_set or getattr(state, name) is None)
+        and (name != "boss_side" or state.is_boss_round or state.round_index >= 14)
+    )
+
 
 Frame = dict[str, NDArray[Any]]
 _PROFESSIONS = ("", "PIONEER", "WARRIOR", "TANK", "SNIPER", "CASTER", "MEDIC", "SUPPORT", "SPECIAL")
@@ -95,15 +111,24 @@ class LivePosition:
             if d.get("pos") and d.get("active", not d.get("hidden"))
         }
 
-    def terrain(self, tile: int) -> dict[str, Any]:
-        # The wire omits boss side. A mirrored boss field cannot be located reliably.
-        if not self.stage.record or self.state.is_boss_round:
-            return {}
+    @property
+    def boss_round(self) -> bool:
+        rd = self.catalog.modes["mode_multi_abyss"]["bossRound"]
+        return self.state.is_boss_round or self.state.round_index >= int(rd)
+
+    def terrain(self, tile: int) -> dict[str, Any] | None:
+        if not self.stage.record or (self.boss_round and self.state.boss_side is None):
+            return None
         row, col = divmod(tile, 9)
+        row, col = row + 9, col + 2
+        if self.boss_round:
+            row += int(VISIBILITY["boss_row_shift"])
+            if self.state.boss_side == "R":
+                col = int(VISIBILITY["mirror_column"]) - col
         stage = self.stage.record
-        glyph = stage["rows"][9 + row][2 + col]
+        glyph = stage["rows"][row][col]
         terrain: dict[str, Any] = stage["tiles"][glyph]
-        role = self.devices.get((9 + row, 2 + col), {}).get("role")
+        role = self.devices.get((row, col), {}).get("role")
         return terrain | {"device": role} if role else terrain
 
     def legal_moves(self, mask: dict[str, bool]) -> dict[int, Move]:
@@ -131,7 +156,7 @@ class LivePosition:
         for i, (slot, entity) in self.shop.items():
             equipment = slot.is_equipment or entity.kind == "equipment"
             capacity = (
-                len(s.item_inventory) < tac.TACTICAL_NUM_EQUIP
+                sum(bool(name) for name in s.item_inventory) < tac.TACTICAL_NUM_EQUIP
                 if equipment
                 else len(s.bench_units) < tac.TACTICAL_NUM_BENCH
             )
@@ -169,21 +194,36 @@ class LivePosition:
                 t
                 for t, tile in enumerate(terrain)
                 if (on_board or s.deployed < s.deploy_limit or t in occupied)
+                and (not self.boss_round or tile is not None or self.units[i][0].tile == t)
                 and _placeable(tile, entity)
             )
             if slots:
                 add(tac.TACTICAL_PLACE_BASE + i, Action("deploy_unit", unit_index=address), slots)
         for i, item in enumerate(self.items):
+            if item.kind == "empty":
+                continue
             add(tac.TACTICAL_DESTROY_EQUIP_BASE + i, Action("destroy_equip", item_index=i))
-            targets = tuple(
-                u
-                for u in self.addresses
-                if len(self.units[u][0].equipment_ids)
-                < _unit_record(*self.units[u], self.catalog).get("equipSlotNum", 2)
-            )
-            if targets and not str(item.record.get("kind")).startswith("consume_on_equip"):
+            targets = tuple(u for u in self.addresses if self._can_equip(item, u))
+            if targets:
                 add(tac.TACTICAL_EQUIP_BASE + i, Action("equip_item", item_index=i), targets)
         return moves
+
+    def _can_equip(self, item: LiveEntity, slot: int) -> bool:
+        unit, entity = self.units[slot]
+        rec = item.record
+        if rec.get("itemType") != "EQUIP" or entity.kind != "operator":
+            return False
+        if rec.get("noDiy") and entity.record.get("isDiy"):
+            return False
+        if not str(rec.get("kind")).startswith("consume_on_equip"):
+            return True
+        golden = unit.is_golden or entity.record.get("isGolden", False)
+        return bool(rec.get("buffs")) and all(
+            buff["key"] in VISIBILITY["equip_consumes"]
+            or (buff["key"] in {"use_equip_upgrade_char", "equip_round_start_upgrade_char"}
+                and not golden)
+            for buff in rec["buffs"]
+        )
 
     def action(self, move: Move, slot: int, direction: int = 0) -> Action:
         if move.action.kind == "deploy_unit":
@@ -212,7 +252,9 @@ def reposition_candidates(pos: LivePosition) -> Iterator[Counterfactual]:
         (t for t in range(len(terrain)) if 10 + t not in board),
         key=lambda t: (abs(4 - t % 9) + abs(1.5 - t // 9), -(t % 9), t),
     )
-    if not any(terrain):
+    if pos.boss_round and not any(terrain):
+        empty = []
+    elif not any(terrain):
         empty = [t for t in empty if t not in (27, 35, 8)] or empty
     directions = tuple(d.lower() for d in tac.TACTICAL_DIRS)
 
@@ -246,6 +288,10 @@ def reposition_candidates(pos: LivePosition) -> Iterator[Counterfactual]:
 
     def equipment() -> Iterator[Counterfactual]:
         for item, name in enumerate(s.item_inventory[: tac.TACTICAL_NUM_EQUIP]):
+            rec = pos.items[item].record
+            consume = str(rec.get("kind")).startswith("consume_on_equip")
+            if rec.get("itemType") != "EQUIP" or consume:
+                continue
             for target, unit in units.items():
                 if len(unit.equipment_ids) >= _unit_record(unit, entities[target], pos.catalog).get(
                     "equipSlotNum", 2
@@ -275,7 +321,8 @@ def reposition_candidates(pos: LivePosition) -> Iterator[Counterfactual]:
     swaps = (
         placement(src, dst - 10, board[src].direction or "right")
         for src, dst in combinations(board, 2)
-        if _placeable(terrain[dst - 10], entities[src])
+        if (not pos.boss_round or terrain[dst - 10] is not None)
+        and _placeable(terrain[dst - 10], entities[src])
         and _placeable(terrain[src - 10], entities[dst])
     )
     sources = (bench | board) if s.deployed < s.deploy_limit else board
@@ -320,7 +367,7 @@ def _tile_class(tile: dict[str, Any]) -> str:
     return "forbidden"
 
 
-def _placeable(tile: dict[str, Any], entity: LiveEntity) -> bool:
+def _placeable(tile: dict[str, Any] | None, entity: LiveEntity) -> bool:
     if not tile:
         return True
     cls = _tile_class(tile)
@@ -362,7 +409,7 @@ def _units(frame: Frame, pos: LivePosition, tactical: bool) -> None:
         cap = rec.get("equipSlotNum", 2)
         tier = u.tier if "tier" in u.model_fields_set else e.tier or 1
         row, col = divmod(tile or 0, 9)
-        facing = (u.direction or "right").upper()
+        facing = u.direction.upper() if u.direction else None
         common = [
             tier / 6,
             golden,
@@ -414,6 +461,8 @@ def _units(frame: Frame, pos: LivePosition, tactical: bool) -> None:
             token[39:43] = t[5:9]
             dps = stats.get("atk", 0) / max(0.2, stats.get("bat") or 1) / 1000
             for dr, dc in grid:
+                if facing is None and (dr or dc):
+                    continue
                 if facing == "UP":
                     dr, dc = dc, -dr
                 elif facing == "DOWN":
@@ -437,7 +486,9 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
         row, col = divmod(i, 9)
         t[:2] = [row / 3, col / 8]
         tile = pos.terrain(i)
-        if tile:
+        if tile is None:
+            frame["tile_ids"][i] = VISIBILITY["unknown_entity_id"]
+        else:
             cls = _tile_class(tile)
             key = tile["tileKey"]
             t[2:12] = [
@@ -479,6 +530,8 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
 
     # Scale enemies only when the wire flags identify the training mode unambiguously.
     mode = pos.catalog.modes["mode_multi_abyss"] if s.is_ultimate and s.is_alliance else {}
+    if not s.is_alliance and s.regulation_level:
+        mode = pos.catalog.modes.get(f"mode_single_{s.regulation_level}", {})
     scale = mode.get("enemyScale", {}).get(str(s.round_index), {})
     hp_mul, atk_mul, speed = scale.get("hp", 1), scale.get("atk", 1), scale.get("speed", 1)
     enemies = Counter(pos.catalog.resolve(k, "enemy") for k in s.enemy_wave_hint if k)
@@ -511,10 +564,10 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
                 rank == "ELITE",
                 rank == "BOSS",
                 0,
-                min(1, stats.get("lifePointReduce", 0) / 10),
+                min(1, stats.get("lpr", 0) / 10),
             ]
     g = frame["global_vec"]
-    g[:4] = [_scaled(s.round_index, 15, 100), s.is_boss_round, s.is_ultimate, s.is_alliance]
+    g[:4] = [_scaled(s.round_index, 15, 100), pos.boss_round, s.is_ultimate, s.is_alliance]
     frame["global_ids"][:3] = [pos.stage.vocab_id, 0, pos.band.vocab_id]
     alive = min(1, (int(s.hp > 0) + sum(not tm.is_eliminated for tm in s.teammates)) / 4)
     hp = _scaled(s.hp, 45, 2)
@@ -536,6 +589,10 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
     ]
     if tactical:
         g[4:7] = [s.phase == "strategy_select", s.phase == "adaptation_draft", s.phase == "prep"]
+        g[7] = (
+            VISIBILITY["unknown_boss_side"] if pos.boss_round and s.boss_side is None
+            else float(s.boss_side == "R")
+        )
         g[8] = alive
         g[10:15] = [
             _scaled(s.gold, 50, 2),
@@ -549,7 +606,7 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
             _scaled(s.deployed, 8, 1.5),
             _scaled(s.deploy_limit, 8, 1.5),
             min(1, len(s.bench_units) / 10),
-            len(pos.items) / 5,
+            sum(item.kind != "empty" for item in pos.items) / 5,
             _scaled(s.overflow_stash_count, 5, 1),
             _scaled(s.round_index, 14, 1),
             *scaling,
@@ -653,6 +710,8 @@ def encode_tactical(
         )
         frame["shop_mask"][i], frame["shop_ids"][i] = 1, entity.vocab_id
     for i, item in enumerate(pos.items, tac.TACTICAL_NUM_PLACE_UNITS):
+        if item.kind == "empty":
+            continue
         frame["unit_ids"][i], frame["unit_mask"][i] = item.vocab_id, 1
         frame["unit_tokens"][i, [0, 3, 5, 8, 25]] = [1, 1, 1 / 6, 0.5, 0.5]
     for i, name in enumerate(s.adaptation_choices[: tac.TACTICAL_NUM_CHOICES]):
@@ -677,4 +736,6 @@ def encode_tactical(
         bool(s.adaptation_choices),
         s.phase == "round_result",
     ]
+    for name, columns in VISIBILITY["hidden_columns"].items():
+        frame[name][..., columns] = 0
     return _batch(frame, device)

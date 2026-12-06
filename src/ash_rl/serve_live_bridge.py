@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -28,6 +29,7 @@ from ash_rl.live_observation import (
     Move,
     encode_surrogate_batch,
     encode_tactical,
+    missing_wire_fields,
     reposition_candidates,
 )
 from ash_rl.live_state import (
@@ -213,6 +215,13 @@ def _policy_actions(
     return ranked, coop.item(), comp.item()
 
 
+def _checkpoint_version(path: Path | None) -> str:
+    if path is None:
+        return _FALLBACK
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 class LiveBridgeEngine:
     """Shared read-only models; observations and decision masks belong to each request."""
 
@@ -242,7 +251,24 @@ class LiveBridgeEngine:
             if policy_checkpoint is not None
             else None
         )
+        self.policy_version = _checkpoint_version(policy_checkpoint)
+        self.surrogate_version = _checkpoint_version(surrogate_checkpoint)
         self.model_tag = self.surrogate.preset_name if self.surrogate else _FALLBACK
+
+    def _log_decision(self, event: str, state: StrongholdState, action: Action | None) -> None:
+        _LOG.info(
+            "%s",
+            json.dumps({
+                "event": event,
+                "policy_version": self.policy_version,
+                "surrogate_version": self.surrogate_version,
+                "policy_fallback": (self.policy is None) if event == "select_action" else None,
+                "surrogate_fallback": self.surrogate is None,
+                "ocr_missing_fields": state.ocr_missing_fields,
+                "missing_wire_fields": missing_wire_fields(state),
+                "action": asdict(action) if action else None,
+            }),
+        )
 
     def health(self) -> dict[str, Any]:
         return {
@@ -295,6 +321,7 @@ class LiveBridgeEngine:
             zip(candidates, estimates, strict=True),
             key=lambda pair: (-pair[1]["perfect_prob"], pair[1]["expected_lp_loss"]),
         )
+        self._log_decision("suggest_reposition", pos.state, ranked[0][0].action if ranked else None)
         return {
             "baseline": baseline,
             "candidates_evaluated": len(candidates),
@@ -341,6 +368,7 @@ class LiveBridgeEngine:
                 moves,
                 self.top_k,
             )
+        self._log_decision("select_action", pos.state, ranked[0][0])
         return {
             "action": asdict(ranked[0][0]),
             "top_actions": [[asdict(action), prob] for action, prob in ranked],
@@ -466,6 +494,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--top-k", type=int, default=3)
     parser.add_argument("--data-root", type=Path, help="V3_1 data directory or its protocol root")
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
     engine = LiveBridgeEngine(
         surrogate_checkpoint=args.surrogate_checkpoint,
         policy_checkpoint=args.policy_checkpoint,

@@ -26,13 +26,19 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig, TeammateVisibility
 from ash_core.surrogate_schema import (
     SURROGATE_BIN_BYTES,
     SURROGATE_META_DIM,
     SURROGATE_TARGET_DIM,
 )
 from ash_core.tactical_schema import TACTICAL_BIN_BYTES
+
+
+def tactical_mode(mode: ModeConfig) -> ModeConfig:
+    if "teammate_visibility" in mode.model_fields_set:
+        return mode
+    return mode.model_copy(update={"teammate_visibility": TeammateVisibility.VISIBLE})
 
 
 class SurrogatePredictor(Protocol):
@@ -236,7 +242,7 @@ class StrongholdTacticalEnv:
         exact_engine: bool = False,
         training_worker: bool = False,
     ) -> None:
-        self._mode = mode or ModeConfig()
+        self._mode = tactical_mode(mode or ModeConfig())
         self._seats = tuple(controlled_seats)
         self._surrogate_server = surrogate_server
         self._surrogate_prob = surrogate_prob if surrogate_server is not None else 0.0
@@ -380,7 +386,7 @@ class AsyncTacticalVecEnv:
     ) -> tuple[int, int, NDArray[np.uint8], dict[str, Any], TacticalMatchSpec]:
         spec = self._spec_factory(idx, seed)
         self._specs[idx] = spec
-        mode_dict = spec.mode.model_dump()
+        mode_dict = tactical_mode(spec.mode).model_dump()
         mode_dict["band_explore_prob"] = spec.band_explore_prob
         mode_dict["band_explore_k"] = 6
         s_prob = spec.surrogate_prob if self._surrogate_server is not None else 0.0

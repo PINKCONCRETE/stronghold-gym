@@ -66,7 +66,7 @@ class TacticalBCCollectConfig:
     out_dir: Path
     target_samples: int = 400_000
     num_workers: int = 32
-    visibility: TeammateVisibility = TeammateVisibility.FULL
+    visibility: TeammateVisibility = TeammateVisibility.VISIBLE
     loadout_preset: str = "meta_v3_1_1"
     diy_preset: str = "none"
     teammates: tuple[str, ...] = ("mixed",)
@@ -367,6 +367,7 @@ class TacticalBCTrainConfig:
     seed: int = 42
     device: str = "auto"
     allow_legacy_encoding: bool = False
+    allow_full_observations: bool = False
 
 
 @dataclass(frozen=True)
@@ -544,6 +545,11 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
         torch.set_float32_matmul_precision("high")
     bf16_active = bool(cfg.use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
 
+    if not cfg.allow_full_observations:
+        for directory in cfg.data_dirs:
+            path = directory / "meta.json"
+            if path.is_file() and json.loads(path.read_bytes()).get("visibility") == "full":
+                raise ValueError(f"{path}: full observations require --allow-full-observations")
     obs_raw, act_all, rc_all, rk_all = _load_tactical_bc_shards(
         cfg.data_dirs, allow_legacy=cfg.allow_legacy_encoding
     )
@@ -748,7 +754,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
     parser.add_argument("--num-workers", type=int, default=32)
     parser.add_argument(
         "--teammate-visibility",
-        default="full",
+        default="visible",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
@@ -792,6 +798,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
         description="Pure-GPU DDP Factorized Atomic BC + Dual-Critic pretrainer (v4).",
     )
     parser.add_argument("--allow-legacy-encoding", action="store_true")
+    parser.add_argument("--allow-full-observations", action="store_true")
     parser.add_argument("--data-dir", type=Path, nargs="+", required=True)
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument(
@@ -817,6 +824,7 @@ def main_v4_bc(argv: list[str] | None = None) -> None:
         TacticalBCTrainConfig(
             data_dirs=tuple(args.data_dir),
             allow_legacy_encoding=args.allow_legacy_encoding,
+            allow_full_observations=args.allow_full_observations,
             checkpoint_dir=args.checkpoint_dir,
             model_preset=args.model_preset,
             epochs=args.epochs,

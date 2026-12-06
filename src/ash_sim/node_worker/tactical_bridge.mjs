@@ -1007,7 +1007,7 @@ function handleReset(msg) {
       start_round: actualStartRound,
       round: Number(match.round || 1),
       decision_kind: adv.next?.kind || null,
-      teammate_visibility: String(currentModeCfg?.teammate_visibility || 'full'),
+      teammate_visibility: String(currentModeCfg?.teammate_visibility || 'visible'),
     },
   };
 }

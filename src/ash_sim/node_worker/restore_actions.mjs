@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { getVersionData, setData } from '../../../third_party/stronghold-protocol/server/data.js';
 import { rememberOfficialBounds } from '../../../third_party/stronghold-protocol/shared/plugins/officialBounds.js';
-import { restorePrepMasks, mapBotIntentToTacticalTuple, tacticalReturns } from './tactical_encoding.mjs';
+import { restorePrepMasks, projectRecordedVisibility, mapBotIntentToTacticalTuple, tacticalReturns } from './tactical_encoding.mjs';
 
 const { header, events, result } = JSON.parse(readFileSync(0, 'utf8'));
 const data = getVersionData(header.version, { log: { info() {}, warn() {}, error() {} } });
@@ -18,6 +18,12 @@ const records = new Map();
 
 function restore(row) {
   const { state, playerId, intent, tactical } = row;
+  const raw = Buffer.from(tactical.obs, 'base64');
+  projectRecordedVisibility(raw, state, gd, playerId);
+  if (state.phase !== 'PREP') {
+    labels.push({ seq: row.seq, playerId, type: intent.t, ...tactical, obs: raw.toString('base64') });
+    return tactical.action;
+  }
   const { own } = state;
   const m = { gd, rules: header.rules, round: state.round };
   if (!seats.has(playerId)) seats.set(playerId, new PlayerState(m, { playerId, seat: own.seat }));
@@ -34,7 +40,6 @@ function restore(row) {
   ps.commandMarks = (own.prepMapChars || []).map(u => ({
     enemyId: u.defId, row: u.y, col: u.x, round: state.round,
   }));
-  const raw = Buffer.from(tactical.obs, 'base64');
   const meta = restorePrepMasks(raw, ps, state);
   let action = tactical.action;
   let reason = null;
@@ -63,7 +68,7 @@ for (const row of events.sort((a, b) => (a.preSeq ?? a.seq) - (b.preSeq ?? b.seq
     for (const [pid, target] of Object.entries(row.targets)) kills.set(pid, target[3]);
     continue;
   }
-  const factors = row.state.phase === 'PREP' ? restore(row) : row.tactical.action;
+  const factors = restore(row);
   if (!factors) continue;
   const pid = row.playerId;
   if (!records.has(pid)) records.set(pid, []);

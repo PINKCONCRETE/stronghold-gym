@@ -1,0 +1,424 @@
+{
+  "version": "visible_v1",
+  "unknown_entity_id": 1,
+  "unknown_boss_side": -1,
+  "boss_row_shift": -7,
+  "mirror_column": 20,
+  "default_mode": "visible",
+  "sources": [
+    "official_ocr",
+    "web_human",
+    "bot"
+  ],
+  "fields": {
+    "round_index": {
+      "official_ocr": "round_box or carried",
+      "web_human": "public.round",
+      "bot": "match.round",
+      "zero": "invalid"
+    },
+    "regulation_level": {
+      "official_ocr": "session parameter",
+      "web_human": "modeId",
+      "bot": "modeId",
+      "zero": "level zero"
+    },
+    "is_ultimate": {
+      "official_ocr": "session setting",
+      "web_human": "public.difficulty",
+      "bot": "difficulty",
+      "zero": "non-ultimate"
+    },
+    "is_alliance": {
+      "official_ocr": "session setting",
+      "web_human": "header.mode",
+      "bot": "mode",
+      "zero": "solo"
+    },
+    "phase": {
+      "official_ocr": "banner or corroborated timer/shop",
+      "web_human": "public.phase",
+      "bot": "phase",
+      "zero": "unknown phase"
+    },
+    "is_boss_round": {
+      "official_ocr": "wire flag or versioned round schedule",
+      "web_human": "public.bossRound",
+      "bot": "gd.bossRound",
+      "zero": "normal round"
+    },
+    "boss_side": {
+      "official_ocr": "optional explicit side; current OCR omits",
+      "web_human": "boss field side",
+      "bot": "deployFieldOf",
+      "zero": "L; unknown uses -1"
+    },
+    "gold": {
+      "official_ocr": "gold_box or carried",
+      "web_human": "own.funds",
+      "bot": "own.funds",
+      "zero": "zero gold"
+    },
+    "shop_level": {
+      "official_ocr": "shop_level_box or carried",
+      "web_human": "own.shop.level",
+      "bot": "own.shop.level",
+      "zero": "invalid"
+    },
+    "shop_expanded": {
+      "official_ocr": "shop_toggle_box",
+      "web_human": "not recorded",
+      "bot": "not applicable",
+      "zero": "collapsed"
+    },
+    "upgrade_cost": {
+      "official_ocr": "upgrade_cost_box or carried",
+      "web_human": "own.shop.upgradePrice",
+      "bot": "own.shop.upgradePrice",
+      "zero": "free upgrade"
+    },
+    "hp": {
+      "official_ocr": "hp_box or carried",
+      "web_human": "own.lp",
+      "bot": "own.lp",
+      "zero": "no LP"
+    },
+    "shield": {
+      "official_ocr": "wire only",
+      "web_human": "not recorded",
+      "bot": "not encoded",
+      "zero": "no shield"
+    },
+    "team_hp_total": {
+      "official_ocr": "wire only",
+      "web_human": "public.players[].lp",
+      "bot": "public.players[].lp",
+      "zero": "team has no LP"
+    },
+    "deploy_limit": {
+      "official_ocr": "deploy_count_box or carried",
+      "web_human": "own.deployCap",
+      "bot": "ps.deployCap",
+      "zero": "invalid"
+    },
+    "remaining_seconds": {
+      "official_ocr": "countdown_box or carried",
+      "web_human": "public.deadline/serverNow",
+      "bot": "scheduler",
+      "zero": "expired"
+    },
+    "shop_slots": {
+      "official_ocr": "slot OCR when expanded; may be cached",
+      "web_human": "own.shop.slots",
+      "bot": "own.shop.slots",
+      "zero": "observed empty shop"
+    },
+    "bench_units": {
+      "official_ocr": "board vision; identities may be unread",
+      "web_human": "state.hand",
+      "bot": "ps.hand",
+      "zero": "observed empty bench"
+    },
+    "board_units": {
+      "official_ocr": "board vision; identities may be unread",
+      "web_human": "state.board",
+      "bot": "ps.board",
+      "zero": "observed empty board"
+    },
+    "item_inventory": {
+      "official_ocr": "wire only",
+      "web_human": "state.temp",
+      "bot": "ps.temp",
+      "zero": "observed empty inventory"
+    },
+    "active_bonds": {
+      "official_ocr": "wire only",
+      "web_human": "own.bonds",
+      "bot": "own.bonds",
+      "zero": "observed zero members"
+    },
+    "active_bond_layers": {
+      "official_ocr": "wire only",
+      "web_human": "own.bonds[].layers",
+      "bot": "own.bonds[].layers",
+      "zero": "observed zero layers"
+    },
+    "adaptation_choices": {
+      "official_ocr": "choice_card_boxes",
+      "web_human": "own.personalChoice/public.sp",
+      "bot": "option intents",
+      "zero": "observed no choices"
+    },
+    "teammates": {
+      "official_ocr": "wire summaries only",
+      "web_human": "public.players",
+      "bot": "public.players",
+      "zero": "observed no teammates"
+    },
+    "band_id": {
+      "official_ocr": "band_box or carried",
+      "web_human": "own.bandId",
+      "bot": "own.bandId",
+      "zero": "no band selected"
+    },
+    "stage_id": {
+      "official_ocr": "wire only",
+      "web_human": "public.stageId",
+      "bot": "stageId",
+      "zero": "no stage selected"
+    },
+    "deploy_count": {
+      "official_ocr": "deploy_count_box or carried",
+      "web_human": "own.deployCount",
+      "bot": "ps.deployCount",
+      "zero": "empty board"
+    },
+    "overflow_stash_count": {
+      "official_ocr": "temp_stash_box or carried",
+      "web_human": "own.stashCount",
+      "bot": "own.stashCount",
+      "zero": "empty overflow"
+    },
+    "enemy_wave_hint": {
+      "official_ocr": "enemy_preview_box names",
+      "web_human": "own.nextEnemies[].enemyKey",
+      "bot": "own.nextEnemies[].enemyKey",
+      "zero": "observed empty preview"
+    },
+    "has_popup": {
+      "official_ocr": "popup_confirm_box",
+      "web_human": "own.personalChoice/shop.rewardOffer",
+      "bot": "option intents",
+      "zero": "closed"
+    },
+    "teammate_board": {
+      "official_ocr": "unavailable",
+      "web_human": "not in public.players",
+      "bot": "full mode reads players[].board",
+      "zero": "only a scouted empty board"
+    },
+    "spawn_schedule": {
+      "official_ocr": "unavailable",
+      "web_human": "not a live OCR field",
+      "bot": "full mode reads wave.spawns/routes",
+      "zero": "only an observed empty schedule"
+    },
+    "pool_remaining": {
+      "official_ocr": "unavailable",
+      "web_human": "not in private shop",
+      "bot": "full mode reads pool.remaining",
+      "zero": "only a known depleted pool"
+    },
+    "shop_slots[].slot_index": {
+      "official_ocr": "position of card ROI",
+      "web_human": "own.shop.slots array index",
+      "bot": "own.shop.slots array index",
+      "zero": "first shop slot"
+    },
+    "shop_slots[].entity_id": {
+      "official_ocr": "slot name OCR; null for unread or sold",
+      "web_human": "shop slot id",
+      "bot": "shop slot id",
+      "zero": "empty entity ID"
+    },
+    "shop_slots[].is_equipment": {
+      "official_ocr": "card appearance or name resolution",
+      "web_human": "shop slot kind",
+      "bot": "shop slot kind",
+      "zero": "operator"
+    },
+    "shop_slots[].cost": {
+      "official_ocr": "cost ROI; may be carried",
+      "web_human": "own.shop.slots[].price",
+      "bot": "own.shop.slots[].price",
+      "zero": "free purchase"
+    },
+    "shop_slots[].is_frozen": {
+      "official_ocr": "wire only",
+      "web_human": "shop slot frozen",
+      "bot": "shop slot frozen",
+      "zero": "unfrozen"
+    },
+    "shop_slots[].is_sold": {
+      "official_ocr": "sold badge; empty text can also produce sold",
+      "web_human": "shop slot sold",
+      "bot": "shop slot sold",
+      "zero": "unsold"
+    },
+    "units[].instance_id": {
+      "official_ocr": "physical position alias for anonymous occupants",
+      "web_human": "piece.uid",
+      "bot": "piece.uid",
+      "zero": "no occupant"
+    },
+    "units[].operator_id": {
+      "official_ocr": "unknown on occupancy-only detections",
+      "web_human": "piece.id",
+      "bot": "piece.id",
+      "zero": "empty ID, unknown uses bucket 1"
+    },
+    "units[].tier": {
+      "official_ocr": "catalog if identified; wire may supply default",
+      "web_human": "catalog tierOf(piece.id)",
+      "bot": "catalog tierOf(piece.id)",
+      "zero": "unknown tier"
+    },
+    "units[].is_deployed": {
+      "official_ocr": "board vs bench occupancy",
+      "web_human": "state.board vs hand",
+      "bot": "ps.board vs hand",
+      "zero": "bench"
+    },
+    "units[].tile_x": {
+      "official_ocr": "board grid column",
+      "web_human": "state.board[].col minus 2",
+      "bot": "board col minus 2",
+      "zero": "leftmost column"
+    },
+    "units[].tile_y": {
+      "official_ocr": "board grid row",
+      "web_human": "state.board[].row minus 9",
+      "bot": "board row minus 9",
+      "zero": "top row"
+    },
+    "units[].direction": {
+      "official_ocr": "wire only; absent for anonymous occupants",
+      "web_human": "board piece dir",
+      "bot": "board piece dir",
+      "zero": "all facing bits zero when unknown"
+    },
+    "units[].equipment_ids": {
+      "official_ocr": "wire only",
+      "web_human": "piece.items",
+      "bot": "piece.items",
+      "zero": "seen carrier with no equipment"
+    },
+    "units[].is_golden": {
+      "official_ocr": "wire only",
+      "web_human": "catalog or piece.golden",
+      "bot": "catalog or piece.golden",
+      "zero": "normal form"
+    },
+    "units[].hp_ratio": {
+      "official_ocr": "wire only",
+      "web_human": "not part of prep view",
+      "bot": "not encoded in tactical tokens",
+      "zero": "zero remaining fraction"
+    },
+    "teammates[].hp": {
+      "official_ocr": "wire summary only",
+      "web_human": "public.players[].lp",
+      "bot": "public.players[].lp",
+      "zero": "zero LP"
+    },
+    "teammates[].seat_index": {
+      "official_ocr": "wire summary only",
+      "web_human": "public.players[].seat",
+      "bot": "public.players[].seat",
+      "zero": "first seat"
+    },
+    "teammates[].primary_bond": {
+      "official_ocr": "wire summary only",
+      "web_human": "top public bond by tier then count",
+      "bot": "top public bond by tier then count",
+      "zero": "no active bond"
+    },
+    "teammates[].is_eliminated": {
+      "official_ocr": "wire summary only",
+      "web_human": "public.players[].alive",
+      "bot": "public.players[].alive",
+      "zero": "alive"
+    },
+    "equip_target_mask": {
+      "official_ocr": "equipment row and visible carrier slots",
+      "web_human": "captured pre-action item/target UIDs",
+      "bot": "fixed item and unit slots",
+      "zero": "no selectable pair"
+    }
+  },
+  "hidden_columns": {
+    "tile_tokens": [
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "unit_tokens": [
+      43
+    ],
+    "shop_tokens": [
+      23,
+      25
+    ],
+    "teammate_tokens": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "wave_tokens": [
+      10,
+      12,
+      13,
+      14,
+      15
+    ],
+    "choice_tokens": [
+      9,
+      16,
+      17
+    ],
+    "global_vec": [
+      28,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43
+    ],
+    "bond_tokens": [
+      7
+    ]
+  },
+  "equip_consumes": [
+    "use_equip_bond_layer",
+    "use_equip_next_gold",
+    "equip_destory_gain_random_coin",
+    "use_equip_spe_goods_equip",
+    "use_equip_take_shop",
+    "equip_use_deploy",
+    "equip_destory_first_bond_char",
+    "equip_destory_gain_coin",
+    "equip_destory_skill_pool",
+    "equip_use_main_bond"
+  ],
+  "semantics": {
+    "seen": "A named source observed the field in this frame. A serialized default alone does not establish this.",
+    "unknown": "Absent, unread, unresolved, or carried from a prior frame. Legacy OCR frames do not transmit per-field read status.",
+    "zero": "A known empty or numeric zero has the per-field meaning below."
+  }
+}
