@@ -52,6 +52,7 @@ from ash_core.tactical_schema import (
 from ash_rl.bc_provenance import match_split
 from ash_rl.models import MODEL_PRESETS, portable_cfg_dict
 from ash_rl.ppo import _resolve_device_and_ddp
+from ash_rl.run_manifest import build_manifest, register
 from ash_rl.tactical_model import (
     StrongholdTacticalPolicy,
     load_tactical_policy,
@@ -531,6 +532,7 @@ def _save_tactical_checkpoint(
     path: Path,
     policy: StrongholdTacticalPolicy,
     cfg: Any,
+    manifest: dict[str, Any],
     extra: dict[str, Any],
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -539,6 +541,15 @@ def _save_tactical_checkpoint(
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
             "cfg": portable_cfg_dict(cfg),
+            "run_manifest": register(
+                manifest,
+                {
+                    "kind": "whole_match_validation",
+                    "matches": extra["validation_matches"],
+                    "passed": math.isfinite(extra["val_loss"]),
+                    "by_source": extra["validation_by_source"],
+                },
+            ),
             **extra,
         },
         path,
@@ -570,6 +581,16 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
     tr_idx, by_source, held_matches = match_split(cfg.data_dirs, cfg.val_frac, cfg.seed)
     n_val = sum(map(len, by_source.values()))
     best_sources: dict[str, dict[str, float | None]] = {}
+    manifest = (
+        build_manifest(
+            cfg.resume_from,
+            cfg.data_dirs,
+            mode=ModeConfig(teammate_visibility=TeammateVisibility.VISIBLE),
+            inputs={"split_seed": cfg.seed, "validation_matches": held_matches},
+        )
+        if rank == 0
+        else {}
+    )
 
     if cfg.resume_from is not None and cfg.resume_from.exists():
         base_model = load_tactical_policy(cfg.resume_from, device)
@@ -758,6 +779,7 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                         ckpt_path,
                         base_model,
                         cfg,
+                        manifest,
                         {
                             "epoch": epoch,
                             "val_loss": val_loss,
@@ -774,6 +796,7 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                 cfg.checkpoint_dir / "v4_bc_latest.pt",
                 base_model,
                 cfg,
+                manifest,
                 {
                     "epoch": cfg.epochs,
                     "val_loss": val_loss,

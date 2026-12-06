@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 import torch
 
-from ash_core.config import ModeConfig, TickRateConfig
-from ash_rl.tactical_eval import COHORTS, compare_records, main
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig, TickRateConfig
+from ash_rl.run_manifest import build_manifest, receipt, register
+from ash_rl.tactical_eval import COHORTS, compare_records, evaluation_mode, main, rule_fingerprint
 from ash_rl.tactical_model import StrongholdTacticalPolicy
 from ash_rl.tactical_ppo import _record_match_stats
 from ash_sim.tactical_env import TacticalMatchSpec
@@ -164,3 +165,81 @@ def test_cli_cpu_paired_checkpoint_and_record_replay(
         == 2
     )
     assert json.loads(capsys.readouterr().out) == first
+    # A registered candidate can retain its gate outcome alongside its training evaluation.
+    payload = torch.load(checkpoint, weights_only=True)
+    base = build_manifest(None, (), mode=evaluation_mode(DEFAULT_GAME_VERSION), inputs={})
+    payload["run_manifest"] = register(base, {"passed": True, "kind": "fixture"})
+    torch.save(payload, checkpoint)
+    registered = tmp_path / "registered.pt"
+    assert (
+        main(
+            [
+                "--candidate",
+                str(checkpoint),
+                "--incumbent-records",
+                str(incumbent),
+                "--registered-out",
+                str(registered),
+                *args,
+            ]
+        )
+        == 2
+    )
+    gate = torch.load(registered, weights_only=True)["run_manifest"]["gate"]
+    assert gate["decision"] == "INCONCLUSIVE" and not gate["passed"]
+    assert gate["plan"]["seeds"] == [101]
+
+
+def test_gate_requires_bound_manifest_before_promotion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mode = evaluation_mode(DEFAULT_GAME_VERSION)
+    fp = rule_fingerprint(mode)
+    plan = {
+        "seeds": list(range(1, 21)),
+        "cohorts": ["four-seat"],
+        "endgame_round": 11,
+        "game_version": DEFAULT_GAME_VERSION,
+        "rule_fingerprint": fp,
+    }
+    paths = [tmp_path / "a.jsonl", tmp_path / "b.jsonl"]
+    args = [
+        "--candidate-records",
+        str(paths[0]),
+        "--incumbent-records",
+        str(paths[1]),
+        "--num-games",
+        "20",
+        "--seed-start",
+        "1",
+        "--cohorts",
+        "four-seat",
+    ]
+    manifests = []
+    base = build_manifest(None, (), mode=mode, inputs={"seed_start": 500})
+    for i, path in enumerate(paths):
+        rows = [
+            r
+            | {
+                "rule_fingerprint": fp,
+                "version": DEFAULT_GAME_VERSION,
+                "win": not i,
+                "boss_progress": 1.0 - i,
+            }
+            for r in _records()
+        ]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        manifest = register(base, {"passed": True})
+        manifests.append(receipt(manifest, str(i) * 64, rows, plan))
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["manifest_errors"].keys() == {
+        "candidate",
+        "incumbent",
+    }
+    for path, registration in zip(paths, manifests, strict=True):
+        path.with_suffix(".manifest.json").write_text(json.dumps(registration))
+    assert main(args) == 0 and json.loads(capsys.readouterr().out)["passed"]
+    changed = manifests[0] | {"records_sha256": "stale"}
+    paths[0].with_suffix(".manifest.json").write_text(json.dumps(changed))
+    assert main(args) == 1
+    assert "fingerprint" in json.loads(capsys.readouterr().out)["manifest_errors"]["candidate"]

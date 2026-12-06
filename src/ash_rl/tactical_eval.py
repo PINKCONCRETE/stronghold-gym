@@ -9,12 +9,20 @@ import math
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from statistics import NormalDist, mean
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
+from ash_core.config import (
+    DEFAULT_GAME_VERSION,
+    DifficultyMode,
+    MatchFormat,
+    ModeConfig,
+    TeammateVisibility,
+    TickRateConfig,
+)
 
 COHORTS = ("single-seat", "four-seat", "endgame")
 MIN_PAIRS = 20
@@ -38,6 +46,24 @@ def rule_fingerprint(mode: ModeConfig) -> str:
         digest.update(path.relative_to(root).as_posix().encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
     return digest.hexdigest()
+
+
+def evaluation_mode(
+    game_version: str,
+    visibility: TeammateVisibility = TeammateVisibility.VISIBLE,
+    lineup: str = "mixed",
+) -> ModeConfig:
+    return ModeConfig(
+        game_version=game_version,
+        difficulty=DifficultyMode.ULTIMATE,
+        match_format=MatchFormat.ALLIANCE,
+        num_seats=4,
+        teammate_strategies=(lineup,),
+        teammate_visibility=visibility,
+        loadout_preset="meta_v3_1_1",
+        diy_preset="none",
+        tick_rate=TickRateConfig(boss_fps=30),
+    )
 
 
 class MatchRecord(BaseModel):
@@ -208,13 +234,23 @@ def _small_sample_decline(deltas: list[float]) -> bool:
     return 2 * tail < 0.05
 
 
-def _records(args: argparse.Namespace, side: str, seeds: list[int]) -> list[dict[str, Any]]:
+def _records(
+    args: argparse.Namespace, side: str, seeds: list[int], plan: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    import torch
+
+    from ash_rl.models import load_checkpoint_payload
+    from ash_rl.run_manifest import file_hash, receipt
+
     path = getattr(args, f"{side}_records")
     if path is not None:
         with Path(path).open(encoding="utf-8") as stream:
-            return [json.loads(line) for line in stream if line.strip()]
+            rows = [json.loads(line) for line in stream if line.strip()]
+        sidecar = path.with_suffix(".manifest.json")
+        return rows, json.loads(sidecar.read_bytes()) if sidecar.is_file() else {}
     from ash_rl.tactical_ppo import evaluate_tactical_policy_real
 
+    checkpoint_hash = file_hash(getattr(args, side))
     records: list[dict[str, Any]] = []
     for cohort in args.cohorts:
         result = evaluate_tactical_policy_real(
@@ -226,12 +262,20 @@ def _records(args: argparse.Namespace, side: str, seeds: list[int]) -> list[dict
             device_str=args.device,
         )
         records.extend(result["records"])
+    checkpoint = getattr(args, side)
+    payload = load_checkpoint_payload(checkpoint, torch.device("cpu"))
+    if file_hash(checkpoint) != checkpoint_hash:
+        raise ValueError("Checkpoint changed during evaluation")
+    evidence = receipt(payload.get("run_manifest"), checkpoint_hash, records, plan)
     if args.records_dir:
         args.records_dir.mkdir(parents=True, exist_ok=True)
         (args.records_dir / f"{side}.jsonl").write_text(
             "".join(json.dumps(r, allow_nan=False) + "\n" for r in records), encoding="utf-8"
         )
-    return records
+        (args.records_dir / f"{side}.manifest.json").write_text(
+            json.dumps(evidence, allow_nan=False), encoding="utf-8"
+        )
+    return records, evidence
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -247,18 +291,84 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--records-dir", type=Path, help="Save newly run per-match JSONL")
     parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument(
+        "--registered-out",
+        type=Path,
+        help="Write a new candidate checkpoint carrying this gate result",
+    )
     args = parser.parse_args(argv)
+    if args.registered_out and (args.candidate is None or args.registered_out.exists()):
+        parser.error("--registered-out requires --candidate and a new output path")
     if args.num_games < 1 or not 1 <= args.seed_start <= 2**32 - args.num_games:
         parser.error("Choose a nonempty seed range within 1..4294967295")
     seeds = list(range(args.seed_start, args.seed_start + args.num_games))
+    from ash_rl.run_manifest import check_receipt
+
     try:
+        plan = {
+            "seeds": seeds,
+            "cohorts": list(args.cohorts),
+            "endgame_round": args.endgame_round,
+            "game_version": args.game_version,
+            "rule_fingerprint": rule_fingerprint(evaluation_mode(args.game_version)),
+        }
+        left, candidate = _records(args, "candidate", seeds, plan)
+        right, incumbent = _records(args, "incumbent", seeds, plan)
         result = compare_records(
-            _records(args, "candidate", seeds),
-            _records(args, "incumbent", seeds),
+            left,
+            right,
             seeds=seeds,
             cohorts=args.cohorts,
             endgame_round=args.endgame_round,
         )
+        errors = {}
+        for side, registration, rows in (
+            ("candidate", candidate, left),
+            ("incumbent", incumbent, right),
+        ):
+            try:
+                check_receipt(registration, rows, plan)
+                if any(
+                    row.get("rule_fingerprint") != plan["rule_fingerprint"]
+                    or row.get("version") != args.game_version
+                    for row in rows
+                ):
+                    raise ValueError("Evaluation rule fingerprint mismatch")
+            except ValueError as exc:
+                errors[side] = str(exc)
+        if errors and result["decision"] == "PROMOTE":
+            result.update(decision="REJECT", reason="Invalid run manifest")
+        result["manifest_errors"] = errors
+        result["evaluation_plan"] = plan
+        result["passed"] = result["decision"] == "PROMOTE"
+        if args.registered_out:
+            if errors.get("candidate"):
+                raise ValueError(f"Cannot register candidate: {errors['candidate']}")
+            import torch
+
+            from ash_rl.models import load_checkpoint_payload
+            from ash_rl.run_manifest import file_hash, register
+
+            payload = load_checkpoint_payload(args.candidate, torch.device("cpu"))
+            if file_hash(args.candidate) != candidate["checkpoint_sha256"]:
+                raise ValueError("Candidate changed after evaluation")
+            manifest = dict(payload["run_manifest"])
+            manifest.pop("manifest_hash")
+            training_evaluation = manifest.pop("evaluation")
+            manifest["gate"] = {
+                "plan": plan,
+                "passed": result["passed"],
+                "decision": result["decision"],
+                "reason": result["reason"],
+                "candidate_receipt": candidate["receipt_sha256"],
+                "incumbent_receipt": incumbent.get("receipt_sha256"),
+            }
+            payload["run_manifest"] = register(manifest, training_evaluation)
+            args.registered_out.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=args.registered_out.parent) as scratch:
+                staged = Path(scratch) / "registered.pt"
+                torch.save(payload, staged)
+                args.registered_out.hardlink_to(staged)
     except (OSError, ValueError, RuntimeError) as exc:
         result = {"decision": "REJECT", "reason": str(exc), "cohorts": {}}
     print(json.dumps(result, allow_nan=False))

@@ -304,6 +304,12 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
         )
     )
     assert bc_sum.checkpoint_path is not None and bc_sum.checkpoint_path.exists()
+    from ash_rl.run_manifest import validate
+
+    bc_manifest = torch.load(bc_sum.checkpoint_path, weights_only=False)["run_manifest"]
+    validate(bc_manifest)
+    assert bc_manifest["data"]["shards"][0]["rows.jsonl"]
+    assert bc_manifest["evaluation"]["matches"]
     assert bc_sum.validation_by_source["bot"]["rows"]
     assert bc_sum.validation_by_source["official_ocr"]["loss"] is None
     reloaded = load_tactical_policy(bc_sum.checkpoint_path, torch.device("cpu"))
@@ -338,6 +344,9 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
     )
     assert ppo_sum.updates >= 2
     assert ppo_sum.checkpoint_path is not None and ppo_sum.checkpoint_path.exists()
+    ppo_manifest = torch.load(ppo_sum.checkpoint_path, weights_only=False)["run_manifest"]
+    validate(ppo_manifest)
+    assert ppo_manifest["parent_checkpoint"]["name"] == bc_sum.checkpoint_path.name
 
     # 4. Run 100% real Battle.js, zero-bot.js-crutch eval (verifies wait_full_match summary)
     replay_check = Path(__file__).parent / "fixtures" / "check_eval_battle.mjs"

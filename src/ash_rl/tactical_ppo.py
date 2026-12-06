@@ -48,12 +48,13 @@ from ash_core.tactical_schema import (
 )
 from ash_rl.models import MODEL_PRESETS, portable_cfg_dict
 from ash_rl.ppo import _compute_gae_1d_np, _resolve_device_and_ddp
+from ash_rl.run_manifest import build_manifest, file_hash, register
 from ash_rl.surrogate import (
     SurrogateInferenceServer,
     compute_surrogate_loss,
     load_surrogate_from_checkpoint,
 )
-from ash_rl.tactical_eval import rule_fingerprint
+from ash_rl.tactical_eval import evaluation_mode, rule_fingerprint
 from ash_rl.tactical_model import StrongholdTacticalPolicy, load_tactical_policy
 from ash_sim.tactical_env import (
     AsyncTacticalVecEnv,
@@ -136,6 +137,8 @@ def _save_v4_checkpoint(
     cfg: TacticalPPOConfig,
     mode: ModeConfig,
     global_step: int,
+    provenance: dict[str, Any],
+    selection_scores: list[float],
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -143,6 +146,18 @@ def _save_v4_checkpoint(
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
             "tactical_ppo_cfg": portable_cfg_dict(cfg),
+            "run_manifest": register(
+                provenance,
+                {
+                    "kind": "training_integrity",
+                    "global_step": global_step,
+                    "exact_selection_scores": selection_scores[-80:],
+                    "passed": global_step > 0
+                    and all(
+                        bool(torch.isfinite(parameter).all()) for parameter in policy.parameters()
+                    ),
+                },
+            ),
             "mode_cfg": mode.model_dump(),
             "global_step": global_step,
         },
@@ -223,6 +238,23 @@ def train_tactical_dyna_ppo(
     )
 
     device, rank, world_size, use_ddp = _resolve_device_and_ddp(cfg.device)
+    provenance = (
+        build_manifest(
+            cfg.resume_from,
+            (),
+            mode=base_mode,
+            inputs={
+                "seed_start": cfg.seed,
+                "rank_stride": 10_000,
+                "world_size": world_size,
+                "num_envs": cfg.num_envs,
+                "curriculum": portable_cfg_dict(cfg),
+                "surrogate_sha256": file_hash(cfg.surrogate_ckpt) if cfg.surrogate_ckpt else None,
+            },
+        )
+        if rank == 0
+        else {}
+    )
     seed = cfg.seed + rank * 10_000
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -851,6 +883,8 @@ def train_tactical_dyna_ppo(
                             cfg,
                             base_mode,
                             global_step,
+                            provenance,
+                            selection_scores,
                         )
                 if cfg.save_every_updates > 0 and update % cfg.save_every_updates == 0:
                     _save_v4_checkpoint(
@@ -859,11 +893,15 @@ def train_tactical_dyna_ppo(
                         cfg,
                         base_mode,
                         global_step,
+                        provenance,
+                        selection_scores,
                     )
 
         if rank == 0:
             ckpt_path = cfg.checkpoint_dir / "latest.pt"
-            _save_v4_checkpoint(ckpt_path, policy, cfg, base_mode, global_step)
+            _save_v4_checkpoint(
+                ckpt_path, policy, cfg, base_mode, global_step, provenance, selection_scores
+            )
             if (
                 sur_train_net is not None
                 and audit_buffer is not None
@@ -922,17 +960,7 @@ def evaluate_tactical_policy_real(
     )
     policy = load_tactical_policy(checkpoint_path, device)
     policy.eval()
-    mode = ModeConfig(
-        game_version=game_version,
-        difficulty=DifficultyMode.ULTIMATE,
-        match_format=MatchFormat.ALLIANCE,
-        num_seats=4,
-        teammate_strategies=(lineup,),
-        teammate_visibility=visibility,
-        loadout_preset="meta_v3_1_1",
-        diy_preset="none",
-        tick_rate=TickRateConfig(boss_fps=30),
-    )
+    mode = evaluation_mode(game_version, visibility, lineup)
     seats = (0, 1, 2, 3) if four_seat else (0,)
     env = StrongholdTacticalEnv(
         mode=mode,
