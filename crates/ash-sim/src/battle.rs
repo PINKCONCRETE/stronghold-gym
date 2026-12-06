@@ -1,0 +1,354 @@
+//! Fixed 30 Hz normal-field lifecycle. Static tables live in Case. A battle owns
+//! its timers and a preallocated, insertion-ordered pool; steps never allocate.
+use crate::data::{Case, ENEMIES, EnemyDef, POSITION};
+use crate::rng::Rng;
+use serde_json::{Value, json};
+
+const DT: f64 = 1.0 / 30.0;
+const NEVER: f64 = f64::NEG_INFINITY;
+fn countdown(v: f64) -> f64 {
+    let left = v - DT;
+    if left > 1e-9 { left } else { 0.0 }
+}
+fn bits(x: f64) -> String {
+    format!("{:016x}", x.to_bits())
+}
+
+#[derive(Clone)]
+struct Fighter {
+    hp: f64,
+    cd: f64,
+    damage: f64,
+    taken: f64,
+    attacks: u32,
+    last_hit: f64,
+    last_atk: f64,
+}
+impl Fighter {
+    fn new(hp: f64) -> Self {
+        Self {
+            hp,
+            cd: 0.0,
+            damage: 0.0,
+            taken: 0.0,
+            attacks: 0,
+            last_hit: NEVER,
+            last_atk: NEVER,
+        }
+    }
+    fn strike(&mut self, target: &mut Fighter, atk: f64, def: f64, time: f64) {
+        self.last_atk = time;
+        self.attacks += 1;
+        let before = target.hp;
+        target.hp = (before - (atk - def).max(atk * 0.05)).max(0.0);
+        let dealt = before - target.hp;
+        target.taken += dealt;
+        target.last_hit = time;
+        self.damage += dealt;
+    }
+    fn trace(&self) -> Value {
+        json!({"hp":bits(self.hp),"cd":bits(self.cd),"dmg":bits(self.damage),
+        "taken":bits(self.taken),"attacks":self.attacks,"lastHit":bits(self.last_hit),"lastAttack":bits(self.last_atk)})
+    }
+}
+
+struct Enemy {
+    kind: usize,
+    body: Fighter,
+    x: f64,
+    y: f64,
+    waypoint: usize,
+    alive: bool,
+    blocked: bool,
+    swing: bool,
+    moving: bool,
+    speedup: bool,
+    stand_until: f64,
+}
+impl Enemy {
+    fn contact(&self) -> bool {
+        let dx = self.x - f64::from(POSITION[1]);
+        let dy = self.y - f64::from(POSITION[0]);
+        dx * dx + dy * dy < 0.49999037
+    }
+    fn in_range(&self) -> bool {
+        let dx = ((self.x - f64::from(POSITION[1])).abs() - 0.5).max(0.0);
+        let dy = ((self.y - f64::from(POSITION[0])).abs() - 0.5).max(0.0);
+        dx < 0.1 - 1e-9 && dy < 0.1 - 1e-9 && dx * dx + dy * dy < 0.1 * 0.1
+    }
+    fn remaining(&self, case: &Case) -> f64 {
+        let [r, c] = case.path[self.waypoint];
+        let dx = f64::from(c) - self.x;
+        let dy = f64::from(r) - self.y;
+        (dx * dx + dy * dy).sqrt() + case.suffix[self.waypoint]
+    }
+    fn walk(&mut self, case: &Case, def: EnemyDef, can_block: bool) -> bool {
+        let mul = if self.speedup { case.speed_mul } else { 1.0 };
+        let mut dist = ((def.stats.move_speed * mul) * 0.5) * DT;
+        self.moving = true;
+        while dist > 1e-9 && self.waypoint < case.path.len() {
+            let [r, c] = case.path[self.waypoint];
+            let dx = f64::from(c) - self.x;
+            let dy = f64::from(r) - self.y;
+            let length = (dx * dx + dy * dy).sqrt();
+            if length <= dist {
+                self.x = f64::from(c);
+                self.y = f64::from(r);
+                dist -= length;
+                self.waypoint += 1;
+            } else {
+                self.x += (dx / length) * dist;
+                self.y += (dy / length) * dist;
+                dist = 0.0;
+            }
+            if can_block && self.contact() {
+                self.blocked = true;
+                self.moving = false;
+                break;
+            }
+        }
+        self.waypoint == case.path.len()
+    }
+}
+
+pub struct Battle<'a> {
+    case: &'a Case,
+    pub ticks: u32,
+    pub killed: u32,
+    pub leaked: u32,
+    pub reason: Option<&'static str>,
+    rng: Rng,
+    dp: f64,
+    ally: Fighter,
+    sp: f64,
+    left: f64,
+    activations: u32,
+    last_start: f64,
+    enemies: Vec<Enemy>,
+    leak_order: Vec<usize>,
+    blocked: u32,
+}
+
+impl<'a> Battle<'a> {
+    pub fn new(case: &'a Case) -> Self {
+        Self {
+            case,
+            ticks: 0,
+            killed: 0,
+            leaked: 0,
+            reason: None,
+            rng: Rng::new(case.seed),
+            dp: case.dp_init,
+            ally: Fighter::new(case.yak.stats.max_hp),
+            sp: 0.0,
+            left: 0.0,
+            activations: 0,
+            last_start: NEVER,
+            enemies: Vec::with_capacity(case.spawns.len()),
+            leak_order: Vec::with_capacity(case.spawns.len()),
+            blocked: 0,
+        }
+    }
+    fn time(&self) -> f64 {
+        f64::from(self.ticks) * DT
+    }
+    fn target(&self) -> Option<usize> {
+        self.enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.alive && (e.blocked || e.in_range()))
+            .min_by(|(_, a), (_, b)| {
+                b.blocked
+                    .cmp(&a.blocked)
+                    .then_with(|| a.remaining(self.case).total_cmp(&b.remaining(self.case)))
+            })
+            .map(|(i, _)| i)
+    }
+    pub fn step(&mut self) {
+        if self.reason.is_some() {
+            return;
+        }
+        let case = self.case;
+        let time = self.time();
+        let yak = &case.yak;
+        while let Some(spawn) = case.spawns.get(self.enemies.len()) {
+            if spawn.time > time + 1e-9 {
+                break;
+            }
+            self.enemies.push(Enemy {
+                kind: spawn.kind,
+                body: Fighter::new(case.enemies[spawn.kind].stats.max_hp),
+                x: f64::from(case.start[1]),
+                y: f64::from(case.start[0]),
+                waypoint: 0,
+                alive: true,
+                blocked: false,
+                swing: false,
+                moving: false,
+                speedup: false,
+                stand_until: NEVER,
+            });
+        }
+        self.dp = (self.dp + case.dp_rate * DT).min(case.dp_max);
+        let committed = if self.ally.cd <= DT + 1e-9 {
+            self.target()
+        } else {
+            None
+        };
+        for e in &mut self.enemies {
+            if !e.alive {
+                continue;
+            }
+            let def = case.enemies[e.kind];
+            let prev = e.body.cd;
+            e.body.cd = countdown(prev);
+            if e.body.cd <= def.wind + 1e-9 && e.blocked {
+                if !e.swing {
+                    e.swing = true;
+                    if prev < def.wind {
+                        e.body.cd = def.wind;
+                    }
+                }
+                if e.body.cd <= 0.0 {
+                    e.swing = false;
+                    let defense = yak.stats.def
+                        * if self.left > 0.0 {
+                            1.0 + yak.def_pct
+                        } else {
+                            1.0
+                        };
+                    e.body.strike(&mut self.ally, def.stats.atk, defense, time);
+                    if self.sp == yak.cost && self.left == 0.0 {
+                        self.left = yak.duration;
+                        self.sp = 0.0;
+                        self.activations += 1;
+                        self.last_start = time;
+                        let max = yak.stats.max_hp * (1.0 + yak.hp_pct);
+                        self.ally.hp = (self.ally.hp * (max / yak.stats.max_hp)).min(max);
+                    }
+                    e.body.cd = def.stats.interval();
+                    e.stand_until = time + def.rest;
+                }
+            }
+            if e.blocked {
+                continue;
+            }
+            let can_block = self.blocked + def.stats.block_cnt <= yak.stats.block_cnt;
+            if can_block && e.contact() {
+                e.blocked = true;
+                e.moving = false;
+            } else if e.walk(case, def, can_block) {
+                e.alive = false;
+                self.leaked += 1;
+                self.leak_order.push(e.kind);
+            }
+            if e.blocked {
+                self.blocked += def.stats.block_cnt;
+            }
+        }
+        if self.left > 0.0 {
+            self.left -= DT;
+            if self.left <= 1e-9 {
+                self.left = 0.0;
+                let max = yak.stats.max_hp * (1.0 + yak.hp_pct);
+                self.ally.hp = (self.ally.hp * (yak.stats.max_hp / max)).min(yak.stats.max_hp);
+            }
+        }
+        if self.left == 0.0 {
+            self.sp += yak.recovery * DT;
+            if self.sp > yak.cost - 1e-9 {
+                self.sp = yak.cost;
+            }
+        }
+        self.ally.cd = countdown(self.ally.cd);
+        if self.ally.cd == 0.0
+            && let Some(i) = self
+                .target()
+                .or_else(|| committed.filter(|i| self.enemies[*i].alive))
+        {
+            let e = &mut self.enemies[i];
+            let def = case.enemies[e.kind];
+            self.ally
+                .strike(&mut e.body, yak.stats.atk, def.stats.def, time);
+            self.ally.cd = yak.stats.interval();
+            if e.body.hp == 0.0 {
+                self.killed += 1;
+                e.alive = false;
+                if e.blocked {
+                    self.blocked -= def.stats.block_cnt;
+                    e.blocked = false;
+                }
+            }
+        }
+        // content/devices.js refreshes terrain from the final position in the tick hook.
+        for enemy in &mut self.enemies {
+            if enemy.alive && !enemy.speedup {
+                enemy.speedup =
+                    case.speed_tiles[enemy.y.round() as usize - 9][enemy.x.round() as usize];
+            }
+        }
+        self.ticks += 1;
+        if self.enemies.len() == case.spawns.len() && self.enemies.iter().all(|e| !e.alive) {
+            self.reason = Some("cleared");
+        } else if self.time() >= case.limit - 1e-9 {
+            for e in self.enemies.iter().filter(|e| e.alive) {
+                self.leaked += 1;
+                self.leak_order.push(e.kind);
+            }
+            self.reason = Some("timeout");
+        }
+    }
+
+    /// Diagnostic projection. All floating values retain their IEEE-754 bit patterns.
+    pub fn trace(&self) -> Value {
+        let yak = &self.case.yak;
+        let active = self.left > 0.0;
+        let max = if active {
+            yak.stats.max_hp * (1.0 + yak.hp_pct)
+        } else {
+            yak.stats.max_hp
+        };
+        let defense = yak.stats.def * if active { 1.0 + yak.def_pct } else { 1.0 };
+        let res = (yak.stats.res + yak.bonus_res) * if active { 1.0 + yak.skill_res } else { 1.0 };
+        let enemies: Vec<_> = self
+            .enemies
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                json!({
+                    "id": i + 2, "def": ENEMIES[e.kind], "alive": e.alive,
+                    "moving": e.moving, "blocked": e.blocked, "x": bits(e.x), "y": bits(e.y),
+                    "waypoint": e.waypoint, "speedup": e.speedup, "swing": e.swing,
+                    "stand": bits(e.stand_until), "body": e.body.trace()
+                })
+            })
+            .collect();
+        let pending: Vec<_> = self.case.spawns[self.enemies.len()..]
+            .iter()
+            .map(|spawn| (bits(spawn.time), ENEMIES[spawn.kind]))
+            .collect();
+        let leaks: Vec<_> = self.leak_order.iter().map(|&k| ENEMIES[k]).collect();
+        let terminal = self.reason.map(|_| {
+            json!({
+                "time": bits((self.time() * 1000.0).round() / 1000.0),
+                "total": self.enemies.len(), "resolved": self.killed + self.leaked,
+                "creditedKills": self.killed, "perfect": self.leaked == 0,
+                "hpPct": bits((self.ally.hp / max).clamp(0.0, 1.0)),
+                "sp": bits((self.sp * 100.0).round() / 100.0), "skillActive": active,
+                "damageDealt": bits(self.ally.damage), "taken": self.ally.taken.round() as u64
+            })
+        });
+        json!({"tick":self.ticks,"time":bits(self.time()),"rng":self.rng.state(),"dp":bits(self.dp),
+            "pending":pending,"killed":self.killed,"leaked":self.leaked,"reason":self.reason,
+            "leakOrder":leaks,"result":terminal,"charges":u32::from(self.sp == yak.cost),
+            "ally":self.ally.trace(),"maxHp":bits(max),"defense":bits(defense),"res":bits(res),
+            "sp":bits(self.sp),"skillLeft":bits(self.left),"activations":self.activations,"lastStart":bits(self.last_start),
+            "buffs":if active{vec!["talent:yak","skill:1"]}else{vec!["talent:yak"]},
+            "enemies":enemies})
+    }
+    pub fn run(&mut self) {
+        while self.reason.is_none() {
+            self.step();
+        }
+    }
+}
