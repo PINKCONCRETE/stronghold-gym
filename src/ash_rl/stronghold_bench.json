@@ -13,8 +13,8 @@
         3
       ],
       "prefix": [],
-      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
-      "state_hash": "91787e13c0a13d2d60024f6085afa84a3bd0965188a884d2da0e6dd9d54f876f"
+      "rule_fingerprint": "a2ff2f3dda84c04656a3ab2cc682549186710912f7684220c0e12ae989da5b04",
+      "state_hash": "0bf3e795cdab7162b490c5fa5584a6796aac6f840151306bdff3c7366d6e7160"
     },
     "reference": [
       6,
@@ -38,7 +38,7 @@
         3
       ],
       "prefix": [],
-      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "rule_fingerprint": "a2ff2f3dda84c04656a3ab2cc682549186710912f7684220c0e12ae989da5b04",
       "state_hash": "6c63aff653ac361ef35c1db30d7ede43c4b6e1254cb4a3491d9139d54ec68309"
     },
     "reference": [
@@ -88,7 +88,7 @@
           0
         ]
       ],
-      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "rule_fingerprint": "a2ff2f3dda84c04656a3ab2cc682549186710912f7684220c0e12ae989da5b04",
       "state_hash": "53db38392bf5fa060c7a45c190b0bbffb95f75eaf1235c1531a5fbced81a1658"
     },
     "reference": [
@@ -120,8 +120,8 @@
           0
         ]
       ],
-      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
-      "state_hash": "f3a2978c14625fc3fba13479e1a90da8724ccf7a1655a0026191b9073400d899"
+      "rule_fingerprint": "a2ff2f3dda84c04656a3ab2cc682549186710912f7684220c0e12ae989da5b04",
+      "state_hash": "fa600252e234c9276f3cb1afe701a30882a8ab40011f97acaef5d7774db2491e"
     },
     "reference": [
       36,
@@ -129,6 +129,6 @@
       0
     ],
     "objective": "Assign the purchased R14 item to a carrier to maximize terminal shared boss pool progress.",
-    "reference_score": 0.269955922313763
+    "reference_score": 0.27878330371742344
   }
 }

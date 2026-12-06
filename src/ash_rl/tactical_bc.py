@@ -37,7 +37,7 @@ from ash_core.config import (
     TickRateConfig,
 )
 from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
-from ash_core.shard_metadata import TACTICAL_ENCODING, check_shard_encoding
+from ash_core.shard_metadata import CONTENT_IDS, TACTICAL_ENCODING, check_shard_encoding
 from ash_core.tactical_schema import (
     TACTICAL_BIN_BYTES,
     TACTICAL_EQUIP_BASE,
@@ -319,6 +319,7 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
     elapsed = max(1e-6, time.perf_counter() - started)
     mean_kept_r = kept_rounds_sum / max(1, seats_kept)
     meta_info = {
+        "content_ids": [[cfg.game_version, CONTENT_IDS[cfg.game_version]]],
         "schema_version": TACTICAL_ENCODING,
         "game_version": cfg.game_version,
         "visibility": cfg.visibility.value,

@@ -14,6 +14,7 @@ import torch
 
 from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
+from ash_core.shard_metadata import CONTENT_IDS
 from ash_rl.human_replay_import import convert
 from ash_rl.surrogate import _load_surrogate_shards
 from ash_rl.tactical_bc import _load_tactical_bc_shards
@@ -51,6 +52,13 @@ def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
     if not files:
         pytest.skip("original 15-battle solo journal is not installed")
     out = tmp_path / "dataset"
+    with files[0].open(encoding="utf8") as stream:
+        header = json.loads(stream.readline())
+    if header["cs"] != CONTENT_IDS[header["version"]]:
+        with pytest.raises(ValueError, match=f"rules fingerprint mismatch.*{header['cs']}"):
+            convert(files, out)
+        assert not out.exists()
+        return
     report = convert(files, out)
     assert report["surrogate_rows"] == 15
     assert report["bc_rows"] == 292
@@ -89,7 +97,8 @@ def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
         (shard / "meta.json").write_text(json.dumps(meta), encoding="utf8")
         with pytest.raises(ValueError, match="expected encoding"):
             _load_surrogate_shards((shard,))
-        assert _load_surrogate_shards((shard,), allow_legacy=True)[0].shape == raw.shape
+        with pytest.raises(ValueError, match="missing source rules fingerprint"):
+            _load_surrogate_shards((shard,), allow_legacy=True)
 
 
 def test_partial_journal_and_invalid_mask(tmp_path: Path) -> None:
@@ -161,6 +170,11 @@ def test_human_match_over_websocket(tmp_path: Path) -> None:
         assert {r["round"] for r in settlements} == {r["spec"]["round"] for r in battles.values()}
         assert any(p["lpDelta"] < 0 for r in settlements for p in r["players"])
         out = tmp_path / "dataset"
+        if header["cs"] != CONTENT_IDS[header["version"]]:
+            with pytest.raises(ValueError, match=f"rules fingerprint mismatch.*{header['cs']}"):
+                convert(recordings, out)
+            assert not out.exists()
+            return
         report = convert(recordings, out)
         labels = [r["tactical"] for r in actions if r["tactical"] and r["tactical"]["action"]]
         assert report["bc_rows"] == len(labels) > 0

@@ -19,7 +19,7 @@ import numpy as np
 
 from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
-from ash_core.shard_metadata import SURROGATE_ENCODING, TACTICAL_ENCODING
+from ash_core.shard_metadata import SURROGATE_ENCODING, TACTICAL_ENCODING, check_source_rules
 
 
 def _blob(value: str, width: int, floats: int) -> bytes:
@@ -189,6 +189,8 @@ def _read(path: Path) -> MatchSamples:
         if len(original) != len(match.actions) or set(original) != match.actions.keys():
             raise ValueError(f"{path}: missing or duplicate terminal returns")
     prep_types = {"g.move", "g.equip", "g.sell", "g.freeze", "g.buy"}
+    if match.actions or match.battles or match.raw_only.keys() & prep_types:
+        check_source_rules(path, header.get("version", ""), header.get("cs"))
     if match.actions or match.raw_only.keys() & prep_types:
         _restore_actions(match, path)
     if match.battles:
@@ -230,6 +232,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
     recovered: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     seen: set[str] = set()
+    content_ids: set[tuple[str, str]] = set()
     with TemporaryDirectory(dir=out_dir.parent) as tmp:
         root = Path(tmp) / "dataset"
         bc, battle = root / "bc", root / "surrogate"
@@ -258,6 +261,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                 if mid in seen:
                     raise ValueError(f"Duplicate match ID {mid} in {path}")
                 seen.add(mid)
+                content_ids.add((m.header.get("version", ""), m.header.get("cs") or ""))
                 end = m.result
                 clean = (
                     not m.header.get("test")
@@ -324,6 +328,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                         counts["surrogate_rows"] += 1
         meta = {
             "source": "stronghold.human.v1",
+            "content_ids": sorted(content_ids),
             "bc_rows": 0,
             "surrogate_rows": 0,
             **dict(counts),
@@ -358,6 +363,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                     "tactical_bin_bytes": tac.TACTICAL_BIN_BYTES,
                     "total_samples": counts["actor_only_rows"],
                     "terminal_targets": None,
+                    "content_ids": sorted(content_ids),
                 },
                 indent=2,
             ),

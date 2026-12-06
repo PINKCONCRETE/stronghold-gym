@@ -31,7 +31,7 @@ from ash_core.config import (
     TickRateConfig,
 )
 from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
-from ash_core.shard_metadata import SURROGATE_ENCODING
+from ash_core.shard_metadata import CONTENT_IDS, SURROGATE_ENCODING
 from ash_core.surrogate_schema import (
     PERTURB_NAMES,
     SURROGATE_BIN_BYTES,
@@ -290,6 +290,7 @@ def collect_surrogate_dataset(cfg: SurrogateCollectConfig) -> SurrogateCollectSu
     pert_perf_rate = pert_perf_sum / max(1, perturbed_samples)
 
     meta_info = {
+        "content_ids": [[cfg.game_version, CONTENT_IDS[cfg.game_version]]],
         "schema_version": SURROGATE_ENCODING,
         "game_version": cfg.game_version,
         "loadout_preset": cfg.loadout_preset,

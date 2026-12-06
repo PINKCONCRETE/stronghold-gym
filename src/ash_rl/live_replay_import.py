@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ash_core import tactical_schema as tac
 from ash_core.schema import RoundOutcome
-from ash_core.shard_metadata import TACTICAL_ENCODING
+from ash_core.shard_metadata import CONTENT_IDS, TACTICAL_ENCODING
 from ash_rl.live_observation import Action, LivePosition, Move, encode_tactical
 from ash_rl.live_state import LiveNameCatalog, StrongholdState, Unit
 from ash_rl.serve_live_bridge import LiveBridgeEngine
@@ -264,6 +264,7 @@ def export_bc_shard(
                 counts["equip_samples"] += tac.is_equip_primary(p)
                 counts["ready_samples"] += action.kind == "start_battle"
         meta = {
+            "content_ids": [[catalog.ir.game_version, CONTENT_IDS[catalog.ir.game_version]]],
             "schema_version": TACTICAL_ENCODING,
             "tactical_bin_bytes": tac.TACTICAL_BIN_BYTES,
             "source": "live_replay",

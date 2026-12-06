@@ -243,3 +243,16 @@ def test_gate_requires_bound_manifest_before_promotion(
     paths[0].with_suffix(".manifest.json").write_text(json.dumps(changed))
     assert main(args) == 1
     assert "fingerprint" in json.loads(capsys.readouterr().out)["manifest_errors"]["candidate"]
+
+def test_previous_release_checkpoint_rejected_before_rollout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mode = evaluation_mode(DEFAULT_GAME_VERSION)
+    base = build_manifest(None, (), mode=mode, inputs={})
+    old_sha = "2e572d7ec1f37e70cfa862904da7c595a17ddbf5"
+    base["submodule_sha"] = old_sha
+    checkpoint = tmp_path / "old.pt"
+    torch.save({"run_manifest": register(base, {"passed": True})}, checkpoint)
+    assert main(["--candidate", str(checkpoint), "--incumbent", str(checkpoint)]) == 1
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    assert "Submodule fingerprint mismatch" in reason and old_sha in reason

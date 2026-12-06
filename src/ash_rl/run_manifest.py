@@ -108,8 +108,12 @@ def validate(manifest: dict[str, Any]) -> None:
         or "parent_checkpoint" not in content
     ):
         raise ValueError("Incomplete run_manifest provenance")
-    if content.get("submodule_sha") != _git(ENGINE, "rev-parse", "HEAD").decode().strip():
-        raise ValueError("Submodule fingerprint mismatch")
+    current_sha = _git(ENGINE, "rev-parse", "HEAD").decode().strip()
+    if content.get("submodule_sha") != current_sha:
+        raise ValueError(
+            f"Submodule fingerprint mismatch: checkpoint {content.get('submodule_sha')}, "
+            f"installed {current_sha}"
+        )
     if content.get("data_fingerprint") != digest(content.get("data")):
         raise ValueError("Data fingerprint mismatch")
     paths = content.get("shard_paths")

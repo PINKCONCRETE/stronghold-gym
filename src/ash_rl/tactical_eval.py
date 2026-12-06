@@ -240,7 +240,7 @@ def _records(
     import torch
 
     from ash_rl.models import load_checkpoint_payload
-    from ash_rl.run_manifest import file_hash, receipt
+    from ash_rl.run_manifest import file_hash, receipt, validate
 
     path = getattr(args, f"{side}_records")
     if path is not None:
@@ -250,7 +250,11 @@ def _records(
         return rows, json.loads(sidecar.read_bytes()) if sidecar.is_file() else {}
     from ash_rl.tactical_ppo import evaluate_tactical_policy_real
 
-    checkpoint_hash = file_hash(getattr(args, side))
+    checkpoint = getattr(args, side)
+    checkpoint_hash = file_hash(checkpoint)
+    payload = load_checkpoint_payload(checkpoint, torch.device("cpu"))
+    if payload.get("run_manifest") is not None:
+        validate(payload["run_manifest"])
     records: list[dict[str, Any]] = []
     for cohort in args.cohorts:
         result = evaluate_tactical_policy_real(
@@ -262,8 +266,6 @@ def _records(
             device_str=args.device,
         )
         records.extend(result["records"])
-    checkpoint = getattr(args, side)
-    payload = load_checkpoint_payload(checkpoint, torch.device("cpu"))
     if file_hash(checkpoint) != checkpoint_hash:
         raise ValueError("Checkpoint changed during evaluation")
     evidence = receipt(payload.get("run_manifest"), checkpoint_hash, records, plan)
@@ -327,17 +329,19 @@ def main(argv: list[str] | None = None) -> int:
             ("incumbent", incumbent, right),
         ):
             try:
-                check_receipt(registration, rows, plan)
                 if any(
                     row.get("rule_fingerprint") != plan["rule_fingerprint"]
                     or row.get("version") != args.game_version
                     for row in rows
                 ):
                     raise ValueError("Evaluation rule fingerprint mismatch")
+                check_receipt(registration, rows, plan)
             except ValueError as exc:
                 errors[side] = str(exc)
-        if errors and result["decision"] == "PROMOTE":
-            result.update(decision="REJECT", reason="Invalid run manifest")
+        invalid = {k: v for k, v in errors.items() if v != "Missing run_manifest"}
+        if invalid or (errors and result["decision"] == "PROMOTE"):
+            detail = "; ".join(f"{k}: {v}" for k, v in errors.items())
+            result.update(decision="REJECT", reason=detail)
         result["manifest_errors"] = errors
         result["evaluation_plan"] = plan
         result["passed"] = result["decision"] == "PROMOTE"

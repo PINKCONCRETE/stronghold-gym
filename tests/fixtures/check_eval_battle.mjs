@@ -10,6 +10,13 @@ const log = { debug() {}, info() {}, warn() {}, error() {} };
 const data = getVersionData(spec.version, { log });
 setData(data);
 rememberOfficialBounds(data);
+// Preserve the recorded formation, faction draws and seed. Resolve the wave's rules
+// from the installed release (the historical spec predates the two-block boss).
+const wave = data.waves[spec.waveId];
+spec.enemyOverrides = wave.overrides;
+spec.routes = wave.routes;
+const hp = data.bosses[spec.bossId].bloodByMode[spec.modeId];
+spec.boss = { poolHp: hp, poolMax: hp };
 const { Match } = await import('../../third_party/stronghold-protocol/server/match/Match.js');
 const { createBattleFromSpec } = await import('../../third_party/stronghold-protocol/server/sim/spec.js');
 const { DataSource } = await import('../../third_party/stronghold-protocol/server/sim/simdata.js');
@@ -26,8 +33,8 @@ function replay(BattleClass) {
 const start = Match.prototype.start;
 Match.prototype.start = function (...args) {
   const standard = replay();
-  assert.equal(standard.time.toFixed(3), '63.033');
-  assert.equal(standard.killed, 12);
+  assert.equal(standard.time.toFixed(3), '67.300');
+  assert.equal(standard.killed, 13);
   assert.deepEqual(replay(this.BattleClass), standard);
   return start.apply(this, args);
 };
