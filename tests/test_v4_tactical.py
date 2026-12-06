@@ -276,6 +276,7 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
         TacticalBCCollectConfig(
             out_dir=bc_data,
             target_samples=120,
+            min_matches=2,
             num_workers=2,
             bot_rehearsal=0,
             min_rounds_alliance=1,
@@ -303,6 +304,8 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
         )
     )
     assert bc_sum.checkpoint_path is not None and bc_sum.checkpoint_path.exists()
+    assert bc_sum.validation_by_source["bot"]["rows"]
+    assert bc_sum.validation_by_source["official_ocr"]["loss"] is None
     reloaded = load_tactical_policy(bc_sum.checkpoint_path, torch.device("cpu"))
     assert reloaded.param_count() > 0
 

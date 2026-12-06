@@ -49,6 +49,7 @@ from ash_core.tactical_schema import (
     TACTICAL_RETREAT_BASE,
     unpack_tactical_binary_batch,
 )
+from ash_rl.bc_provenance import match_split
 from ash_rl.models import MODEL_PRESETS, portable_cfg_dict
 from ash_rl.ppo import _resolve_device_and_ddp
 from ash_rl.tactical_model import (
@@ -65,6 +66,7 @@ class TacticalBCCollectConfig:
 
     out_dir: Path
     target_samples: int = 400_000
+    min_matches: int = 1
     num_workers: int = 32
     visibility: TeammateVisibility = TeammateVisibility.VISIBLE
     loadout_preset: str = "meta_v3_1_1"
@@ -217,6 +219,7 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
                         "gamma": cfg.gamma,
                     }
                 )
+                resp["match_id"] = f"bot:{seed}"
                 results_q.put(resp)
         except Exception as exc:  # pragma: no cover
             results_q.put(exc)
@@ -231,6 +234,7 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
         th.start()
 
     total_samples = 0
+    matches_written = 0
     place_samples = 0
     equip_samples = 0
     ready_samples = 0
@@ -247,8 +251,9 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
             act_path.open("wb") as f_act,
             rc_path.open("wb") as f_rc,
             rk_path.open("wb") as f_rk,
+            (cfg.out_dir / "rows.jsonl").open("w", encoding="utf-8") as rows,
         ):
-            while total_samples < cfg.target_samples:
+            while total_samples < cfg.target_samples or matches_written < cfg.min_matches:
                 item = results_q.get()
                 if isinstance(item, Exception):
                     stop_event.set()
@@ -276,6 +281,9 @@ def collect_tactical_bc_dataset(cfg: TacticalBCCollectConfig) -> TacticalBCColle
                     f_act.write(act_arr.tobytes())
                     f_rc.write(rc_arr.tobytes())
                     f_rk.write(rk_arr.tobytes())
+                    row = json.dumps({"match_id": item["match_id"], "source": "bot"})
+                    rows.write((row + "\n") * n)
+                    matches_written += 1
                     total_samples += n
                     prim = act_arr[:, 0]
                     place_samples += int(
@@ -385,10 +393,13 @@ class TacticalBCTrainSummary:
     val_vf_mse: float
     checkpoint_path: Path | None
     elapsed_s: float
+    validation_by_source: dict[str, dict[str, float | None]]
 
 
 def _load_tactical_bc_shards(
-    data_dirs: tuple[Path, ...], *, allow_legacy: bool = False,
+    data_dirs: tuple[Path, ...],
+    *,
+    allow_legacy: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.int64], NDArray[np.float32], NDArray[np.float32]]:
     obs_l: list[NDArray[np.uint8]] = []
     act_l: list[NDArray[np.int64]] = []
@@ -536,6 +547,8 @@ def _save_tactical_checkpoint(
 
 def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
     """Train ``StrongholdTacticalPolicy`` via 3-stage Factorized BC + Dual-Critic on 1..N GPUs."""
+    if cfg.epochs < 1:
+        raise ValueError("epochs must be positive")
     device, rank, world_size, use_ddp = _resolve_device_and_ddp(cfg.device)
     torch.manual_seed(cfg.seed + rank * 1009)
     np.random.seed(cfg.seed + rank * 1009)
@@ -554,11 +567,9 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
         cfg.data_dirs, allow_legacy=cfg.allow_legacy_encoding
     )
     n_total = len(obs_raw)
-    n_val = max(1, min(n_total - 1, round(n_total * cfg.val_frac))) if n_total > 2 else 1
-    tr_idx = np.arange(0, n_total - n_val, dtype=np.int64)
-    val_idx = np.arange(n_total - n_val, n_total, dtype=np.int64)
-    if len(tr_idx) == 0:
-        tr_idx = val_idx
+    tr_idx, by_source, held_matches = match_split(cfg.data_dirs, cfg.val_frac, cfg.seed)
+    n_val = sum(map(len, by_source.values()))
+    best_sources: dict[str, dict[str, float | None]] = {}
 
     if cfg.resume_from is not None and cfg.resume_from.exists():
         base_model = load_tactical_policy(cfg.resume_from, device)
@@ -594,7 +605,7 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
         print(
             f"[v4-bc] preset={cfg.model_preset} params={base_model.param_count():,} "
             f"world={world_size} bf16={bf16_active} compile={cfg.compile_model} "
-            f"total={n_total:,} train={len(tr_idx):,} val={len(val_idx):,}",
+            f"total={n_total:,} train={len(tr_idx):,} val={n_val:,}",
             flush=True,
         )
 
@@ -661,14 +672,29 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                 pl_cnt = 0.0
                 e_hits = 0.0
                 eq_cnt = 0.0
-                with torch.no_grad():
-                    for start in range(0, len(val_idx), max(cfg.batch_size, 512)):
-                        b_ids = val_idx[start : start + max(cfg.batch_size, 512)]
+                metrics: dict[str, dict[str, float | None]] = {}
+                batch = max(cfg.batch_size, 512)
+                for source, ids in by_source.items():
+                    sums = dict.fromkeys(
+                        (
+                            "loss",
+                            "vf_mse",
+                            "prim_hits",
+                            "tile_hits",
+                            "dir_hits",
+                            "place_cnt",
+                            "equip_hits",
+                            "equip_cnt",
+                        ),
+                        0.0,
+                    )
+                    for start in range(0, len(ids), batch):
+                        b_ids = ids[start : start + batch]
                         obs_t = unpack_tactical_binary_batch(obs_raw[b_ids], device)
                         act_t = torch.from_numpy(act_all[b_ids]).to(device)
                         rc_t = torch.from_numpy(rc_all[b_ids]).to(device)
                         rk_t = torch.from_numpy(rk_all[b_ids]).to(device)
-                        with ctx_fn():
+                        with torch.no_grad(), ctx_fn():
                             _, st = _compute_tactical_bc_loss(
                                 base_model,
                                 obs_t,
@@ -678,17 +704,35 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                                 label_smoothing=0.0,
                                 vf_coef=cfg.vf_coef,
                             )
-                        bn = len(b_ids)
-                        v_loss_s += float(st["loss"].item()) * bn
-                        v_vf_s += float(st["vf_mse"].item()) * bn
-                        p_hits += float(st["prim_hits"].item())
-                        t_hits += float(st["tile_hits"].item())
-                        d_hits += float(st["dir_hits"].item())
-                        pl_cnt += float(st["place_cnt"].item())
-                        e_hits += float(st["equip_hits"].item())
-                        eq_cnt += float(st["equip_cnt"].item())
+                        for key, value in st.items():
+                            weight = len(b_ids) if key in ("loss", "vf_mse") else 1
+                            sums[key] += float(value.item()) * weight
+                    metrics[source] = {
+                        "rows": len(ids),
+                        "loss": sums["loss"] / len(ids) if len(ids) else None,
+                        "vf_mse": sums["vf_mse"] / len(ids) if len(ids) else None,
+                        "prim_top1": sums["prim_hits"] / len(ids) if len(ids) else None,
+                        "tile_top1": sums["tile_hits"] / sums["place_cnt"]
+                        if sums["place_cnt"]
+                        else None,
+                        "dir_top1": sums["dir_hits"] / sums["place_cnt"]
+                        if sums["place_cnt"]
+                        else None,
+                        "equip_top1": sums["equip_hits"] / sums["equip_cnt"]
+                        if sums["equip_cnt"]
+                        else None,
+                    }
+                    v_loss_s += sums["loss"]
+                    v_vf_s += sums["vf_mse"]
+                    p_hits += sums["prim_hits"]
+                    t_hits += sums["tile_hits"]
+                    d_hits += sums["dir_hits"]
+                    pl_cnt += sums["place_cnt"]
+                    e_hits += sums["equip_hits"]
+                    eq_cnt += sums["equip_cnt"]
 
-                nv = max(1, len(val_idx))
+                print(json.dumps({"epoch": epoch, "validation_by_source": metrics}), flush=True)
+                nv = n_val
                 val_loss = v_loss_s / nv
                 val_vf = v_vf_s / nv
                 prim_acc = p_hits / nv
@@ -707,13 +751,20 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
                     best_epoch = epoch
+                    best_sources = metrics
                     best_metrics = (val_loss, prim_acc, tile_acc, dir_acc, eq_acc, val_vf)
                     ckpt_path = cfg.checkpoint_dir / "v4_bc_best.pt"
                     _save_tactical_checkpoint(
                         ckpt_path,
                         base_model,
                         cfg,
-                        {"epoch": epoch, "val_loss": val_loss, "prim_top1": prim_acc},
+                        {
+                            "epoch": epoch,
+                            "val_loss": val_loss,
+                            "prim_top1": prim_acc,
+                            "validation_by_source": metrics,
+                            "validation_matches": held_matches,
+                        },
                     )
             if use_ddp and dist.is_initialized():
                 dist.barrier()
@@ -723,7 +774,12 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
                 cfg.checkpoint_dir / "v4_bc_latest.pt",
                 base_model,
                 cfg,
-                {"epoch": cfg.epochs, "val_loss": best_metrics[0]},
+                {
+                    "epoch": cfg.epochs,
+                    "val_loss": val_loss,
+                    "validation_by_source": metrics,
+                    "validation_matches": held_matches,
+                },
             )
     finally:
         if use_ddp and dist.is_initialized():
@@ -740,6 +796,7 @@ def train_tactical_bc(cfg: TacticalBCTrainConfig) -> TacticalBCTrainSummary:
         val_equip_top1=best_metrics[4],
         val_vf_mse=best_metrics[5],
         checkpoint_path=ckpt_path,
+        validation_by_source=best_sources,
         elapsed_s=max(1e-6, time.perf_counter() - started),
     )
 
@@ -751,6 +808,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target-samples", type=int, default=400_000)
+    parser.add_argument("--min-matches", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=32)
     parser.add_argument(
         "--teammate-visibility",
@@ -775,6 +833,7 @@ def main_v4_bc_collect(argv: list[str] | None = None) -> None:
         TacticalBCCollectConfig(
             out_dir=args.out_dir,
             target_samples=args.target_samples,
+            min_matches=args.min_matches,
             num_workers=args.num_workers,
             visibility=TeammateVisibility(args.teammate_visibility),
             loadout_preset=args.loadout_preset,

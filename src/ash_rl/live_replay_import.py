@@ -226,6 +226,7 @@ def export_bc_shard(
         with (
             (stage / "obs_bin.u8").open("wb") as obs,
             (stage / "actions.i64").open("wb") as acts,
+            (stage / "rows.jsonl").open("w", encoding="utf-8") as rows,
             (stage / "ret_coop.f32").open("wb") as coop,
             (stage / "ret_comp.f32").open("wb") as comp,
         ):
@@ -254,6 +255,9 @@ def export_bc_shard(
                 acts.write(struct.pack("<3q", *factors))
                 coop.write(struct.pack("<f", frame.value_coop))
                 comp.write(struct.pack("<f", frame.value_comp))
+                # Untagged legacy captures share one conservative group across shards.
+                match = frame.match_id or "official_ocr:unidentified"
+                rows.write(json.dumps({"match_id": match, "source": "official_ocr"}) + "\n")
                 counts["total_samples"] += 1
                 p = factors[0]
                 counts["place_samples"] += tac.is_place_primary(p)
@@ -270,7 +274,8 @@ def export_bc_shard(
         }
         (stage / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         out_dir.mkdir(exist_ok=True)
-        for name in ("obs_bin.u8", "actions.i64", "ret_coop.f32", "ret_comp.f32", "meta.json"):
+        for name in ("obs_bin.u8", "actions.i64", "ret_coop.f32", "ret_comp.f32",
+                     "rows.jsonl", "meta.json"):
             (stage / name).replace(out_dir / name)
     return meta
 

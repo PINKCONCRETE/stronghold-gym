@@ -302,7 +302,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                             acts.write(struct.pack("<3q", *factors))
                             coop.write(struct.pack("<f", rc))
                             comp.write(struct.pack("<f", rk))
-                            _json_line(b_rows, [mid, pid, seq])
+                            _json_line(b_rows, [mid, pid, seq, "web_human"])
                     if seen_actions != m.actions.keys():
                         raise ValueError(f"{path}: missing terminal returns")
                     counts["bc_rows"] += len(m.actions)
@@ -312,7 +312,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                         for seq, (pid, raw, factors) in sorted(m.actions.items()):
                             partial_obs.write(raw)
                             partial_acts.write(struct.pack("<3q", *factors))
-                            _json_line(partial_rows, [mid, pid, seq])
+                            _json_line(partial_rows, [mid, pid, seq, "web_human"])
                         counts["actor_only_rows"] += len(m.actions)
                 if clean:
                     for bid, pid, rd, boss, raw, targets in m.battles:
