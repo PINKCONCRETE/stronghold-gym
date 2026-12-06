@@ -309,6 +309,10 @@ class StrongholdTacticalEnv:
             dict(resp.get("info", {})),
         )
 
+    def decision_state(self) -> dict[str, Any]:
+        """Read the exact match digest and scoring views at a decision boundary."""
+        return self._backend.rpc_raw({"cmd": "decision_state"})
+
     def close(self) -> None:
         self._backend.close()
 

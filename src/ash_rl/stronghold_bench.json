@@ -1,0 +1,134 @@
+{
+  "economy": {
+    "point": {
+      "mode": {
+        "teammate_visibility": "visible"
+      },
+      "seed": 2100000103,
+      "start_round": 2,
+      "seats": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "prefix": [],
+      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "state_hash": "91787e13c0a13d2d60024f6085afa84a3bd0965188a884d2da0e6dd9d54f876f"
+    },
+    "reference": [
+      6,
+      0,
+      0
+    ],
+    "objective": "Upgrade the shop in one action while retaining all gold above the displayed price.",
+    "reference_score": 1
+  },
+  "facing": {
+    "point": {
+      "mode": {
+        "teammate_visibility": "visible"
+      },
+      "seed": 2100000101,
+      "start_round": 2,
+      "seats": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "prefix": [],
+      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "state_hash": "6c63aff653ac361ef35c1db30d7ede43c4b6e1254cb4a3491d9139d54ec68309"
+    },
+    "reference": [
+      47,
+      2,
+      3
+    ],
+    "objective": "Keep a deployed unit in its square and choose its facing to maximize own damage this wave.",
+    "reference_score": 17063.999999999993
+  },
+  "alliance_defense": {
+    "point": {
+      "mode": {
+        "teammate_visibility": "visible"
+      },
+      "seed": 2100000102,
+      "start_round": 3,
+      "seats": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "prefix": [
+        [
+          0,
+          55,
+          0,
+          0
+        ],
+        [
+          0,
+          55,
+          0,
+          0
+        ],
+        [
+          0,
+          55,
+          0,
+          0
+        ],
+        [
+          0,
+          63,
+          0,
+          0
+        ]
+      ],
+      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "state_hash": "53db38392bf5fa060c7a45c190b0bbffb95f75eaf1235c1531a5fbced81a1658"
+    },
+    "reference": [
+      63,
+      0,
+      0
+    ],
+    "objective": "Seat 0 has withdrawn its defenders. Minimize allied LP lost after exact cooperative settlement.",
+    "reference_score": 0
+  },
+  "r14_equip": {
+    "point": {
+      "mode": {
+        "teammate_visibility": "visible"
+      },
+      "seed": 2100000104,
+      "start_round": 14,
+      "seats": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "prefix": [
+        [
+          0,
+          127,
+          0,
+          0
+        ]
+      ],
+      "rule_fingerprint": "cc0a0aea16c8aae41ad8de428963974365e9912656829a99fbe859d3b2e99802",
+      "state_hash": "f3a2978c14625fc3fba13479e1a90da8724ccf7a1655a0026191b9073400d899"
+    },
+    "reference": [
+      36,
+      10,
+      0
+    ],
+    "objective": "Assign the purchased R14 item to a carrier to maximize terminal shared boss pool progress.",
+    "reference_score": 0.269955922313763
+  }
+}

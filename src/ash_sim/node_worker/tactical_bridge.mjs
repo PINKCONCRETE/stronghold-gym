@@ -16,6 +16,7 @@
 //   - Atomic BC collector (`collect_tactical_bc_episode`) intercepting bot.js's real atomic
 //     `g.move(row,col,dir)` and `g.equip(item,unit)` actions.
 
+import { createHash } from 'node:crypto';
 import readline from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -54,6 +55,12 @@ const { PHASE } = await import(modUrl('shared/constants.js'));
 const { normDir } = await import(modUrl('server/sim/dir.js'));
 const { SURROGATE_BIN_BYTES, applyBotPresets, encodeSurrogateBattle, predictedLayerGains } = await import('./surrogate_bridge.mjs');
 
+// Reserved exact-engine puzzles. Compare normalized seeds, including sandbox retries.
+const BENCH_SEEDS = new Set([2100000101, 2100000102, 2100000103, 2100000104]);
+function checkTrainingSeed(seed) {
+  if (BENCH_SEEDS.has(seed >>> 0)) throw new Error('Reserved stronghold_bench seed');
+}
+
 const DIFF_MAP = {
   fast: 'FAST',
   standard: 'FUNNY',
@@ -82,6 +89,8 @@ function resolveTeammateStrategySeats(modeCfg, seed, numSeats, controlledSet) {
 
 // ---- Episode runtime state ----
 let match = null;
+let trackSettlement = false;
+let lastSettlement = null;
 let summary = null;
 let idBuckets = null;
 
@@ -433,6 +442,9 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
   if (!match) return { kind: 'done', next: null };
   for (let i = 0; i < maxVirtualSteps; i++) {
     if (summary) return { kind: 'done', next: null };
+    if (trackSettlement && match.phase === PHASE.SETTLE && lastSettlement?.round !== match.round) {
+      lastSettlement = { round: match.round, unite: match.uniteResultView };
+    }
     if (pendingSurrogate.length > 0) {
       return { kind: 'need_surrogate', next: null };
     }
@@ -810,6 +822,8 @@ function finalizeStepResponse(ctx, adv) {
 }
 
 function handleReset(msg) {
+  trackSettlement = false;
+  lastSettlement = null;
   if (match) {
     match.dispose();
     match = null;
@@ -875,6 +889,7 @@ function handleReset(msg) {
   const diyCfg = msg.diy && typeof msg.diy === 'object' && Object.keys(msg.diy).length ? msg.diy : null;
 
   const spawnMatch = (epSeed, startAsAllBots) => {
+    if (!msg.exact_engine) checkTrainingSeed(epSeed);
     if (match) {
       match.dispose();
       match = null;
@@ -1012,6 +1027,28 @@ function handleReset(msg) {
   };
 }
 
+function decisionState() {
+  if (!match || match.BattleClass !== Battle) throw new Error('Exact engine required');
+  const own = match.players.get(activePlayerId).privateView();
+  trackSettlement = true;
+  const players = match.order.map(ps => [ps.privateView(), ps.stats]);
+  const rng = ['rngSetup', 'rngShop', 'rngWaves', 'rngDraft', 'rngBots', 'rngMeta'];
+  const state = [
+    match.seed, activePlayerId, controlledIds, match.publicView(), players, match.wave,
+    match.pool.entries, match.itemPool.debt, rng.map(key => match[key].state()),
+    match.sched._q.map(({ id, at, every, cancelled }) => [id, at, every, cancelled]),
+    prepStepsBySeat, moveCountBySeat, visitedTilesBySeat, selfRotatedBySeat,
+    freezeBlockedShopBySeat, commandBlockedStateBySeat, lastRoundBySeat, lastLpBySeat,
+    lastBattleStatsBySeat, summary,
+  ];
+  const encoded = JSON.stringify(state, (_, value) =>
+    value instanceof Map || value instanceof Set ? [...value] : value);
+  return {
+    digest: createHash('sha256').update(encoded).digest('hex'), own, settlement: lastSettlement,
+    stats: match.order.map(ps => ({ seat: ps.seat, lp: ps.lp, ...ps.stats })),
+  };
+}
+
 function handleStep(msg) {
   if (!match) throw new Error('Match not initialized; call reset first.');
   const actingPid = activePlayerId;
@@ -1049,6 +1086,7 @@ function handleSurrogateResults(msg) {
 }
 
 function handleCollectTacticalBcEpisode(msg) {
+  checkTrainingSeed(msg.seed);
   if (match) {
     match.dispose();
     match = null;
@@ -1443,7 +1481,7 @@ rl.on('line', (line) => {
       process.stdout.write(`${JSON.stringify({ ok: true })}\n`);
       process.exit(0);
     }
-    const resp =
+    const resp = req.cmd === 'decision_state' ? decisionState() :
       req.cmd === 'reset'
         ? handleReset(req)
         : req.cmd === 'surrogate_results'
