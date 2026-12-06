@@ -78,6 +78,9 @@ class MatchSamples:
     bond_inputs: list[dict[str, Any]] = field(default_factory=list)
     battles: list[tuple[str, str, int, bool, bytes, bytes]] = field(default_factory=list)
     raw_only: Counter[str] = field(default_factory=Counter)
+    raw_reasons: Counter[str] = field(default_factory=Counter)
+    recovered: Counter[str] = field(default_factory=Counter)
+    returns: dict[str, list[list[Any]]] = field(default_factory=dict)
     encoder_errors: int = 0
     result: dict[str, Any] | None = None
 
@@ -138,6 +141,33 @@ class MatchSamples:
             raise ValueError(f"unknown event type {kind!r}")
 
 
+def _restore_actions(match: MatchSamples, path: Path) -> None:
+    events = [
+        r
+        for r in _events(path)
+        if r["type"] == "battleResult" or (r["type"] == "action" and r["tactical"] is not None)
+    ]
+    payload = {"header": match.header, "events": events, "result": match.result}
+    script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_actions.mjs"
+    run = subprocess.run(
+        ["node", str(script)], input=json.dumps(payload).encode(), capture_output=True
+    )
+    if run.returncode:
+        raise ValueError(f"{path}: action migration failed: {run.stderr.decode()}")
+    restored = json.loads(run.stdout)
+    for label in restored["labels"]:
+        if label["action"] is None:
+            match.raw_reasons[label["reason"]] += 1
+            continue
+        raw = _blob(label["obs"], tac.TACTICAL_BIN_BYTES, tac.TACTICAL_F32_COUNT)
+        seq = label["seq"]
+        if seq not in match.actions:
+            match.raw_only[label["type"]] -= 1
+            match.recovered[label["type"]] += 1
+        match.actions[seq] = label["playerId"], raw, _factors(label["action"], raw)
+    match.returns = restored["returns"]
+
+
 def _read(path: Path) -> MatchSamples:
     events = _events(path)
     header = next(events, {})
@@ -149,6 +179,17 @@ def _read(path: Path) -> MatchSamples:
             match.accept(row)
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             raise ValueError(f"{path}:{row['seq'] + 1}: {exc}") from exc
+    if match.result:
+        match.returns = match.result["returns"]
+        for pid, entries in match.returns.items():
+            for seq, *_ in entries:
+                if seq not in match.actions or match.actions[seq][0] != pid:
+                    raise ValueError(f"{path}: misaligned terminal returns at {seq}")
+        original = [v[0] for entries in match.returns.values() for v in entries]
+        if len(original) != len(match.actions) or set(original) != match.actions.keys():
+            raise ValueError(f"{path}: missing or duplicate terminal returns")
+    if match.raw_only.keys() & {"g.move", "g.equip", "g.sell", "g.freeze", "g.buy"}:
+        _restore_actions(match, path)
     if match.battles:
         script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_bonds.mjs"
         rows = [
@@ -185,6 +226,8 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     counts: Counter[str] = Counter()
     raw_only: Counter[str] = Counter()
+    recovered: Counter[str] = Counter()
+    reasons: Counter[str] = Counter()
     seen: set[str] = set()
     with TemporaryDirectory(dir=out_dir.parent) as tmp:
         root = Path(tmp) / "dataset"
@@ -230,6 +273,8 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                 counts["matches"] += 1
                 counts["unfinished_matches"] += end is None
                 raw_only.update(m.raw_only)
+                recovered.update(m.recovered)
+                reasons.update(m.raw_reasons)
                 _json_line(
                     outcomes,
                     {
@@ -242,7 +287,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                 )
                 if use_bc and end is not None:
                     seen_actions: set[int] = set()
-                    for pid, returns in end["returns"].items():
+                    for pid, returns in m.returns.items():
                         for seq, rc, rk in returns:
                             owner, raw, factors = m.actions[seq]
                             if (
@@ -263,7 +308,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
                 else:
                     counts["withheld_bc_rows"] += len(m.actions)
                     if clean and (end is None or summary.get("reason") == "abandoned"):
-                        for seq, (pid, raw, factors) in m.actions.items():
+                        for seq, (pid, raw, factors) in sorted(m.actions.items()):
                             partial_obs.write(raw)
                             partial_acts.write(struct.pack("<3q", *factors))
                             _json_line(partial_rows, [mid, pid, seq])
@@ -281,7 +326,9 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
             "bc_rows": 0,
             "surrogate_rows": 0,
             **dict(counts),
-            "raw_only_actions": dict(raw_only),
+            "raw_only_actions": dict(+raw_only),
+            "raw_prep_reasons": dict(reasons),
+            "recovered_actions": dict(recovered),
         }
         for dest, extra in (
             (

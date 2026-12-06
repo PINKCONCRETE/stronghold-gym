@@ -277,8 +277,168 @@ function packTacticalBinary(spec) {
   return buf;
 }
 
+// These built-in consume effects accept every chess target after the shared equip checks.
+const untargetedConsumes = new Set([
+  'use_equip_bond_layer', 'use_equip_next_gold', 'equip_destory_gain_random_coin',
+  'use_equip_spe_goods_equip', 'use_equip_take_shop', 'equip_use_deploy',
+  'equip_destory_first_bond_char', 'equip_destory_gain_coin', 'equip_destory_skill_pool',
+  'equip_use_main_bond',
+]);
+const { chessIsDiy, itemForbidsDiy } = await import(modUrl('shared/itemRules.js'));
+
+function equipAllowed(ps, rec, target, slot) {
+  if (ps.gd.config.version?.rules?.benchEquip === false && slot < NUM_BENCH) return false;
+  if (itemForbidsDiy(rec) && chessIsDiy(ps.gd.chess(target.id))) return false;
+  if (!ps._slotPolicy().accepts(target.items || [], rec)) return false;
+  if (!String(rec.kind || '').startsWith('consume_on_equip')) return true;
+  return rec.buffs?.length && rec.buffs.every(({ key }) =>
+    untargetedConsumes.has(key) || (['use_equip_upgrade_char', 'equip_round_start_upgrade_char'].includes(key)
+      && !ps.gd.isGolden(target.id)));
+}
+
+export function tacticalSlots(ps) {
+  // Stable bench(0..9), board(10..17), equip(18..22) slot arrays
+  const benchSlots = new Array(NUM_BENCH).fill(null);
+  for (let i = 0; i < NUM_BENCH; i++) benchSlots[i] = ps.hand?.[i] || null;
+  const boardPieces = [...(ps.board?.entries() || [])]
+    .sort((a, b) => (a[1].kind === 'token' ? 1 : 0) - (b[1].kind === 'token' ? 1 : 0) || (a[1].uid || 0) - (b[1].uid || 0))
+    .slice(0, NUM_BOARD);
+  const boardSlots = new Array(NUM_BOARD).fill(null);
+  const boardCoords = new Array(NUM_BOARD).fill(null);
+  for (let i = 0; i < boardPieces.length; i++) {
+    boardSlots[i] = boardPieces[i][1];
+    boardCoords[i] = parseKey(boardPieces[i][0]);
+  }
+  const equipSlots = new Array(NUM_EQUIP).fill(null);
+  for (let i = 0; i < NUM_EQUIP; i++) equipSlots[i] = ps.temp?.[i] || null;
+  return { benchSlots, boardSlots, boardPieces, boardCoords, equipSlots };
+
+}
+
+export function fillPrepMasks(ps, own, slots, masks, context) {
+  const human = !context;
+  const pid = ps.playerId;
+  const gd = ps.gd;
+  const mObj = ps.m;
+  const roundIndex = mObj.round;
+  const { benchSlots, boardSlots, boardCoords, equipSlots } = slots;
+  const placePieces = [...benchSlots, ...boardSlots];
+  const { primaryMask, placeTileMaskFlat, equipTargetMaskFlat } = masks;
+  // Shop buy / refresh / upgrade / freeze
+  for (let slot = 0; slot < NUM_SHOP; slot++) {
+    const s = own.shop?.slots?.[slot];
+    if (s && !s.sold && s.price <= own.funds && ps.handSlot(s.kind) >= 0) {
+      primaryMask[BUY_BASE + slot] = 1;
+    }
+  }
+  if (own.funds >= (own.shop?.refreshPrice ?? 999)) primaryMask[REFRESH] = 1;
+  if (
+    own.shop &&
+    own.shop.level < own.shop.maxLevel &&
+    own.funds >= own.shop.upgradePrice &&
+    !ps._testShopNext
+  ) {
+    primaryMask[UPGRADE] = 1;
+  }
+  const shopKey = shopSnapshotKey(own, mObj.round);
+  if (human || (context.freezeBlockedShopBySeat.get(pid) !== shopKey && own.shop?.slots?.some((s) => s && !s.sold))) {
+    primaryMask[FREEZE] = 1;
+  }
+
+  // Sell bench / board & retreat board
+  const freeHand = (ps.hand || []).findIndex((p) => !p);
+  const totalChessOwned =
+    (ps.hand || []).filter((p) => p && p.kind === 'chess').length +
+    [...(ps.board?.values() || [])].filter((p) => p && p.kind === 'chess').length;
+
+  for (let i = 0; i < NUM_BENCH; i++) {
+    const p = benchSlots[i];
+    if (p && p.kind === 'chess' && (human || !(roundIndex === 1 && totalChessOwned <= 1))) {
+      primaryMask[SELL_BENCH_BASE + i] = 1;
+    }
+  }
+  for (let i = 0; i < NUM_BOARD; i++) {
+    const p = boardSlots[i];
+    if (!p) continue;
+    if (p.kind === 'chess' && (human || !(roundIndex === 1 && totalChessOwned <= 1))) {
+      primaryMask[SELL_BOARD_BASE + i] = 1;
+    }
+    if (freeHand >= 0) {
+      primaryMask[RETREAT_BASE + i] = 1;
+    }
+  }
+
+  // Destroy & atomic equip_item(0..4) -> target_unit(0..17)
+  for (let i = 0; i < NUM_EQUIP; i++) {
+    const it = equipSlots[i];
+    if (!it || it.kind !== 'item') continue;
+    primaryMask[DESTROY_EQUIP_BASE + i] = 1;
+    const irec = gd.item(it.id);
+    let anyTarget = false;
+    if (irec?.itemType === 'EQUIP') {
+      for (let u = 0; u < NUM_PLACE_UNITS; u++) {
+        const target = placePieces[u];
+        if (!target || target.kind !== 'chess') continue;
+        if (equipAllowed(ps, irec, target, u)) {
+          equipTargetMaskFlat[i * NUM_PLACE_UNITS + u] = 1;
+          anyTarget = true;
+        }
+      }
+    }
+    if (anyTarget) primaryMask[EQUIP_BASE + i] = 1;
+  }
+
+  // Atomic place/move/swap unit(0..17) -> target_tile(0..35) with anti-loop constraints
+  const boardFull = ps.deployCount >= ps.deployCap;
+  const seatMoves = context?.moveCountBySeat.get(pid);
+  const seatVisited = context?.visitedTilesBySeat.get(pid);
+  const seatSelfRot = context?.selfRotatedBySeat.get(pid);
+  for (let u = 0; u < NUM_PLACE_UNITS; u++) {
+    const piece = placePieces[u];
+    if (!piece || (piece.kind !== 'chess' && piece.kind !== 'token')) continue;
+    if ((seatMoves?.get(piece.uid) ?? 0) >= MAX_MOVES_PER_UNIT_PER_ROUND) continue;
+    const fromBoard = u >= NUM_BENCH;
+    const srcRC = fromBoard ? boardCoords[u - NUM_BENCH] : null;
+    if (piece.kind === 'token' && ![...(ps.board?.values() || [])].some((o) => o.uid === piece.ownerUid)) {
+      continue;
+    }
+    const visitedSet = seatVisited?.get(piece.uid) || null;
+    const alreadyRotated = Boolean(seatSelfRot?.has(piece.uid));
+    let anyTile = false;
+    for (let ti = 0; ti < NUM_TILES; ti++) {
+      const [r, c] = indexToRC(ti);
+      if (!ps._legal(piece, r, c)) continue;
+      const tKey = tileKey(r, c);
+      if (visitedSet && visitedSet.has(tKey)) continue;
+      const occ = ps.board.get(tKey) || null;
+      if (piece.kind === 'token') {
+        if (occ && occ !== piece) continue;
+        if (occ === piece && alreadyRotated) continue;
+      } else if (fromBoard) {
+        if (occ === piece) {
+          // Allow in-place facing rotation at most once per round (never after moving/placing)
+          if (alreadyRotated) continue;
+        } else if (occ) {
+          const ownSummon = occ.kind === 'token' && occ.ownerUid === piece.uid;
+          if (!ownSummon && (!srcRC || !ps._legal(occ, srcRC[0], srcRC[1]))) continue;
+        }
+      } else {
+        // bench -> board: empty tile requires !boardFull; occupied chess tile allows swap even when full!
+        if (!occ) {
+          if (boardFull) continue;
+        } else if (occ.kind !== 'chess') {
+          if (boardFull) continue;
+        }
+      }
+      placeTileMaskFlat[u * NUM_TILES + ti] = 1;
+      anyTile = true;
+    }
+    if (anyTile) primaryMask[PLACE_BASE + u] = 1;
+  }
+}
+
 function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
-  const { currentModeCfg, prepStepsBySeat, moveCountBySeat, visitedTilesBySeat, selfRotatedBySeat, freezeBlockedShopBySeat, commandBlockedStateBySeat, bandMaskOverrideBySeat } = context;
+  const { currentModeCfg, prepStepsBySeat, commandBlockedStateBySeat, bandMaskOverrideBySeat } = context;
   const cache = context.idBuckets;
   const bucket = cache ? (id) => {
     if (!cache.has(id)) cache.set(id, entityIdBucket(id));
@@ -300,28 +460,14 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const bossSide = deployField === 'bossR' ? 'R' : 'L';
   const deployMap = ps.deployMap();
 
-  // Stable bench(0..9), board(10..17), equip(18..22) slot arrays
-  const benchSlots = new Array(NUM_BENCH).fill(null);
-  for (let i = 0; i < NUM_BENCH; i++) benchSlots[i] = ps.hand?.[i] || null;
-  const boardPieces = [...(ps.board?.entries() || [])]
-    .sort((a, b) => (a[1].kind === 'token' ? 1 : 0) - (b[1].kind === 'token' ? 1 : 0) || (a[1].uid || 0) - (b[1].uid || 0))
-    .slice(0, NUM_BOARD);
-  const boardSlots = new Array(NUM_BOARD).fill(null);
-  const boardCoords = new Array(NUM_BOARD).fill(null);
-  for (let i = 0; i < boardPieces.length; i++) {
-    boardSlots[i] = boardPieces[i][1];
-    boardCoords[i] = parseKey(boardPieces[i][0]);
-  }
-  const equipSlots = new Array(NUM_EQUIP).fill(null);
-  for (let i = 0; i < NUM_EQUIP; i++) equipSlots[i] = ps.temp?.[i] || null;
-  const placePieces = [...benchSlots, ...boardSlots]; // 18 slots
-
+  const slots = tacticalSlots(ps);
+  const { benchSlots, boardSlots, boardPieces, boardCoords, equipSlots } = slots;
   // ---- Build exact primary_mask(128), place_tile_mask(18x36), equip_target_mask(5x18) ----
   const primaryMask = new Uint8Array(NUM_PRIMARY);
   const placeTileMaskFlat = new Uint8Array(NUM_PLACE_UNITS * NUM_TILES);
   const equipTargetMaskFlat = new Uint8Array(NUM_EQUIP * NUM_PLACE_UNITS);
   const prepSteps = prepStepsBySeat.get(pid) ?? 0;
-  const canPrepAct = kind === 'prep' && !ps._gate() && prepSteps < MAX_PREP_STEPS_PER_ROUND;
+  const canPrepAct = kind === 'prep' && !ps._gate() && (views || prepSteps < MAX_PREP_STEPS_PER_ROUND);
 
   if (kind === 'band') {
     for (let i = 0; i < optionActions.length; i++) primaryMask[PICK_OPTION_BASE + i] = 1;
@@ -358,127 +504,18 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     if (optionActions.length > 0) {
       for (let i = 0; i < optionActions.length; i++) primaryMask[PICK_OPTION_BASE + i] = 1;
     }
-    if (canPrepAct && optionActions.length === 0) {
-      if (actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === NUM_SHOP)) {
+    if (canPrepAct && (views || optionActions.length === 0)) {
+      if (!optionActions.length && actions.some((a) => a.intent?.t === 'g.buy' && a.intent.slot === NUM_SHOP)) {
         primaryMask[PICK_OPTION_BASE + EXTRA_SHOP_CHOICE] = 1;
       }
-      // Shop buy / refresh / upgrade / freeze
-      for (let slot = 0; slot < NUM_SHOP; slot++) {
-        const s = own.shop?.slots?.[slot];
-        if (s && !s.sold && s.price <= own.funds && ps.handSlot(s.kind) >= 0) {
-          primaryMask[BUY_BASE + slot] = 1;
-        }
-      }
-      if (own.funds >= (own.shop?.refreshPrice ?? 999)) primaryMask[REFRESH] = 1;
-      if (
-        own.shop &&
-        own.shop.level < own.shop.maxLevel &&
-        own.funds >= own.shop.upgradePrice &&
-        !ps._testShopNext
-      ) {
-        primaryMask[UPGRADE] = 1;
-      }
-      const shopKey = shopSnapshotKey(own, mObj.round);
-      if (freezeBlockedShopBySeat.get(pid) !== shopKey && own.shop?.slots?.some((s) => s && !s.sold)) {
-        primaryMask[FREEZE] = 1;
-      }
-
-      // Sell bench / board & retreat board
-      const freeHand = (ps.hand || []).findIndex((p) => !p);
-      const totalChessOwned =
-        (ps.hand || []).filter((p) => p && p.kind === 'chess').length +
-        [...(ps.board?.values() || [])].filter((p) => p && p.kind === 'chess').length;
-
-      for (let i = 0; i < NUM_BENCH; i++) {
-        const p = benchSlots[i];
-        if (p && p.kind === 'chess' && !(roundIndex === 1 && totalChessOwned <= 1)) {
-          primaryMask[SELL_BENCH_BASE + i] = 1;
-        }
-      }
-      for (let i = 0; i < NUM_BOARD; i++) {
-        const p = boardSlots[i];
-        if (!p) continue;
-        if (p.kind === 'chess' && !(roundIndex === 1 && totalChessOwned <= 1)) {
-          primaryMask[SELL_BOARD_BASE + i] = 1;
-        }
-        if (freeHand >= 0) {
-          primaryMask[RETREAT_BASE + i] = 1;
-        }
-      }
-
-      // Destroy & atomic equip_item(0..4) -> target_unit(0..17)
-      for (let i = 0; i < NUM_EQUIP; i++) {
-        const it = equipSlots[i];
-        if (!it || it.kind !== 'item') continue;
-        primaryMask[DESTROY_EQUIP_BASE + i] = 1;
-        const irec = gd.item(it.id);
-        let anyTarget = false;
-        if (irec?.itemType === 'EQUIP' && !String(irec.kind || '').startsWith('consume_on_equip')) {
-          for (let u = 0; u < NUM_PLACE_UNITS; u++) {
-            const target = placePieces[u];
-            if (!target || target.kind !== 'chess') continue;
-            if (ps._slotPolicy().accepts(target.items || [], irec)) {
-              equipTargetMaskFlat[i * NUM_PLACE_UNITS + u] = 1;
-              anyTarget = true;
-            }
-          }
-        }
-        if (anyTarget) primaryMask[EQUIP_BASE + i] = 1;
-      }
-
+      fillPrepMasks(ps, own, slots, { primaryMask, placeTileMaskFlat, equipTargetMaskFlat }, views ? null : context);
       // Regulation command / active band skill
       const cmdV = ps.command ? commandView(ps) : null;
       if (cmdV && cmdV.ready && commandBlockedStateBySeat.get(pid) !== seatStateKey(ps, mObj.round)) {
         primaryMask[USE_COMMAND] = 1;
       }
 
-      // Atomic place/move/swap unit(0..17) -> target_tile(0..35) with anti-loop constraints
-      const boardFull = ps.deployCount >= ps.deployCap;
-      const seatMoves = moveCountBySeat.get(pid);
-      const seatVisited = visitedTilesBySeat.get(pid);
-      const seatSelfRot = selfRotatedBySeat.get(pid);
-      for (let u = 0; u < NUM_PLACE_UNITS; u++) {
-        const piece = placePieces[u];
-        if (!piece || (piece.kind !== 'chess' && piece.kind !== 'token')) continue;
-        if ((seatMoves?.get(piece.uid) ?? 0) >= MAX_MOVES_PER_UNIT_PER_ROUND) continue;
-        const fromBoard = u >= NUM_BENCH;
-        const srcRC = fromBoard ? boardCoords[u - NUM_BENCH] : null;
-        if (piece.kind === 'token' && ![...(ps.board?.values() || [])].some((o) => o.uid === piece.ownerUid)) {
-          continue;
-        }
-        const visitedSet = seatVisited?.get(piece.uid) || null;
-        const alreadyRotated = Boolean(seatSelfRot?.has(piece.uid));
-        let anyTile = false;
-        for (let ti = 0; ti < NUM_TILES; ti++) {
-          const [r, c] = indexToRC(ti);
-          if (!ps._legal(piece, r, c)) continue;
-          const tKey = tileKey(r, c);
-          if (visitedSet && visitedSet.has(tKey)) continue;
-          const occ = ps.board.get(tKey) || null;
-          if (piece.kind === 'token') {
-            if (occ && occ !== piece) continue;
-            if (occ === piece && alreadyRotated) continue;
-          } else if (fromBoard) {
-            if (occ === piece) {
-              // Allow in-place facing rotation at most once per round (never after moving/placing)
-              if (alreadyRotated) continue;
-            } else if (occ) {
-              const ownSummon = occ.kind === 'token' && occ.ownerUid === piece.uid;
-              if (!ownSummon && (!srcRC || !ps._legal(occ, srcRC[0], srcRC[1]))) continue;
-            }
-          } else {
-            // bench -> board: empty tile requires !boardFull; occupied chess tile allows swap even when full!
-            if (!occ) {
-              if (boardFull) continue;
-            } else if (occ.kind !== 'chess') {
-              if (boardFull) continue;
-            }
-          }
-          placeTileMaskFlat[u * NUM_TILES + ti] = 1;
-          anyTile = true;
-        }
-        if (anyTile) primaryMask[PLACE_BASE + u] = 1;
-      }
+
     }
     if (own.canReady || prepSteps >= MAX_PREP_STEPS_PER_ROUND) {
       primaryMask[READY] = 1;
@@ -1283,6 +1320,36 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     equipTargetMaskFlat,
   });
   return { binBuf, meta, primaryMask, placeTileMaskFlat, equipTargetMaskFlat, optionActions };
+}
+
+// Update the action-dependent feature columns alongside the packed masks in v1 journals.
+export function restorePrepMasks(raw, ps, state) {
+  if (raw.length !== TACTICAL_BIN_BYTES) throw new Error('invalid tactical observation width');
+  const equipTargetMaskFlat = raw.subarray(-NUM_EQUIP * NUM_PLACE_UNITS);
+  const placeTileMaskFlat = raw.subarray(-(NUM_EQUIP + NUM_TILES) * NUM_PLACE_UNITS, -equipTargetMaskFlat.length);
+  const start = raw.length - placeTileMaskFlat.length - equipTargetMaskFlat.length - NUM_PRIMARY;
+  const primaryMask = raw.subarray(start, start + NUM_PRIMARY);
+  const masks = { primaryMask, placeTileMaskFlat, equipTargetMaskFlat };
+  const slots = tacticalSlots(ps);
+  const map = new Map();
+  for (let ti = 0; ti < NUM_TILES; ti++) {
+    const off = 4 * (GLOBAL_DIM + ti * TILE_FEAT_DIM + 2);
+    const cls = raw.readFloatLE(off) ? 'melee' : raw.readFloatLE(off + 4) ? 'ranged' : null;
+    if (cls) map.set(tileKey(...indexToRC(ti)), cls);
+  }
+  ps.deployMap = () => map;
+  fillPrepMasks(ps, state.own, slots, masks, null);
+  const shopStart = GLOBAL_DIM + NUM_TILES * TILE_FEAT_DIM + NUM_BONDS * BOND_FEAT_DIM;
+  for (let i = 0; i < NUM_SHOP; i++) raw.writeFloatLE(primaryMask[i], 4 * (shopStart + i * SHOP_FEAT_DIM + 26));
+  const extra = state.own.shop.slots[NUM_SHOP];
+  // global_vec[30] records whether the dialog occupies the choice bank.
+  if (!raw.readFloatLE(30 * 4) && extra && !extra.sold) {
+    const p = PICK_OPTION_BASE + EXTRA_SHOP_CHOICE;
+    primaryMask[p] = Number(extra.price <= state.own.funds && ps.handSlot(extra.kind) >= 0);
+    const off = shopStart + NUM_SHOP * SHOP_FEAT_DIM + NUM_UNITS * UNIT_FEAT_DIM + EXTRA_SHOP_CHOICE * CHOICE_FEAT_DIM;
+    raw.writeFloatLE(primaryMask[p], 4 * (off + 18));
+  }
+  return { ...slots, ...masks, options: [] };
 }
 
 function mapBotIntentToTacticalTuple(pid, kind, intent, meta) {

@@ -51,7 +51,25 @@ def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
     if not files:
         pytest.skip("original 15-battle solo journal is not installed")
     out = tmp_path / "dataset"
-    assert convert(files, out)["surrogate_rows"] == 15
+    report = convert(files, out)
+    assert report["surrogate_rows"] == 15
+    assert report["bc_rows"] == 292
+    assert report["recovered_actions"] == {
+        "g.move": 27, "g.equip": 18, "g.freeze": 1, "g.sell": 2, "g.buy": 1,
+    }
+    assert report["raw_prep_reasons"] == {
+        "hand_reorder_or_swap": 8, "retreat_to_specific_slot": 4, "equipment_row_reorder": 4,
+    }
+    obs, acts, coop, comp = _load_tactical_bc_shards((out / "bc",))
+    seqs = [json.loads(r)[2] for r in (out / "bc/rows.jsonl").read_bytes().splitlines()]
+    for seq, action in {1435: [35, 7, 0], 1539: [33, 10, 0], 260: [52, 22, 2],
+                        1914: [10, 0, 0], 1918: [127, 0, 0]}.items():
+        np.testing.assert_array_equal(acts[seqs.index(seq)], action)
+    masks = tac.unpack_tactical_binary_batch(obs[seqs.index(1435)][None], torch.device("cpu"))
+    assert masks["equip_target_mask"][0, 3, 7] and masks["equip_target_mask"][0, 3].sum() > 1
+    end = json.loads(files[0].read_bytes().splitlines()[-1])
+    for seq, rc, rk in next(iter(end["returns"].values())):
+        assert (coop[seqs.index(seq)], comp[seqs.index(seq)]) == (rc, rk)
     shard = out / "surrogate"
     raw, _, _ = _load_surrogate_shards((shard,))
     with files[0].open(encoding="utf8") as stream:
