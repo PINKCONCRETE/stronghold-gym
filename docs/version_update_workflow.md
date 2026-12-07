@@ -1,5 +1,21 @@
 # 卫戍协议新版本升级与数据编译工作流（Version Update Runbook）
 
+## 规程下半本地规则同步（2026-12-08）
+
+上游 dev 基线为 `9a372d70f35e8d98cdfcbf47bed885be0e17cc27`。本地引擎固定在
+`f25db97670dc3562e12d36600449f99dc8d8e020`。此提交由本地独立补丁组成，跨机器复现时须先取得对应 Git 对象。
+单人 20 通过 V3_1_1 的 `solo20EnemyScaleSource` 使用同盟终极成长行，属于 [ASSUMED]。
+使用精确环境时指定 `mode_single_20`。六版内容指纹见 `src/ash_core/shard_metadata.py`，
+每种配置的评测锁另含模式、数据、引擎与动作及观测代码。两者各自校验。
+
+四项固定评测按原种子、原动作重放。经济、朝向和联防的参考分相同，R14 装备题的
+Boss 血池进度由 0.2787833037 变为 0.3388267917，独立复跑一致。旧分片保留原指纹，
+不得改写元数据以通过新规则准入。旧 checkpoint 的加载兼容性须按网络与编码版本核对，
+历史分数属于旧规则，新规则下的策略性能需要重新评测。
+
+复核命令为 `cargo test --offline --locked`、`python -m pytest tests/test_v3_1_1_upgrade.py tests/test_stronghold_bench.py`
+以及 `python -m pytest tests/test_human_replay_import.py`。WebSocket 用例需要可建立回环连接。
+
 ## v0.4.2 复核（2026-12-06）
 
 子模块为 `41776f6c`。上、下半沿用 `act3autochess@V3_1` 和 `act3autochess@V3_1_1`。下半的 gym IR 有 288 个干员条目（含变体）、72 个自选干员、116 个装备条目、26 个羁绊、61 个盟约和 342 个敌人。按版本绑定数据再调用上游 `kitCoverage()`，可选技能覆盖 359/359，默认技能覆盖 142/142。tactical 和 surrogate 继续按现有 ID 散列编码，每帧分别为 20,303 和 9,790 字节。

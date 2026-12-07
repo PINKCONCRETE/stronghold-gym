@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{fs, path::Path};
 
-pub const REVISION: &str = "41776f6cc7b644a809ea5133502fdd92b9baf5cc";
+pub const REVISION: &str = "f25db97670dc3562e12d36600449f99dc8d8e020";
 pub const VERSION: &str = "act3autochess@V3_1_1";
 pub const STAGE: &str = "act3autochess_m12";
 pub const OPERATOR: &str = "chess_char_1_06_a";

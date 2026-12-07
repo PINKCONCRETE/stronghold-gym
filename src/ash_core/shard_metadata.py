@@ -7,14 +7,14 @@ SURROGATE_ENCODING = "surrogate_v4_2"
 TACTICAL_ENCODING = "tactical_v4_2"
 
 
-# Official content-set IDs from v0.4.2. The version ID alone survives rules changes.
+# Content-set IDs from the pinned engine checkout. The version ID alone survives rules changes.
 CONTENT_IDS = {
-    "act2autochess": "8e92628c657547e8fea5447d41832d2eea9a1f3a772b1743d65112a60774aca9",
-    "act2autochess@V2_1": "8a6feb892df0ccbc15a652b65680422a66483a9b58dcaa7f89fc346634639873",
-    "act1autochess": "38d69f79d37736021ab539d5d153e90fdb257c591c2f63db9cec2dc585b9797d",
-    "act1autochess@V1_1": "dd71f6548221d613978ce66438be19bb498e80ce7bb35e8e60e1909404058a3f",
-    "act3autochess@V3_1": "72e2db91b054fced48f411d6039c6583626b302b2d8bf303c88479ad7e169ac9",
-    "act3autochess@V3_1_1": "631f4269ae740075b8593c0fd719caeb22384c2cf00d483b75c8559b07ccf5e9",
+    "act2autochess": "2b36b682ec2b688d878606fc83b484da63d7f8192010279862fe087d63351ef1",
+    "act2autochess@V2_1": "43647d05039f84114e1a2d54022a3e6571aa706d123866eaca9a2081257dd80d",
+    "act1autochess": "dd9d74146b0d82a5048d2316dc6149421835a96829d246e3c2d20eafe12ad76b",
+    "act1autochess@V1_1": "a7de09e0b6e282661f043232ac53bfb2501f114cadd9e401c72ea9b5d32bb069",
+    "act3autochess@V3_1": "cbab52a83f58d4b8efe5970bfff18e5bb564d588fa4c463b397e92246650a79a",
+    "act3autochess@V3_1_1": "c34eb5cad6b7b525feb2ea43d44f72c3c928c82cf40475d6d5f4c13a57943f30",
 }
 
 
