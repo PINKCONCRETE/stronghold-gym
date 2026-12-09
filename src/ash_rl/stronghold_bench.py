@@ -24,6 +24,10 @@ Action = tuple[int, int, int]
 SUITE = Path(__file__).with_name("stronghold_bench.json")
 
 
+class UnreachedRoundError(ValueError):
+    """The Bot opening did not reach the requested handover round."""
+
+
 class DecisionPoint(BaseModel):
     mode: ModeConfig
     seed: int = Field(ge=1, le=0xFFFFFFFF)
@@ -69,8 +73,10 @@ def _legal(obs: NDArray[np.uint8], action: Action) -> bool:
 
 def _walk(env: StrongholdTacticalEnv, point: DecisionPoint) -> tuple[NDArray[np.uint8], int]:
     obs, seat, info = env.reset(point.seed)
-    if info["start_round"] != point.start_round or info["seed"] != point.seed:
-        raise ValueError("Exact reset did not reach the registered seed and round")
+    if info["seed"] != point.seed:
+        raise ValueError("Exact reset did not use the registered seed")
+    if info["start_round"] != point.start_round:
+        raise UnreachedRoundError("Exact reset did not reach the registered round")
     if point.prefix:
         # The first diagnostic read enables settlement capture in the exact worker.
         # Enable it before a replayed READY can cross into the next round.

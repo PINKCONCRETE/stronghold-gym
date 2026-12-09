@@ -20,6 +20,8 @@
 
 ## 快速开始
 
+三期下半的冻结规则、Rust 逐 tick 验证、战术搜索对照和本分支的云端复现命令见 [P0 交接](research/P0-RESULTS.md)。
+
 ```bash
 # 1. 安装核心、数据管线、仿真与开发检查工具
 uv sync --extra sim --extra data --extra dev
