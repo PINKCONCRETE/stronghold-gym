@@ -3,6 +3,7 @@
 use crate::data::{Case, ENEMIES, EnemyDef, POSITION};
 use crate::rng::Rng;
 use serde_json::{Value, json};
+use std::ops::Deref;
 
 const DT: f64 = 1.0 / 30.0;
 const NEVER: f64 = f64::NEG_INFINITY;
@@ -145,8 +146,8 @@ impl Enemy {
 }
 
 #[derive(Clone)]
-pub struct Battle<'a> {
-    case: &'a Case,
+pub struct Battle<C> {
+    case: C,
     pub ticks: u32,
     pub killed: u32,
     pub leaked: u32,
@@ -163,10 +164,9 @@ pub struct Battle<'a> {
     blocked: u32,
 }
 
-impl<'a> Battle<'a> {
-    pub fn new(case: &'a Case) -> Self {
+impl<C: Deref<Target = Case>> Battle<C> {
+    pub fn new(case: C) -> Self {
         Self {
-            case,
             ticks: 0,
             killed: 0,
             leaked: 0,
@@ -181,6 +181,7 @@ impl<'a> Battle<'a> {
             enemies: Vec::with_capacity(case.spawns.len()),
             leak_order: Vec::with_capacity(case.spawns.len()),
             blocked: 0,
+            case,
         }
     }
     fn time(&self) -> f64 {
@@ -196,7 +197,7 @@ impl<'a> Battle<'a> {
             .min_by(|(_, a), (_, b)| {
                 b.blocked
                     .cmp(&a.blocked)
-                    .then_with(|| a.remaining(self.case).total_cmp(&b.remaining(self.case)))
+                    .then_with(|| a.remaining(&self.case).total_cmp(&b.remaining(&self.case)))
             })
             .map(|(i, _)| i)
     }
@@ -204,7 +205,7 @@ impl<'a> Battle<'a> {
         if self.reason.is_some() {
             return;
         }
-        let case = self.case;
+        let case = &*self.case;
         let time = self.time();
         let yak = &case.yak;
         while let Some(spawn) = case.spawns.get(self.enemies.len()) {

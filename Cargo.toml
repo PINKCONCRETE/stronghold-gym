@@ -1,3 +1,4 @@
 [workspace]
-members = ["crates/ash-sim"]
+members = ["crates/ash-sim", "crates/ash-batch"]
+default-members = ["crates/ash-sim"]
 resolver = "3"
