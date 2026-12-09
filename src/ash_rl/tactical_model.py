@@ -570,9 +570,17 @@ def masked_label_smooth_ce(
 def load_tactical_policy(
     checkpoint_path: Any,
     device: torch.device,
+    *,
+    expected_encoding: str | None = None,
 ) -> StrongholdTacticalPolicy:
     """Reconstruct ``StrongholdTacticalPolicy`` safely across Linux/Windows."""
-    payload = load_checkpoint_payload(checkpoint_path, device)
+    payload = load_checkpoint_payload(checkpoint_path, torch.device("cpu"))
+    if expected_encoding is not None:
+        spec = payload.get("spec") or {}
+        manifest = payload.get("run_manifest") or {}
+        recorded = spec.get("encoding", manifest.get("encoding_fingerprint"))
+        if recorded != expected_encoding:
+            raise ValueError(f"Tactical action/observation fingerprint mismatch: {recorded!r}")
     arch = payload.get("arch_cfg") or {}
     model = StrongholdTacticalPolicy(
         preset=arch.get("preset"),
