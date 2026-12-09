@@ -1,0 +1,29 @@
+{
+  "rules": "1e710934f7574fa996f9d412178f8c30916812c8e130f7fa55a85d20047e664f",
+  "encoding": "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9",
+  "opponents": [
+    "bot"
+  ],
+  "learner_seat": 0,
+  "start_round": 1,
+  "seed": 2000000000,
+  "candidate": {
+    "sha256": "43f620e92e3965d3d70c37fd3c6c21faeaa90c9419c219b74a1f482ba68194c6",
+    "games": 4,
+    "survival": 0,
+    "survival_ci95": [
+      0.0,
+      0.4898908364545972
+    ],
+    "boss_reach": 0,
+    "unconditional_share": 0.0,
+    "conditional_share": null,
+    "monopoly": 0,
+    "first": 0,
+    "mean_rank_on_scored_boss": null,
+    "personal_damage": 0,
+    "competitor_elimination": 0.5,
+    "team_win": 0.25,
+    "team_damage": 4022873.25
+  }
+}
