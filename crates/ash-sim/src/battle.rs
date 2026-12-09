@@ -52,12 +52,14 @@ impl Fighter {
     }
 }
 
+#[derive(Clone)]
 struct Enemy {
     kind: usize,
     body: Fighter,
     x: f64,
     y: f64,
     waypoint: usize,
+    air_leg: usize,
     alive: bool,
     blocked: bool,
     swing: bool,
@@ -83,6 +85,9 @@ impl Enemy {
         (dx * dx + dy * dy).sqrt() + case.suffix[self.waypoint]
     }
     fn walk(&mut self, case: &Case, def: EnemyDef, can_block: bool) -> bool {
+        if def.flying {
+            return self.fly(case, def);
+        }
         let mul = if self.speedup { case.speed_mul } else { 1.0 };
         let mut dist = ((def.stats.move_speed * mul) * 0.5) * DT;
         self.moving = true;
@@ -109,8 +114,37 @@ impl Enemy {
         }
         self.waypoint == case.path.len()
     }
+
+    fn fly(&mut self, case: &Case, def: EnemyDef) -> bool {
+        let speed = def.stats.move_speed * 0.5;
+        let mut budget = DT;
+        self.moving = true;
+        while budget > 1e-9 {
+            let [row, col] = case.air_path[self.air_leg];
+            let dx = f64::from(col) - self.x;
+            let dy = f64::from(row) - self.y;
+            let length = (dx * dx + dy * dy).sqrt();
+            let dist = speed * budget;
+            self.waypoint = 0;
+            if length > dist {
+                self.x += (dx / length) * dist;
+                self.y += (dy / length) * dist;
+                break;
+            }
+            self.x = f64::from(col);
+            self.y = f64::from(row);
+            self.waypoint = 1;
+            if self.air_leg + 1 == case.air_path.len() {
+                return true;
+            }
+            self.air_leg += 1;
+            budget = (dist - length) / speed;
+        }
+        false
+    }
 }
 
+#[derive(Clone)]
 pub struct Battle<'a> {
     case: &'a Case,
     pub ticks: u32,
@@ -156,7 +190,9 @@ impl<'a> Battle<'a> {
         self.enemies
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.alive && (e.blocked || e.in_range()))
+            .filter(|(_, e)| {
+                e.alive && !self.case.enemies[e.kind].flying && (e.blocked || e.in_range())
+            })
             .min_by(|(_, a), (_, b)| {
                 b.blocked
                     .cmp(&a.blocked)
@@ -181,6 +217,7 @@ impl<'a> Battle<'a> {
                 x: f64::from(case.start[1]),
                 y: f64::from(case.start[0]),
                 waypoint: 0,
+                air_leg: 0,
                 alive: true,
                 blocked: false,
                 swing: false,
@@ -233,7 +270,8 @@ impl<'a> Battle<'a> {
             if e.blocked {
                 continue;
             }
-            let can_block = self.blocked + def.stats.block_cnt <= yak.stats.block_cnt;
+            let can_block =
+                !def.flying && self.blocked + def.stats.block_cnt <= yak.stats.block_cnt;
             if can_block && e.contact() {
                 e.blocked = true;
                 e.moving = false;
@@ -282,7 +320,7 @@ impl<'a> Battle<'a> {
         }
         // content/devices.js refreshes terrain from the final position in the tick hook.
         for enemy in &mut self.enemies {
-            if enemy.alive && !enemy.speedup {
+            if enemy.alive && !case.enemies[enemy.kind].flying && !enemy.speedup {
                 enemy.speedup =
                     case.speed_tiles[enemy.y.round() as usize - 9][enemy.x.round() as usize];
             }
@@ -315,12 +353,16 @@ impl<'a> Battle<'a> {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                json!({
+                let mut record = json!({
                     "id": i + 2, "def": ENEMIES[e.kind], "alive": e.alive,
                     "moving": e.moving, "blocked": e.blocked, "x": bits(e.x), "y": bits(e.y),
                     "waypoint": e.waypoint, "speedup": e.speedup, "swing": e.swing,
                     "stand": bits(e.stand_until), "body": e.body.trace()
-                })
+                });
+                if self.case.enemies[e.kind].flying {
+                    record["airLeg"] = json!(e.air_leg);
+                }
+                record
             })
             .collect();
         let pending: Vec<_> = self.case.spawns[self.enemies.len()..]

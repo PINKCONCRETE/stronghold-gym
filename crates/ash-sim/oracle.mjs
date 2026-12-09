@@ -34,8 +34,14 @@ function options(round, seed = seeds[round - 1]) {
   const setup = setupMatchWaves(gd, rng);
   assert.equal(setup.stageId, stageId);
   const wave = buildNormalWave(gd, rng, setup, round);
-  assert.equal(wave.pick.normal, 'enemy_1071_dftman', 'unsupported normal enemy');
-  assert.equal(wave.pick.elite, 'enemy_1010_demon', 'unsupported elite enemy');
+  if (wave.pick.fly) {
+    assert.equal(round, 1);
+    assert.equal(wave.pick.normal, 'enemy_1005_yokai');
+    assert.equal(wave.pick.elite, 'enemy_1005_yokai_2');
+  } else {
+    assert.equal(wave.pick.normal, 'enemy_1071_dftman', 'unsupported normal enemy');
+    assert.equal(wave.pick.elite, 'enemy_1010_demon', 'unsupported elite enemy');
+  }
   return {kind:'normal', round, modeId, stageId, rect:GEO.NORMAL_RECT, seed:deriveSeed(seed, `n:${round}:0`),
     players:[{playerId:'p0', seat:0, units:[{uid:1, chessId:'chess_char_1_06_a', row:9, col:8, dir:'RIGHT'}]}],
     spawns:wave.spawns, routes:wave.routes, timeLimit:wave.timeLimit, waveId:wave.templateId,
@@ -68,7 +74,8 @@ function state(b) {
     sp:bits(sk.spTotal),skillLeft:bits(sk.timeLeft),activations:sk.activations,lastStart:bits(sk.lastStart),
     buffs:u.buffs.map(buff=>buff.key),
     enemies:b.units.slice(1).map(e=>({id:e.id,def:e.defId,alive:e.alive,moving:e.moving,blocked:e.blockedBy===u,
-      x:bits(e.x),y:bits(e.y),waypoint:e.route.ptIdx,speedup:!!e.findBuff('terrain:speedup'),swing:e.swing,stand:bits(e.atkStandUntil),body:fighter(e)}))};
+      x:bits(e.x),y:bits(e.y),waypoint:e.route.ptIdx,...(e.isFlying ? {airLeg:e.route.legIdx} : {}),
+      speedup:!!e.findBuff('terrain:speedup'),swing:e.swing,stand:bits(e.atkStandUntil),body:fighter(e)}))};
 }
 function canonical(x) {
   if (Array.isArray(x)) return x.map(canonical);
@@ -117,18 +124,29 @@ function compare(binary, round, seed = seeds[round-1]) {
   const lines=rust(binary,['trace',String(round),String(seed)]);
   const battle=new Battle(options(round, seed));
   const trajectory=createHash('sha256');
+  const airLegs = new Set();
   for (const line of lines) {
     assert.ok(!battle.finished, 'Rust continued after JS finished');
     battle.step();
     const js=state(battle), rs=JSON.parse(line);
     const h=hash(js);
     if (!h.equals(hash(rs))) throw Error(JSON.stringify({round,seed,
-      tick:battle.tickCount,first:difference(js,rs)},null,2));
+      tick:battle.tickCount,first:difference(js,rs),node:js,rust:rs},null,2));
+    for (const enemy of js.enemies) {
+      if (enemy.airLeg !== undefined) {
+        assert.ok(!enemy.blocked);
+        airLegs.add(enemy.airLeg);
+      }
+    }
     trajectory.update(h);
   }
   assert.ok(battle.finished, 'Rust stopped before JS finished');
   const digest = trajectory.digest('hex');
   if (seed === seeds[round-1]) assert.equal(digest, golden[round-1], `v0.4.2 golden trajectory, round ${round}`);
+  if (round === 1 && seed === 603) {
+    assert.deepEqual([...airLegs].sort((a,b) => a-b), [0,1,2,3,4,5,6,7,8]);
+    assert.equal(digest, 'ffbeb8a72fd19e313dc81169ccf6abd58bb565c173f45f197bedf0ffb58e2ed4');
+  }
   console.log(JSON.stringify({round,seed,ticks:battle.tickCount,kills:battle.killed,
     leaks:battle.leakedCount,reason:battle.reason,sha256:digest}));
 }
@@ -138,6 +156,7 @@ if (command==='check') {
   compareRng(arg);
   if (n === undefined) {
     for (let round=1;round<=3;round++) compare(arg,round);
+    compare(arg,1,603);
   } else {
     compare(arg, Number(n), seedArg === undefined ? undefined : Number(seedArg));
   }

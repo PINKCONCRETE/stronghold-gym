@@ -1,5 +1,7 @@
 # 卫戍协议：规程 机制差异审计清单（Mechanics Diff Audit）
 
+Rust 移植的机制核验以冻结的试玩引擎为参考。M12 地空混合编队的飞行路线、加速格及阻挡回归见[阶段 2 的逐 tick 记录](../research/RUST-STAGE2.md)。
+
 本表对照 **官方客户端解包/反汇编（IL2CPP `GameAssembly.dll` + `Kengxxiao/ArknightsGameData`）**、**PRTS Wiki**、**黑蓑影卫攻略组 / 社区实测录像** 以及上游确定性引擎 `Stronghold-Protocol`，持续追踪离线仿真环境与真实线上版本的吻合度及剩余差异。
 
 | 编号 | 机制类别 | 真实游戏 / IL2CPP / PRTS / 黑蓑核验结论 | 仿真建模位置 | 还原度与当前状态 |

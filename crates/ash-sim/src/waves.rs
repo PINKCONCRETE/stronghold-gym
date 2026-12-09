@@ -17,6 +17,7 @@ pub struct Draw<'a> {
     pub stage: &'a str,
     pub normal: &'a str,
     pub elite: &'a str,
+    pub flying: bool,
 }
 
 pub fn draw<'a>(
@@ -96,6 +97,7 @@ pub fn draw<'a>(
                 .values()
                 .filter(|e| {
                     e["type"] == ty
+                        && e["weight"].as_f64().unwrap_or(1.0) > 0.0
                         && e["firstHalf"] == half
                         && e["key"] != "enemy_9012_acloon"
                         && !inactive.contains(&e["key"])
@@ -121,12 +123,18 @@ pub fn draw<'a>(
                 .collect();
             Ok(schedule.pick(&ids).copied().unwrap_or(""))
         };
-        pick = Some((attach("N")?, attach("E")?));
+        let flying = entry["fly"].as_bool().unwrap_or_else(|| {
+            entry["key"]
+                .as_str()
+                .is_some_and(|k| enemies[k]["isFlyEnemy"] == true)
+        });
+        pick = Some((attach("N")?, attach("E")?, flying));
     }
-    let (normal, elite) = pick.ok_or("no round pick")?;
+    let (normal, elite, flying) = pick.ok_or("no round pick")?;
     Ok(Draw {
         stage,
         normal,
         elite,
+        flying,
     })
 }

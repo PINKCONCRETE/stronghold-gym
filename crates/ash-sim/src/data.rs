@@ -11,7 +11,12 @@ pub const STAGE: &str = "act3autochess_m12";
 pub const OPERATOR: &str = "chess_char_1_06_a";
 const MODE: &str = "mode_single_5";
 pub const SEEDS: [u32; 3] = [67, 43, 362];
-pub const ENEMIES: [&str; 3] = ["enemy_1007_slime", "enemy_1071_dftman", "enemy_1010_demon"];
+pub const ENEMIES: [&str; 4] = [
+    "enemy_1007_slime",
+    "enemy_1071_dftman",
+    "enemy_1010_demon",
+    "enemy_1005_yokai",
+];
 pub const POSITION: Tile = [9, 8];
 pub type Error = Box<dyn std::error::Error>;
 
@@ -34,6 +39,7 @@ impl Stats {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct EnemyDef {
+    pub(crate) flying: bool,
     pub(crate) stats: Stats,
     pub(crate) wind: f64,
     pub(crate) rest: f64,
@@ -56,7 +62,8 @@ pub(crate) struct Spawn {
 pub struct Case {
     pub(crate) seed: u32,
     pub(crate) yak: Yak,
-    pub(crate) enemies: [EnemyDef; 3],
+    pub(crate) enemies: [EnemyDef; ENEMIES.len()],
+    pub(crate) air_path: Vec<Tile>,
     pub(crate) spawns: Vec<Spawn>,
     pub(crate) start: Tile,
     pub(crate) path: Vec<Tile>,
@@ -148,6 +155,7 @@ impl Case {
             let hit = number(anim, "hit")?;
             let speed = (dur / stats.interval()).max(1.0);
             defs.push(EnemyDef {
+                flying: def["isFlyEnemy"] == true,
                 stats,
                 wind: hit / speed,
                 rest: (dur - hit) / speed,
@@ -160,7 +168,11 @@ impl Case {
         if draw.stage != STAGE {
             return Err(format!("unsupported stage {}", draw.stage).into());
         }
-        if (draw.normal, draw.elite) != (ENEMIES[1], ENEMIES[2]) {
+        let air_wave = round == 1
+            && draw.flying
+            && draw.normal == ENEMIES[3]
+            && draw.elite == "enemy_1005_yokai_2";
+        if !air_wave && (draw.flying || (draw.normal, draw.elite) != (ENEMIES[1], ENEMIES[2])) {
             return Err(format!("unsupported wave draw N={} E={}", draw.normal, draw.elite).into());
         }
         if wave["overrides"].as_object().is_some_and(|v| !v.is_empty()) {
@@ -169,10 +181,15 @@ impl Case {
         let gen_cfg = &factions["generation"];
         let mut spawns = Vec::new();
         let mut route = None;
+        let mut air_path = Vec::new();
+        let mut air_start = None;
         for group in wave["spawns"].as_array().ok_or("missing groups")? {
             let slot = group["slot"].as_str();
             let kind = match slot {
                 None if group["key"] == ENEMIES[0] => 0,
+                Some("N" | "E") if air_wave => continue,
+                Some("NF") if air_wave => 3,
+                Some("EF") if air_wave => return Err("unsupported elite flyer".into()),
                 Some("N") => ENEMIES
                     .iter()
                     .position(|k| *k == draw.normal)
@@ -215,6 +232,15 @@ impl Case {
             }
             let path =
                 &wave["routes"][group["routeIndex"].as_u64().ok_or("missing route")? as usize];
+            if defs[kind].flying {
+                if path["motion"] != "FLY" || !air_path.is_empty() {
+                    return Err("unsupported flight route".into());
+                }
+                air_start = Some(serde_json::from_value::<Tile>(path["start"].clone())?);
+                air_path = serde_json::from_value::<Vec<Tile>>(path["checkpoints"].clone())?;
+                air_path.push(serde_json::from_value(path["end"].clone())?);
+                continue;
+            }
             if path["motion"] != "WALK"
                 || path["checkpoints"].as_array().is_none_or(|v| !v.is_empty())
             {
@@ -230,6 +256,9 @@ impl Case {
         }
         spawns.sort_by(|a, b| a.time.total_cmp(&b.time));
         let (start, end) = route.ok_or("no ground wave")?;
+        if air_start.is_some_and(|tile| tile != start) {
+            return Err("unsupported separate air entrance".into());
+        }
         let path = stage.waypoints(start, end)?;
         let mut suffix = vec![0.0; path.len()];
         for i in (1..path.len()).rev() {
@@ -242,6 +271,7 @@ impl Case {
             yak,
             enemies: defs.try_into().map_err(|_| "enemy count")?,
             spawns,
+            air_path,
             start,
             path,
             suffix,
