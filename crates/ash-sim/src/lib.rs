@@ -4,4 +4,5 @@ pub mod boss_pool;
 pub mod data;
 mod grid;
 pub mod rng;
+pub mod shop_pool;
 mod waves;

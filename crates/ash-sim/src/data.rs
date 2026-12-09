@@ -89,25 +89,7 @@ impl Case {
             .and_then(|i| SEEDS.get(i))
             .ok_or("supported rounds: 1, 2, 3")?;
         let seed = seed.unwrap_or(fixture_seed);
-        let revision = std::process::Command::new("git")
-            .arg("-C")
-            .arg(protocol)
-            .args(["rev-parse", "HEAD"])
-            .output()?;
-        let actual = std::str::from_utf8(&revision.stdout)?.trim();
-        if !revision.status.success() || actual != REVISION {
-            return Err(
-                format!("unsupported engine revision {actual:?}; expected {REVISION}").into(),
-            );
-        }
-        let clean = std::process::Command::new("git")
-            .arg("-C")
-            .arg(protocol)
-            .args(["diff", "--quiet", "HEAD", "--", "data", "server", "shared"])
-            .status()?;
-        if !clean.success() {
-            return Err("the pinned protocol data or engine has local modifications".into());
-        }
+        verify_protocol(protocol)?;
         let dir = protocol.join("data/versions/act3autochess-v3_1_1");
         let table = |name: &str| -> Result<Value, Error> {
             Ok(serde_json::from_slice(&fs::read(
@@ -284,4 +266,25 @@ impl Case {
             dp_max: number(&cfg["dp"], "max")?,
         })
     }
+}
+
+pub(crate) fn verify_protocol(protocol: &Path) -> Result<(), Error> {
+    let revision = std::process::Command::new("git")
+        .arg("-C")
+        .arg(protocol)
+        .args(["rev-parse", "HEAD"])
+        .output()?;
+    let actual = std::str::from_utf8(&revision.stdout)?.trim();
+    if !revision.status.success() || actual != REVISION {
+        return Err(format!("unsupported engine revision {actual:?}; expected {REVISION}").into());
+    }
+    let clean = std::process::Command::new("git")
+        .arg("-C")
+        .arg(protocol)
+        .args(["diff", "--quiet", "HEAD", "--", "data", "server", "shared"])
+        .status()?;
+    if !clean.success() {
+        return Err("the pinned protocol data or engine has local modifications".into());
+    }
+    Ok(())
 }
