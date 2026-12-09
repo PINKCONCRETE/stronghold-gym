@@ -5,4 +5,5 @@ pub mod data;
 mod grid;
 pub mod rng;
 pub mod shop_pool;
+pub mod team_lp;
 mod waves;

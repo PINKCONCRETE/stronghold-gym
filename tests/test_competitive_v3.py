@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -9,10 +10,17 @@ from ash_core import tactical_schema as tac
 from ash_core.config import DEFAULT_GAME_VERSION
 from ash_rl.competitive_eval import compare, summarize
 from ash_rl.competitive_ppo import PRESETS, curriculum_mode, main, reward_streams
-from ash_rl.competitive_rollout import Game, Trajectory, play_batch
+from ash_rl.competitive_rollout import (
+    CompetitiveWorkers,
+    Game,
+    GraphInference,
+    Trajectory,
+    play_batch,
+)
 from ash_rl.personal_outcome import PersonalOutcome, score_terminal
 from ash_rl.tactical_eval import evaluation_mode
 from ash_rl.tactical_model import StrongholdTacticalPolicy
+from ash_sim.tactical_env import StrongholdTacticalEnv, TacticalWorkerDisconnectedError
 
 
 def score(
@@ -105,6 +113,75 @@ def test_preset_sizes() -> None:
     ]
 
 
+def test_worker_reuse_and_ready_order_preserve_complete_trajectories(monkeypatch) -> None:
+    mode = evaluation_mode(DEFAULT_GAME_VERSION)
+    torch.manual_seed(123)
+    torch.set_num_threads(1)
+    actor = StrongholdTacticalPolicy("tiny_1m").eval()
+    # Fix the numerical batch shape too. Near-tied logits can swap greedy actions
+    # when BLAS dispatches a different kernel for a ready batch of one.
+    forward = actor.forward
+
+    def single_row_inference(obs, **kwargs):
+        rows = [
+            forward({key: value[i : i + 1] for key, value in obs.items()}, **kwargs)
+            for i in range(len(obs["global_vec"]))
+        ]
+        return tuple(torch.cat(col) if col[0].ndim else col[0] for col in zip(*rows, strict=True))
+
+    monkeypatch.setattr(actor, "forward", single_row_inference)
+    seats = tuple(range(4))
+    args = (actor, mode, [73, 74], seats, [None, None])
+    expected = play_batch(*args, deterministic=True, collect=True, record_actions=True)
+    with closing(CompetitiveWorkers(2)) as workers:
+        for ready_first, limit in ((False, 2), (True, 2), (True, 1)):
+            actual = play_batch(
+                *args,
+                deterministic=True,
+                collect=True,
+                record_actions=True,
+                ready_first=ready_first,
+                env_workers=limit,
+                workers=workers,
+            )
+            for a, b in zip(expected, actual, strict=True):
+                assert (a.replay, a.outcomes, a.victory) == (b.replay, b.outcomes, b.victory)
+                for seat in seats:
+                    orig, reused = a.trajectories[seat], b.trajectories[seat]
+                    np.testing.assert_array_equal(orig.frames, reused.frames)
+                    assert orig.legacy_survival == reused.legacy_survival
+                    assert orig.legacy_comp == reused.legacy_comp
+                    assert orig.nonforced == reused.nonforced
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph regression")
+@pytest.mark.parametrize("bf16", [False, True])
+@torch.inference_mode()
+def test_graph_uses_updated_learner_and_correct_logp(bf16: bool) -> None:
+    if bf16 and not torch.cuda.is_bf16_supported():
+        pytest.skip("needs BF16")
+    device = torch.device("cuda")
+    mode = evaluation_mode(DEFAULT_GAME_VERSION)
+    with closing(StrongholdTacticalEnv(mode, exact_engine=True)) as env:
+        raw = np.stack([env.reset(s)[0] for s in (73, 74, 75)])
+    actor = StrongholdTacticalPolicy("tiny_1m").to(device).eval()
+    cache = GraphInference(actor, bf16)
+    for offset in (0.0, 2.0):
+        actor.value_coop_head.bias.add_(offset)
+        actions, lp, vs, vd = cache.sample(raw, device)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=bf16):
+            _, check_lp, _, check_vs, check_vd, _, _ = actor(
+                tac.unpack_tactical_binary_batch(raw, device), actions=actions
+            )
+        for actual, reference in zip((lp, vs, vd), (check_lp, check_vs, check_vd), strict=True):
+            torch.testing.assert_close(
+                actual.float(),
+                reference.float(),
+                atol=0.025 if bf16 else 1e-4,
+                rtol=0.01 if bf16 else 1e-4,
+            )
+
+
 def test_full_match_resume(tmp_path: Path) -> None:
     args = [
         "--run-dir",
@@ -145,6 +222,50 @@ def test_full_match_resume(tmp_path: Path) -> None:
     ]
     with pytest.raises(ValueError, match="Resume"):
         main([*args, "--resume", "--seed", "17"])
+
+
+def test_disconnect_restarts_complete_batch(tmp_path, monkeypatch):
+    torch.set_num_threads(1)
+    args = [
+        "--model",
+        "tiny_1m",
+        "--device",
+        "cpu",
+        "--games-per-update",
+        "1",
+        "--learner-seats",
+        "4",
+        "--epochs",
+        "1",
+        "--minibatch",
+        "32",
+        "--max-updates",
+        "1",
+        "--reuse-workers",
+        "--seed",
+        "73",
+    ]
+    original = StrongholdTacticalEnv.step
+    main([*args, "--run-dir", str(tmp_path / "clean")])
+    calls = 0
+
+    def interrupted(env, *action):
+        nonlocal calls
+        calls += 1
+        result = original(env, *action)
+        if calls == 7:
+            raise TacticalWorkerDisconnectedError("Lost reply after the action was applied")
+        return result
+
+    monkeypatch.setattr(StrongholdTacticalEnv, "step", interrupted)
+    main([*args, "--run-dir", str(tmp_path / "retry")])
+    clean, retry = [
+        torch.load(tmp_path / n / "latest.pt", weights_only=True) for n in ("clean", "retry")
+    ]
+    assert clean["counters"] == retry["counters"]
+    for key, value in clean["model_state_dict"].items():
+        assert torch.equal(value, retry["model_state_dict"][key])
+    assert json.loads((tmp_path / "retry/metrics.jsonl").read_text())["rollout_retries"] == 1
 
 
 def test_frozen_opponents_get_no_learner_samples() -> None:

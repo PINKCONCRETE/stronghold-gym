@@ -7,6 +7,7 @@ import json
 import math
 import os
 import time
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from statistics import mean
@@ -17,11 +18,19 @@ import torch
 
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, RewardConfig
 from ash_core.tactical_schema import unpack_tactical_binary_batch
-from ash_rl.competitive_rollout import Game, Trajectory, pinned_competitive_mode, play_batch
+from ash_rl.competitive_rollout import (
+    CompetitiveWorkers,
+    Game,
+    GraphInference,
+    Trajectory,
+    pinned_competitive_mode,
+    play_batch,
+)
 from ash_rl.personal_outcome import PersonalOutcome
 from ash_rl.ppo import _compute_gae_1d_np
 from ash_rl.run_manifest import file_hash
 from ash_rl.tactical_model import StrongholdTacticalPolicy, load_tactical_policy
+from ash_sim.tactical_env import TacticalWorkerDisconnectedError
 
 PRESETS = ("tiny_1m", "small_4m", "base_8m", "medium_12m", "large_16m")
 EVAL_SEED_START = 2_000_000_000
@@ -115,6 +124,7 @@ def update_policy(
     adv = torch.as_tensor(np.concatenate(advantages), device=device)
     adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
     consumed = 0
+    totals = torch.zeros(3, device=device) if args.loss_metrics else None
     policy.train()
     for _ in range(args.epochs):
         epoch_kl = torch.zeros((), device=device)
@@ -129,11 +139,11 @@ def update_policy(
             ratio = delta.exp()
             pg = -torch.minimum(ratio * adv[gpu_idx], ratio.clamp(0.8, 1.2) * adv[gpu_idx]).mean()
             values = torch.stack((vs, vd), dim=-1).float()
-            loss = (
-                pg
-                + 0.5 * (values - target[gpu_idx]).square().sum(1).mean()
-                - args.entropy * ent.float().mean()
-            )
+            critic = 0.5 * (values - target[gpu_idx]).square().sum(1).mean()
+            entropy = ent.float().mean()
+            loss = pg + critic - args.entropy * entropy
+            if totals is not None:
+                totals += torch.stack((pg, critic, entropy)).detach() * len(idx)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5, error_if_nonfinite=True)
@@ -143,7 +153,17 @@ def update_policy(
         kl = float(epoch_kl / len(raw))
         if kl > args.target_kl:
             break
+    diagnostics = (
+        dict(
+            zip(
+                ("policy_loss", "critic_loss", "entropy"), (totals / consumed).tolist(), strict=True
+            )
+        )
+        if totals is not None
+        else {}
+    )
     return dict(
+        **diagnostics,
         learner_decisions=len(raw),
         nonforced_decisions=nonforced,
         optimizer_samples=consumed,
@@ -158,6 +178,11 @@ def atomic_save(payload: dict[str, Any], path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    with ExitStack() as resources:
+        train(argv, resources)
+
+
+def train(argv: list[str] | None, resources: ExitStack) -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run-dir", type=Path, required=True)
     p.add_argument(
@@ -168,6 +193,23 @@ def main(argv: list[str] | None = None) -> None:
         "--decisions", type=int, default=100_000, help="Cumulative learner decision target"
     )
     p.add_argument("--games-per-update", type=int, default=8)
+    p.add_argument(
+        "--env-workers",
+        type=int,
+        default=0,
+        help="Maximum live games. Zero starts every game in the update together.",
+    )
+    p.add_argument(
+        "--reuse-workers", action="store_true", help="Reset exact workers between updates"
+    )
+    p.add_argument(
+        "--ready-first",
+        action="store_true",
+        help="Infer as workers return within the current complete-match batch",
+    )
+    p.add_argument(
+        "--loss-metrics", action="store_true", help="Log sample-weighted optimizer diagnostics"
+    )
     p.add_argument("--learner-seats", type=int, choices=(1, 2, 4), default=1)
     p.add_argument(
         "--opponent",
@@ -193,6 +235,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--share-weight", type=float, default=1.0)
     p.add_argument("--device", default="auto")
     p.add_argument("--bf16", action="store_true")
+    p.add_argument(
+        "--cuda-graphs",
+        action="store_true",
+        help="Capture the sampled learner forward by batch size",
+    )
     p.add_argument("--snapshot-every", type=int, default=10)
     p.add_argument(
         "--history-size",
@@ -206,6 +253,7 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     if (
         min(args.decisions, args.games_per_update, args.epochs, args.minibatch) < 1
+        or args.env_workers < 0
         or (args.max_updates is not None and args.max_updates < 1)
         or min(args.curriculum_games, args.shaping_decisions) <= 0
         or not 0 <= args.revisit_prob < 1
@@ -238,6 +286,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     if args.bf16 and (device.type != "cuda" or not torch.cuda.is_bf16_supported()):
         p.error("Requested BF16 requires a BF16-capable CUDA device")
+    if args.cuda_graphs and device.type != "cuda":
+        p.error("CUDA graph inference requires a CUDA device")
     args.run_dir.mkdir(parents=True, exist_ok=True)
     path = args.run_dir / "latest.pt"
     if not args.resume and any(args.run_dir.iterdir()):
@@ -273,9 +323,21 @@ def main(argv: list[str] | None = None) -> None:
             "opponent",
             "init_policy",
             "max_updates",
+            "reuse_workers",
+            "ready_first",
+            "cuda_graphs",
+            "env_workers",
+            "loss_metrics",
         }
     }
     pool = args.opponent or ["bot"]
+    if args.ready_first:
+        spec["ready_first"] = True
+    if args.cuda_graphs:
+        spec["cuda_graphs"] = True
+    worker_count = min(args.env_workers or args.games_per_update, args.games_per_update)
+    if worker_count < args.games_per_update:
+        spec["env_workers"] = worker_count
     spec.update(
         rules=rules,
         encoding=encoding,
@@ -327,13 +389,18 @@ def main(argv: list[str] | None = None) -> None:
     print(
         json.dumps(dict(spec=spec, parameters=policy.param_count(), device=str(device))), flush=True
     )
+    workers = CompetitiveWorkers(worker_count) if args.reuse_workers else None
+    graph_inference = GraphInference(policy, args.bf16) if args.cuda_graphs else None
+    if workers is not None:
+        resources.callback(workers.close)
     while steps < args.decisions and (args.max_updates is None or updates < args.max_updates):
         start = time.perf_counter()
+        cycle_wall = time.time()
         seeds = list(range(args.seed + episodes, args.seed + episodes + args.games_per_update))
         if seeds[-1] >= EVAL_SEED_START:
             raise ValueError("Training reached the reserved evaluation seed range")
         rng = np.random.default_rng([args.seed, updates])
-        torch.manual_seed(int(rng.integers(2**63 - 1)))
+        rollout_seed = int(rng.integers(2**63 - 1))
         pool_models = opponents + historical_policies
         pool_ids = spec["opponents"] + [entry["sha256"] for entry in history]
         sampled = rng.integers(len(pool_models), size=len(seeds)).tolist()
@@ -341,16 +408,27 @@ def main(argv: list[str] | None = None) -> None:
         if args.curriculum and level and rng.random() < args.revisit_prob:
             stage = int(rng.integers(level))
         current = curriculum_mode(mode, stage)
-        games = play_batch(
-            policy.eval(),
-            current,
-            seeds,
-            tuple(range(min(current.num_seats, args.learner_seats))),
-            [pool_models[i] if current.num_seats > 1 else None for i in sampled],
-            deterministic=False,
-            collect=True,
-            bf16=args.bf16,
-        )
+        for attempt in range(2):
+            torch.manual_seed(rollout_seed)
+            try:
+                games = play_batch(
+                    policy.eval(),
+                    current,
+                    seeds,
+                    tuple(range(min(current.num_seats, args.learner_seats))),
+                    [pool_models[i] if current.num_seats > 1 else None for i in sampled],
+                    deterministic=False,
+                    collect=True,
+                    bf16=args.bf16,
+                    workers=workers,
+                    ready_first=args.ready_first,
+                    sampler=graph_inference,
+                    env_workers=worker_count,
+                )
+                break
+            except (TacticalWorkerDisconnectedError, BrokenPipeError, ConnectionResetError):
+                if attempt:
+                    raise
         sampled_at = time.perf_counter()
         metrics = update_policy(policy, optimizer, games, args, rng, device, args.bf16, steps)
         learned_at = time.perf_counter()
@@ -404,14 +482,18 @@ def main(argv: list[str] | None = None) -> None:
             curriculum=[level, survival_window],
             history=history,
         )
+        checkpoint_start = time.perf_counter()
         atomic_save(result, path)
         if args.snapshot_every and updates % args.snapshot_every == 0:
             atomic_save(result, args.run_dir / f"step_{steps}.pt")
+        checkpoint_s = time.perf_counter() - checkpoint_start
         rows = [g.outcomes[s] for g in games for s in g.learner_seats]
         seconds = time.perf_counter() - start
         log = dict(
             **metrics,
             update=updates,
+            cycle_started_unix=cycle_wall,
+            rollout_retries=attempt,
             total_learner_decisions=steps,
             total_optimizer_samples=samples,
             games=episodes,
@@ -420,9 +502,11 @@ def main(argv: list[str] | None = None) -> None:
             next_level=level,
             rollout_s=sampled_at - start,
             update_s=learned_at - sampled_at,
+            checkpoint_s=checkpoint_s,
             elapsed_s=seconds,
             learner_steps_per_s=metrics["learner_decisions"] / seconds,
             survival=mean(r.alive for r in rows),
+            boss_arrival=mean(r.reached_boss for r in rows),
             unconditional_share=mean(r.competitive_share for r in rows),
             matches=[
                 dict(

@@ -1,0 +1,6 @@
+search root: /root/workspace
+search root: /root/lfs
+search root: /workspace/checkpoints
+search root: /workspace/logs
+search root: /workspace/model
+search root: /workspace/models

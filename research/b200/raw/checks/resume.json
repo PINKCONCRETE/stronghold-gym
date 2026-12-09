@@ -1,0 +1,1 @@
+{"update": 13, "learner_decisions": 22597, "total_learner_decisions": 253334, "total_optimizer_samples": 506668, "policy_loss": -0.001619808841496706, "critic_loss": 0.00016278713883366436, "approx_kl": 0.0054073454812169075, "entropy": 2.5457003116607666}

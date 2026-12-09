@@ -1,0 +1,7 @@
+...................................s.s.................................. [ 43%]
+........................................................................ [ 87%]
+....................                                                     [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_human_replay_import.py:53: original 15-battle solo journal is not installed
+SKIPPED [1] tests/test_human_replay_import.py:129: the recorded Stronghold dev deployment is not installed
+162 passed, 2 skipped in 349.58s (0:05:49)

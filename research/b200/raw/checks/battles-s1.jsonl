@@ -1,0 +1,3 @@
+{"update": 1, "warmup": true, "settled": 240, "actions": 307, "baseline_s": 38.188168754801154, "instrumented_s": 83.91088838502765}
+{"update": 2, "warmup": false, "settled": 218, "actions": 293, "baseline_s": 34.54745513945818, "instrumented_s": 74.7052810229361}
+{"update": 3, "warmup": false, "settled": 239, "actions": 385, "baseline_s": 39.801763044670224, "instrumented_s": 85.68929051235318}

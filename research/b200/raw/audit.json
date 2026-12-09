@@ -1,0 +1,53 @@
+{
+  "initial": {
+    "time": "2026-12-09T14:37:29+08:00",
+    "gpu_used_mib": [
+      0,
+      0,
+      2036,
+      0
+    ],
+    "gpu_util_pct": [
+      0,
+      0,
+      99,
+      0
+    ],
+    "gpu2_process": "attn",
+    "gpu2_pid": 1100116,
+    "memory_current": 341647659008
+  },
+  "cpu_model": "Architecture:                         x86_64\nCPU op-mode(s):                       32-bit, 64-bit\nByte Order:                           Little Endian\nAddress sizes:                        52 bits physical, 57 bits virtual\nCPU(s):                               180\nOn-line CPU(s) list:                  0-179\nThread(s) per core:                   2\nCore(s) per socket:                   45\nSocket(s):                            2\nNUMA node(s):                         2\nVendor ID:                            GenuineIntel\nCPU family:                           6\nModel:                                207\nModel name:                           INTEL(R) XEON(R) PLATINUM 8558P\nStepping:                             2\nCPU MHz:                              2700.000\nBogoMIPS:                             5400.00\nHypervisor vendor:                    KVM\nVirtualization type:                  full\nL1d cache:                            4.2 MiB\nL1i cache:                            2.8 MiB\nL2 cache:                             180 MiB\nL3 cache:                             520 MiB\nNUMA node0 CPU(s):                    0-89\nNUMA node1 CPU(s):                    90-179\nVulnerability Gather data sampling:   Not affected\nVulnerability Itlb multihit:          Not affected\nVulnerability L1tf:                   Not affected\nVulnerability Mds:                    Not affected\nVulnerability Meltdown:               Not affected\nVulnerability Mmio stale data:        Not affected\nVulnerability Reg file data sampling: Not affected\nVulnerability Retbleed:               Not affected\nVulnerability Spec rstack overflow:   Not affected\nVulnerability Spec store bypass:      Vulnerable\nVulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:             Vulnerable; IBPB: disabled; STIBP: disabled; PBRSB-eIBRS: Vulnerable; BHI: Vulnerable\nVulnerability Srbds:                  Not affected\nVulnerability Tsx async abort:        Not affected\nFlags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq monitor ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx_vnni avx512_bf16 wbnoinvd arat avx512vbmi umip pku ospke waitpkg avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid bus_lock_detect cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk amx_bf16 avx512_fp16 amx_tile amx_int8 arch_capabilities",
+  "cpu_quota": "6000000 100000",
+  "cpuset": "0-179",
+  "memory_max": 481036337152,
+  "memory_current": 371076591616,
+  "kernel": "6.8.0-71-generic",
+  "gpu_topology": "NV18 across each pair, NUMA 1 CPU 90-179",
+  "smi": "index, name, pci.bus_id, memory.total [MiB], driver_version\n0, NVIDIA B20Z, 00000000:A3:00.0, 183359 MiB, 570.172.08\n1, NVIDIA B20Z, 00000000:A7:00.0, 183359 MiB, 570.172.08\n2, NVIDIA B20Z, 00000000:AB:00.0, 183359 MiB, 570.172.08\n3, NVIDIA B20Z, 00000000:AF:00.0, 183359 MiB, 570.172.08",
+  "python": "3.11.15",
+  "node": "v24.19.0",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "torch": "2.8.0+cu128",
+  "uv": "uv 0.12.1 (x86_64-unknown-linux-gnu)",
+  "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2023 NVIDIA Corporation\nBuilt on Tue_Jun_13_19:16:58_PDT_2023\nCuda compilation tools, release 12.2, V12.2.91\nBuild cuda_12.2.r12.2/compiler.32965470_0",
+  "python_packages": {
+    "numpy": "2.4.6",
+    "pydantic": "2.13.4",
+    "gymnasium": "1.3.0",
+    "pettingzoo": "1.27.0",
+    "tensorboard": "2.20.0",
+    "pytest": "9.1.1",
+    "ash-battle-batch": "0.1.0"
+  },
+  "base": "7c1b92ba963f0d6d6b2fd940216fd92c17678208",
+  "engine": "f25db97670dc3562e12d36600449f99dc8d8e020",
+  "rules": "1e710934f7574fa996f9d412178f8c30916812c8e130f7fa55a85d20047e664f",
+  "encoding": "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9",
+  "scheduler_env": {
+    "PBS_JOBID": null,
+    "SLURM_JOB_ID": null,
+    "SLURM_JOB_GPUS": null
+  },
+  "history_search": "Project-name and 1576 filename searches in /root, /root/workspace, /workspace, /mnt and matching subdirectories. No v4.2 checkpoint identified in that scope."
+}

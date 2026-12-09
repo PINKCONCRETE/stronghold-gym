@@ -1,0 +1,22 @@
+info: downloading component clippy
+    Checking crossbeam-utils v0.8.23
+    Checking serde_core v1.0.229
+    Checking zmij v1.0.23
+    Checking memchr v2.8.4
+    Checking either v1.19.0
+    Checking crossbeam-epoch v0.9.21
+    Checking itoa v1.0.19
+    Checking libc v0.2.191
+    Checking crossbeam-deque v0.8.8
+    Checking memoffset v0.9.1
+    Checking unindent v0.2.4
+    Checking once_cell v1.21.4
+    Checking rayon-core v1.13.0
+    Checking rayon v1.12.0
+    Checking pyo3-ffi v0.27.2
+    Checking pyo3 v0.27.2
+    Checking serde v1.0.229
+    Checking serde_json v1.0.154
+    Checking ash-sim v0.1.0 (/root/stronghold-v3-bench-20261209-1437/opt/crates/ash-sim)
+    Checking ash-batch v0.1.0 (/root/stronghold-v3-bench-20261209-1437/opt/crates/ash-batch)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.39s

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import torch
@@ -56,6 +56,92 @@ class Game:
     replay: list[tuple[int, int, int, int]] = field(default_factory=list)
 
 
+class InferenceSampler(Protocol):
+    def sample(
+        self, raw: NDArray[np.uint8], device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]: ...
+
+
+class GraphInference:
+    """Replay the learner's actor with stable buffers and live parameter storage."""
+
+    def __init__(self, actor: StrongholdTacticalPolicy, bf16: bool):
+        self.actor = actor
+        self.bf16 = bf16
+        self.cache: dict[int, Any] = {}
+
+    def sample(self, raw: NDArray[np.uint8], device: torch.device):
+        count = len(raw)
+        capacity = 1 << (count - 1).bit_length()
+        if capacity != count:
+            raw = np.concatenate((raw, np.repeat(raw[-1:], capacity - count, axis=0)))
+        obs = tac.unpack_tactical_binary_batch(raw, device)
+        if capacity not in self.cache:
+            # Each graph owns its inputs. Disable autocast's parameter cache so the
+            # cast from live FP32 parameters is replayed after every optimizer step.
+            with torch.autocast(
+                "cuda", dtype=torch.bfloat16, enabled=self.bf16, cache_enabled=False
+            ):
+                stream = torch.cuda.Stream(device=device)
+                stream.wait_stream(torch.cuda.current_stream(device))
+                with torch.random.fork_rng(devices=[device]), torch.cuda.stream(stream):
+                    self.actor(obs)
+                torch.cuda.current_stream(device).wait_stream(stream)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    out = self.actor(obs)
+            self.cache[capacity] = (graph, obs, out)
+        graph, static, out = self.cache[capacity]
+        if static is not obs:
+            for key, tensor in static.items():
+                tensor.copy_(obs[key])
+        graph.replay()
+        return out[0][:count], out[1][:count], out[3][:count], out[4][:count]
+
+
+class CompetitiveWorkers:
+    """Own exact workers between complete on-policy batches."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.pool = ThreadPoolExecutor(max_workers=size)
+        self.envs: dict[int, tuple[ModeConfig, tuple[int, ...], int, StrongholdTacticalEnv]] = {}
+
+    def environment(
+        self, index: int, mode: ModeConfig, seats: tuple[int, ...], start_round: int
+    ) -> StrongholdTacticalEnv:
+        current = self.envs.get(index)
+        if current is not None:
+            if current[:3] == (mode, seats, start_round):
+                return current[3]
+            current[3].close()
+        env = StrongholdTacticalEnv(
+            mode,
+            controlled_seats=seats,
+            wait_full_match=True,
+            exact_engine=True,
+            start_round=start_round,
+        )
+        self.envs[index] = (mode, seats, start_round, env)
+        return env
+
+    def close(self) -> None:
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        for _, _, _, env in self.envs.values():
+            env.close()
+        self.envs.clear()
+
+    @contextmanager
+    def batch(self):
+        try:
+            yield self
+        except Exception:
+            # Drain every outstanding step before any slot can be reset again.
+            self.close()
+            self.pool = ThreadPoolExecutor(max_workers=self.size)
+            raise
+
+
 @torch.inference_mode()
 def play_batch(
     policy: StrongholdTacticalPolicy,
@@ -69,6 +155,10 @@ def play_batch(
     start_round: int = 1,
     bf16: bool = False,
     record_actions: bool = False,
+    workers: CompetitiveWorkers | None = None,
+    ready_first: bool = False,
+    sampler: InferenceSampler | None = None,
+    env_workers: int = 0,
 ) -> list[Game]:
     """Other seats run their native bot, or the supplied frozen tactical opponent."""
     if mode.teammate_visibility != TeammateVisibility.VISIBLE or not seeds:
@@ -78,43 +168,48 @@ def play_batch(
     seats = tuple(range(mode.num_seats))
     if not learner_seats or not set(learner_seats) <= set(seats):
         raise ValueError("Invalid learner seats")
-    with ExitStack() as stack:
-        envs = [
-            stack.enter_context(
-                closing(
-                    StrongholdTacticalEnv(
-                        mode,
-                        controlled_seats=seats if opp is not None else learner_seats,
-                        wait_full_match=True,
-                        exact_engine=True,
-                        start_round=start_round,
-                    )
-                )
-            )
-            for _, opp in zip(seeds, opponents, strict=True)
-        ]
-        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(games)))
+    if len(seeds) != len(opponents) or env_workers < 0:
+        raise ValueError("Invalid worker count or opponent list")
+    limit = min(env_workers or len(seeds), len(seeds))
+    with closing(CompetitiveWorkers(limit)) if workers is None else workers.batch() as group:
+
+        def environment(slot: int, i: int) -> StrongholdTacticalEnv:
+            controls = seats if opponents[i] is not None else learner_seats
+            return group.environment(slot, mode, controls, start_round)
+
+        slots = {i: i for i in range(limit)}
+        envs = {i: environment(i, i) for i in slots}
+        pool = group.pool
         active = {}
-        for i, (frame, seat, reset) in enumerate(
-            pool.map(lambda p: p[0].reset(p[1]), zip(envs, seeds, strict=True))
-        ):
+
+        def accept_reset(i, result):
+            frame, seat, reset = result
             if reset["seed"] != seeds[i] or reset["start_round"] != start_round:
                 raise ValueError(f"Did not reach the requested start for seed {seeds[i]}")
             active[i] = (frame, seat)
-        while active:
+
+        for i, result in enumerate(pool.map(lambda j: envs[j].reset(seeds[j]), range(limit))):
+            accept_reset(i, result)
+        ready = list(active)
+        pending: dict[int, Any] = {}
+        next_game = limit
+        while active or pending:
             groups: dict[StrongholdTacticalPolicy, list[int]] = defaultdict(list)
-            for i, (_, seat) in active.items():
+            for i in sorted(ready):
+                _, seat = active[i]
                 actor = policy if seat in learner_seats else opponents[i]
                 assert actor is not None
                 groups[actor].append(i)
-            pending: dict[int, Any] = {}
             for actor, ids in groups.items():
                 raw = np.stack([active[i][0] for i in ids])
-                obs = tac.unpack_tactical_binary_batch(raw, device)
-                with torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
-                    a, lp, _, vs, vd, _, _ = actor(
-                        obs, deterministic=deterministic or actor is not policy
-                    )
+                if sampler is not None and actor is policy and not deterministic:
+                    a, lp, vs, vd = sampler.sample(raw, device)
+                else:
+                    obs = tac.unpack_tactical_binary_batch(raw, device)
+                    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=bf16):
+                        a, lp, _, vs, vd, _, _ = actor(
+                            obs, deterministic=deterministic or actor is not policy
+                        )
                 actions = a.cpu().numpy()
                 values = torch.stack((lp, vs, vd), dim=-1).float().cpu().tolist() if collect else []
                 for j, i in enumerate(ids):
@@ -135,8 +230,19 @@ def play_batch(
                         tr.share_values.append(values[j][2])
                         tr.rounds.append(round(float(frame[:4].view("<f4")[0]) * 15))
                         tr.nonforced += int(nonforced(frame, int(action[0])))
-            for i, future in pending.items():
-                frame, next_seat, _, done, info = future.result()
+            if ready_first:
+                finished, _ = wait(pending.values(), return_when=FIRST_COMPLETED)
+                resolved = [i for i, f in pending.items() if f in finished]
+            else:
+                resolved = list(pending)
+            ready = []
+            for i in resolved:
+                result = pending.pop(i).result()
+                if i not in active:
+                    accept_reset(i, result)
+                    ready.append(i)
+                    continue
+                frame, next_seat, _, done, info = result
                 actor_seat = active[i][1]
                 if collect and actor_seat in learner_seats:
                     tr = games[i].trajectories[actor_seat]
@@ -156,8 +262,16 @@ def play_batch(
                             ]
                             tr.legacy_comp[-1] += info["seat_comp_terminal_rewards"][f"seat_{s}"]
                     games[i].victory = bool(info["victory"])
+                    if next_game < len(games):
+                        slot = slots.pop(i)
+                        del envs[i]
+                        slots[next_game] = slot
+                        envs[next_game] = environment(slot, next_game)
+                        pending[next_game] = pool.submit(envs[next_game].reset, seeds[next_game])
+                        next_game += 1
                 else:
                     active[i] = (frame, next_seat)
+                    ready.append(i)
     return games
 
 

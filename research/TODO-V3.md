@@ -1,5 +1,7 @@
 # V3 后续开发与验收
 
+2026-12-09 已完成 B20Z 首轮闭环测速、常驻 worker 和按就绪状态补局，Rust 增加按席分摊共享 LP 的冻结 Node 对拍。最新待办及未覆盖机制见[性能分支覆盖矩阵](B200-OPTIMIZATION-REPORT.md)和[训练配置](B200-TRAINING-RECOMMENDATION.md)。
+
 当前可在精确 Node 上启动多人个人目标 PPO。Rust 组件覆盖、开发机实测及已有回放见[交接记录](HANDOFF-V3.md)。以下按依赖排列。
 
 | 模块 | 下一段可独立交付的代码 | 验收材料 |

@@ -47,6 +47,10 @@ class SurrogatePredictor(Protocol):
     def predict(self, raw_batch: NDArray[np.uint8]) -> list[dict[str, float]]: ...
 
 
+class TacticalWorkerDisconnectedError(RuntimeError):
+    """The exact state of the current match was lost in transport."""
+
+
 class TacticalNodeBackend:
     """Dedicated Node.js IPC client for ``tactical_bridge.mjs`` (v4 zero-crutch)."""
 
@@ -61,9 +65,11 @@ class TacticalNodeBackend:
         self._script = Path(__file__).resolve().parent / "node_worker" / "tactical_bridge.mjs"
         self._proc: subprocess.Popen[bytes] | None = None
 
-    def _ensure_started(self) -> subprocess.Popen[bytes]:
+    def _ensure_started(self, *, continuing_match: bool = False) -> subprocess.Popen[bytes]:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
+        if continuing_match:
+            raise TacticalWorkerDisconnectedError("Tactical worker exited during a match")
         env = os.environ.copy()
         env["ASH_GAME_VERSION"] = self._game_version
         self._proc = subprocess.Popen(
@@ -85,7 +91,7 @@ class TacticalNodeBackend:
             chunk = stream.read(n_bytes - got)
             if not chunk:
                 msg = f"Unexpected EOF reading tactical binary IPC ({got}/{n_bytes} bytes)."
-                raise RuntimeError(msg)
+                raise TacticalWorkerDisconnectedError(msg)
             end = got + len(chunk)
             view[got:end] = chunk
             got = end
@@ -97,7 +103,7 @@ class TacticalNodeBackend:
         if game_version != self._game_version:
             self.close()
             self._game_version = game_version
-        proc = self._ensure_started()
+        proc = self._ensure_started(continuing_match=payload.get("cmd") == "step")
         assert proc.stdin is not None
         assert proc.stdout is not None
         encoded = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
@@ -111,7 +117,7 @@ class TacticalNodeBackend:
                 else ""
             )
             msg = f"Tactical Node worker exited unexpectedly. stderr={stderr_text.strip()}"
-            raise RuntimeError(msg)
+            raise TacticalWorkerDisconnectedError(msg)
         resp: dict[str, Any] = json.loads(raw_line)
         if "error" in resp:
             msg = f"Tactical Node worker error: {resp['error']}"
