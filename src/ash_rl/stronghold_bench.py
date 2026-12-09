@@ -71,6 +71,10 @@ def _walk(env: StrongholdTacticalEnv, point: DecisionPoint) -> tuple[NDArray[np.
     obs, seat, info = env.reset(point.seed)
     if info["start_round"] != point.start_round or info["seed"] != point.seed:
         raise ValueError("Exact reset did not reach the registered seed and round")
+    if point.prefix:
+        # The first diagnostic read enables settlement capture in the exact worker.
+        # Enable it before a replayed READY can cross into the next round.
+        env.decision_state()
     for expected_seat, p, slot, direction in point.prefix:
         if expected_seat != seat or not _legal(obs, (p, slot, direction)):
             raise ValueError("Illegal action prefix or unexpected acting seat")
