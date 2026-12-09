@@ -36,3 +36,7 @@
 | GarrisonFarm | https://github.com/UnknownGlyph/GarrisonFarm | 无项目级 LICENSE | 默认保留所有权利，严禁复制代码或模型权重 |
 | MaaAutoReverse | https://github.com/Ancientea/MaaAutoReverse | 无项目级 LICENSE | 默认保留所有权利，严禁复制代码 |
 | ArknightsGameResource | https://github.com/yuanyan3060/ArknightsGameResource | AGPL-3.0 + 官方美术版权 | 官方美术资产禁止入库 |
+
+## 5. 批量仿真、搜索与训练参考
+
+AutoTavern、SpireNet、SpireAdvisor 的源码提交、论文、许可及与 ASH 的对应关系见[下一阶段调研](research/NEXT-STAGE-RESEARCH.md)。新战术搜索使用 Gym 的编码器与 Stronghold-Protocol 的战斗、动作及 Bot 接口。
