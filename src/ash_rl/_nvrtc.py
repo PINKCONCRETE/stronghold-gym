@@ -8,10 +8,12 @@ from importlib.util import find_spec
 from pathlib import Path
 
 
-def bundled_compiler() -> ct.CDLL | None:
-    # Locate the wheel without importing torch or initializing a second CUDA runtime.
+def bundled_compiler(*, platform: str = sys.platform) -> ct.CDLL | None:
+    """Only look for Windows DLLs on Windows, without initializing a CUDA context."""
+    if platform != "win32":
+        return None
     package = find_spec("torch")
-    if sys.platform != "win32" or package is None or not package.origin:
+    if package is None or not package.origin:
         return None
     root = Path(package.origin).resolve().parent / "lib"
     libraries = list(root.glob("nvrtc64_*_0.dll"))
