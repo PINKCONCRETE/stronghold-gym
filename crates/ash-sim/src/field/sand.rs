@@ -106,20 +106,38 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn lay_sand(&mut self,source:usize,player:&str)->Result<()>{
-        let u=&self.units[source];
-        if !u.active() || u.removed{return Ok(());}
-        let state=&self.lifecycle.as_ref().ok_or("missing field lifecycle")?["sargonSand"][player];
-        let sand=state["tiles"].as_array().ok_or("missing Sargon tiles")?;
-        let board=self.board.as_ref().ok_or("missing sand grid")?;
-        let [r,c]=u.tile;
-        let nearest=u.range.iter().copied().filter(|&k|{
-            self.spawn_config.contains([k/21,k%21]) && usize::try_from(k).ok().is_some_and(|i|
-                board.layers.get(i).is_some_and(|flags|flags&1!=0) && board.obstacles[i]&1==0)
-                && !sand.iter().any(|tile|*tile==k)
-        }).min_by_key(|&k|{let row=k/21;let col=k%21;((row-r).pow(2)+(col-c).pow(2),row,col)});
-        if let Some(k)=nearest{
-            self.lifecycle.as_mut().unwrap()["sargonSand"][player]["tiles"].as_array_mut().unwrap().push(json!(k));
+    pub(super) fn lay_sand(&mut self, source: usize, player: &str) -> Result<()> {
+        let u = &self.units[source];
+        if !u.active() || u.removed {
+            return Ok(());
+        }
+        let state =
+            &self.lifecycle.as_ref().ok_or("missing field lifecycle")?["sargonSand"][player];
+        let sand = state["tiles"].as_array().ok_or("missing Sargon tiles")?;
+        let board = self.board.as_ref().ok_or("missing sand grid")?;
+        let [r, c] = u.tile;
+        let nearest = u
+            .range
+            .iter()
+            .copied()
+            .filter(|&k| {
+                self.spawn_config.contains([k / 21, k % 21])
+                    && usize::try_from(k).ok().is_some_and(|i| {
+                        board.layers.get(i).is_some_and(|flags| flags & 1 != 0)
+                            && board.obstacles[i] & 1 == 0
+                    })
+                    && !sand.iter().any(|tile| *tile == k)
+            })
+            .min_by_key(|&k| {
+                let row = k / 21;
+                let col = k % 21;
+                ((row - r).pow(2) + (col - c).pow(2), row, col)
+            });
+        if let Some(k) = nearest {
+            self.lifecycle.as_mut().unwrap()["sargonSand"][player]["tiles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(k));
         }
         self.scan_sand(player)
     }

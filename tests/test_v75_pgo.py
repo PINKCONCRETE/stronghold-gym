@@ -9,7 +9,11 @@ from scripts.v7 import build_pgo
 
 def test_pgo_hash_tracks_embedded_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(build_pgo, "ROOT", tmp_path)
-    files = [tmp_path / "Cargo.toml", tmp_path / "Cargo.lock"]
+    files = [
+        tmp_path / "Cargo.toml",
+        tmp_path / "Cargo.lock",
+        tmp_path / "scripts/v7/compile_field_catalog.mjs",
+    ]
     for name in ("ash-sim", "ash-batch"):
         crate = tmp_path / "crates" / name
         files.extend([crate / "Cargo.toml", crate / "build.rs", crate / "src/lib.rs"])

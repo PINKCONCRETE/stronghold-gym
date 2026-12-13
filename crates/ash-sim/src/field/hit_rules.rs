@@ -2,7 +2,7 @@
 use super::{EntityId, Field, Result};
 use serde_json::{Value, json};
 
-pub(super) const DRIZZLE:&str="defb1584460cd83e38d9626c49832fbf7f66134e3c68e9d631c4e107c9a17ba1";
+pub(super) const DRIZZLE: &str = "defb1584460cd83e38d9626c49832fbf7f66134e3c68e9d631c4e107c9a17ba1";
 
 impl Field {
     pub(super) fn add_command_shield(&mut self, i: usize, key: &str) -> Result<()> {
@@ -56,65 +56,176 @@ impl Field {
         owner: Option<EntityId>,
         i: usize,
         j: usize,
-        ty: &str,
-        origin:super::strike::HitOrigin,
+        super::strike::DamageKind { ty, origin }: super::strike::DamageKind<'_>,
         e: &Value,
-        observe:&mut impl FnMut(&str,Option<u64>,&Self)->Result<()>,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
-        let ordinary=origin.is_ordinary();
+        let ordinary = origin.is_ordinary();
         let periodic = origin == super::strike::HitOrigin::Periodic;
-        let addition=matches!(origin,super::strike::HitOrigin::Addition|super::strike::HitOrigin::Mark(_));
+        let addition = matches!(
+            origin,
+            super::strike::HitOrigin::Addition | super::strike::HitOrigin::Mark(_)
+        );
         let src = self.units[i].id;
         let enemy = self.units[j].side == "enemy" && self.units[j].alive;
         match e["name"].as_str() {
-            Some("yan_rider"|"kaz_rider")=>{
-                if !enemy || addition {return Ok(());}
-                let pid=e["pid"].as_str().ok_or("missing rider player")?;
-                let bond=e["bond"].as_str().ok_or("missing rider bond")?;
-                let p=self.players.iter().find(|p|p.id==pid).ok_or("missing rider owner")?;
-                let bonds=&p.counters.as_ref().ok_or("missing rider bonds")?["bonds"];
-                let st=&bonds[bond];let bb=&e["bb"];
-                let yan=e["name"]=="yan_rider";
-                if yan{
-                    if periodic || !e["members"].as_array().is_some_and(|xs|xs.iter().any(|u|*u==src)) || matches!(ty,"element"|"elemental"){return Ok(());}
-                    let need=bb["power_bond_char_cnt"].as_f64().unwrap_or(0.);
-                    let tier=e["thresholds"].as_array().and_then(|xs|xs.iter().position(|v|v.as_f64()==Some(need)));
-                    if st["active"]!=true || (if need<=0.{e["version"]==true}else{st["count"].as_f64().unwrap_or(0.)<need && tier.is_none_or(|n|st["tier"].as_f64().unwrap_or(1.).max(1.)<(n+1) as f64)}) {return Ok(());}
-                }else{
-                    let s=&self.units[i];
-                    if s.owner.as_deref()!=Some(pid) || !(s.has_deploy_bond(bond) || (e["core"]==true && s.has_deploy_bond("maniShip") && bonds["maniShip"]["active"]==true)) {return Ok(());}
-                    if !self.lifecycle.as_ref().unwrap()["kazWindows"][pid][src.to_string()].as_f64().is_some_and(|t|self.time<=t+super::EPS){return Ok(());}
+            Some("yan_rider" | "kaz_rider") => {
+                if !enemy || addition {
+                    return Ok(());
                 }
-                if !ordinary && !periodic && !matches!(origin,super::strike::HitOrigin::Reflection|super::strike::HitOrigin::Precomputed|super::strike::HitOrigin::Element){return Err(format!("{bond} requires damage tags"));}
-                let layers=if e["noStack"]==true {0.}else{st["layers"].as_f64().unwrap_or(0.).max(0.)+self.lifecycle.as_ref().unwrap()["layerState"]["temporary"][pid][bond].as_f64().unwrap_or(0.)};
-                let mut scale=bb["ex_atk_scale_base"].as_f64().unwrap_or(0.)+bb["ex_atk_scale_per_stack"].as_f64().unwrap_or(0.)*layers;
-                if let Some(cap)=bb["ex_atk_scale_max"].as_f64().filter(|v|*v!=0.){scale=scale.min(cap);}
-                if !yan{scale=scale.abs();}
-                if scale<=0.{return Ok(());}
+                let pid = e["pid"].as_str().ok_or("missing rider player")?;
+                let bond = e["bond"].as_str().ok_or("missing rider bond")?;
+                let p = self
+                    .players
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .ok_or("missing rider owner")?;
+                let bonds = &p.counters.as_ref().ok_or("missing rider bonds")?["bonds"];
+                let st = &bonds[bond];
+                let bb = &e["bb"];
+                let yan = e["name"] == "yan_rider";
+                if yan {
+                    if periodic
+                        || !e["members"]
+                            .as_array()
+                            .is_some_and(|xs| xs.iter().any(|u| *u == src))
+                        || matches!(ty, "element" | "elemental")
+                    {
+                        return Ok(());
+                    }
+                    let need = bb["power_bond_char_cnt"].as_f64().unwrap_or(0.);
+                    let tier = e["thresholds"]
+                        .as_array()
+                        .and_then(|xs| xs.iter().position(|v| v.as_f64() == Some(need)));
+                    if st["active"] != true
+                        || (if need <= 0. {
+                            e["version"] == true
+                        } else {
+                            st["count"].as_f64().unwrap_or(0.) < need
+                                && tier.is_none_or(|n| {
+                                    st["tier"].as_f64().unwrap_or(1.).max(1.) < (n + 1) as f64
+                                })
+                        })
+                    {
+                        return Ok(());
+                    }
+                } else {
+                    let s = &self.units[i];
+                    if s.owner.as_deref() != Some(pid)
+                        || !(s.has_deploy_bond(bond)
+                            || (e["core"] == true
+                                && s.has_deploy_bond("maniShip")
+                                && bonds["maniShip"]["active"] == true))
+                    {
+                        return Ok(());
+                    }
+                    if !self.lifecycle.as_ref().unwrap()["kazWindows"][pid][src.to_string()]
+                        .as_f64()
+                        .is_some_and(|t| self.time <= t + super::EPS)
+                    {
+                        return Ok(());
+                    }
+                }
+                if !ordinary
+                    && !periodic
+                    && !matches!(
+                        origin,
+                        super::strike::HitOrigin::Reflection
+                            | super::strike::HitOrigin::Precomputed
+                            | super::strike::HitOrigin::Element
+                    )
+                {
+                    return Err(format!("{bond} requires damage tags"));
+                }
+                let layers = if e["noStack"] == true {
+                    0.
+                } else {
+                    st["layers"].as_f64().unwrap_or(0.).max(0.)
+                        + self.lifecycle.as_ref().unwrap()["layerState"]["temporary"][pid][bond]
+                            .as_f64()
+                            .unwrap_or(0.)
+                };
+                let mut scale = bb["ex_atk_scale_base"].as_f64().unwrap_or(0.)
+                    + bb["ex_atk_scale_per_stack"].as_f64().unwrap_or(0.) * layers;
+                if let Some(cap) = bb["ex_atk_scale_max"].as_f64().filter(|v| *v != 0.) {
+                    scale = scale.min(cap);
+                }
+                if !yan {
+                    scale = scale.abs();
+                }
+                if scale <= 0. {
+                    return Ok(());
+                }
                 self.units[i].read_stats()?;
-                let amount=self.units[i].attack()?*scale;
-                if yan{
-                    let options=["neural","erosion","burn","apoptosis","anger"];
-                    let el=options[(self.draw()*options.len() as f64).floor() as usize];
-                    self.element_hit(i,j,el,amount)?;
-                } else if periodic || matches!(ty,"element"|"elemental"){
-                    self.schedule_once(src, 0., super::Rule::DeferredRider{target:self.units[j].id, damage:"true".into(), amount})?;
-                } else{
-                    self.hit_damage(i,j,"true",amount,super::strike::HitOrigin::Addition,observe)?;
+                let amount = self.units[i].attack()? * scale;
+                if yan {
+                    let options = ["neural", "erosion", "burn", "apoptosis", "anger"];
+                    let el = options[(self.draw() * options.len() as f64).floor() as usize];
+                    self.element_hit(i, j, el, amount)?;
+                } else if periodic || matches!(ty, "element" | "elemental") {
+                    self.schedule_once(
+                        src,
+                        0.,
+                        super::Rule::DeferredRider {
+                            target: self.units[j].id,
+                            damage: "true".into(),
+                            amount,
+                        },
+                    )?;
+                } else {
+                    self.hit_damage(
+                        i,
+                        j,
+                        "true",
+                        amount,
+                        super::strike::HitOrigin::Addition,
+                        observe,
+                    )?;
                 }
             }
-            Some("defibrillate")=>{
-                if owner!=Some(self.units[j].id) || !self.units[j].active() || self.units[j].removed{return Ok(());}
-                for (charge,trigger,duration,heal,lock) in [("undeadA","trig","durA","healA","lockA"),("undeadB","trigB","durB","healB","lockB")]{
+            Some("defibrillate") => {
+                if owner != Some(self.units[j].id)
+                    || !self.units[j].active()
+                    || self.units[j].removed
+                {
+                    return Ok(());
+                }
+                for (charge, trigger, duration, heal, lock) in [
+                    ("undeadA", "trig", "durA", "healA", "lockA"),
+                    ("undeadB", "trigB", "durB", "healB", "lockB"),
+                ] {
                     self.units[j].read_stats()?;
-                    let max=self.units[j].cached_max.ok_or("missing defibrillator max HP")?;
-                    let st=&self.units[j].extras.as_ref().unwrap()["memory"]["huangDefib"];
-                    if st[charge]!=true || (charge=="undeadB" && st["undeadA"]==true) || self.units[j].hp/max>e[trigger].as_f64().ok_or("missing defibrillator trigger")?+super::EPS{continue;}
-                    let do_heal=charge=="undeadA"|| !st["lockA"].as_f64().is_some_and(|t|self.time<t);
-                    let st=&mut self.units[j].extras.as_mut().unwrap()["memory"]["huangDefib"];
-                    st[charge]=json!(false);st[lock]=json!(self.time+e[duration].as_f64().ok_or("missing defibrillator duration")?);
-                    if do_heal{self.apply_direct_heal(j,j,max*e[heal].as_f64().ok_or("missing defibrillator heal")?)?;}
-                    let u=&self.units[j];self.event(json!(["fx","heal",super::js_round(u.position[0]*100.)/100.,super::js_round(u.position[1]*100.)/100.,{"id":u.id}]));
+                    let max = self.units[j]
+                        .cached_max
+                        .ok_or("missing defibrillator max HP")?;
+                    let st = &self.units[j].extras.as_ref().unwrap()["memory"]["huangDefib"];
+                    if st[charge] != true
+                        || (charge == "undeadB" && st["undeadA"] == true)
+                        || self.units[j].hp / max
+                            > e[trigger].as_f64().ok_or("missing defibrillator trigger")?
+                                + super::EPS
+                    {
+                        continue;
+                    }
+                    let do_heal =
+                        charge == "undeadA" || !st["lockA"].as_f64().is_some_and(|t| self.time < t);
+                    let st = &mut self.units[j].extras.as_mut().unwrap()["memory"]["huangDefib"];
+                    st[charge] = json!(false);
+                    st[lock] = json!(
+                        self.time
+                            + e[duration]
+                                .as_f64()
+                                .ok_or("missing defibrillator duration")?
+                    );
+                    if do_heal {
+                        self.apply_direct_heal(
+                            j,
+                            j,
+                            max * e[heal].as_f64().ok_or("missing defibrillator heal")?,
+                        )?;
+                    }
+                    let u = &self.units[j];
+                    self.event(json!(["fx","heal",super::js_round(u.position[0]*100.)/100.,super::js_round(u.position[1]*100.)/100.,{"id":u.id}]));
                 }
             }
             Some("outgoing") => {
@@ -123,7 +234,12 @@ impl Field {
                         self.units[i].skill_active
                     }
                     Some("13da8aed382a08014fd2eba60f5169e91c9070b6437c9884e8c4938a974bb30c") => {
-                        ty != "element" && (!ordinary || self.units[j].buffs.iter().any(|buff|buff.key=="apoptosisBurst"))
+                        ty != "element"
+                            && (!ordinary
+                                || self.units[j]
+                                    .buffs
+                                    .iter()
+                                    .any(|buff| buff.key == "apoptosisBurst"))
                     }
                     _ => return Err("unknown outgoing damage predicate".into()),
                 };
@@ -134,15 +250,25 @@ impl Field {
                     ));
                 }
             }
-            Some("texas_drizzle")=>{
-                if owner==Some(src) && ordinary && enemy && self.units[i].skill_active {
-                    self.enemy_status(Some(i),j,"silence",e["silence"].as_f64().ok_or("missing drizzle silence")?,true)?;
-                    let key=format!("texas2:drizzleDot:{src}");
-                    let duration=e["duration"].as_f64().ok_or("missing drizzle duration")?+1e-6;
-                    let interval=e["interval"].as_f64().ok_or("missing drizzle interval")?;
-                    if let Some(b)=self.units[j].buffs.iter_mut().find(|b|b.key==key){
-                        self.next_buff_seq=self.next_buff_seq.checked_add(1).ok_or("buff sequence overflow")?;
-                        b.time_left=b.time_left.map(|v|v.max(duration)); b.duration=b.duration.map(|v|v.max(duration));
+            Some("texas_drizzle") => {
+                if owner == Some(src) && ordinary && enemy && self.units[i].skill_active {
+                    self.enemy_status(
+                        Some(i),
+                        j,
+                        "silence",
+                        e["silence"].as_f64().ok_or("missing drizzle silence")?,
+                        true,
+                    )?;
+                    let key = format!("texas2:drizzleDot:{src}");
+                    let duration = e["duration"].as_f64().ok_or("missing drizzle duration")? + 1e-6;
+                    let interval = e["interval"].as_f64().ok_or("missing drizzle interval")?;
+                    if let Some(b) = self.units[j].buffs.iter_mut().find(|b| b.key == key) {
+                        self.next_buff_seq = self
+                            .next_buff_seq
+                            .checked_add(1)
+                            .ok_or("buff sequence overflow")?;
+                        b.time_left = b.time_left.map(|v| v.max(duration));
+                        b.duration = b.duration.map(|v| v.max(duration));
                         self.units[j].invalidate_stats();
                     } else {
                         self.replace(j, &key, duration, Some(src), serde_json::Value::Null)?;
@@ -207,32 +333,82 @@ impl Field {
                     && !fs.is_empty()
                 {
                     for f in fs {
-                        if f!="1cbe66299458a1dc6ea8ef84b251f4b43173bfaf27535bd0799314857442239a" {
+                        if f != "1cbe66299458a1dc6ea8ef84b251f4b43173bfaf27535bd0799314857442239a" {
                             return Err(format!("bond damaged delegate for {src}: {f}"));
                         }
-                        if !enemy || periodic || matches!(ty,"element"|"elemental") || addition || origin==super::strike::HitOrigin::Splash {continue;}
-                        if !ordinary {return Err("Siracusa hit needs damage tags and splash identity".into());}
-                        let pid=self.units[i].owner.clone().ok_or("missing Siracusa player")?;
-                        let data=&self.lifecycle.as_ref().unwrap()["siracusa"][&pid];
-                        let c=data["c"].as_f64().ok_or("missing Siracusa PRD constant")?;
-                        let end=data["end"].as_f64().ok_or("missing stealth grace period")?;
-                        let n=data["n"].as_u64().ok_or("missing Siracusa counter")?.checked_add(1).ok_or("Siracusa counter overflow")?;
-                        let bb=data["bb"].clone();
+                        if !enemy
+                            || periodic
+                            || matches!(ty, "element" | "elemental")
+                            || addition
+                            || origin == super::strike::HitOrigin::Splash
+                        {
+                            continue;
+                        }
+                        if !ordinary {
+                            return Err("Siracusa hit needs damage tags and splash identity".into());
+                        }
+                        let pid = self.units[i]
+                            .owner
+                            .clone()
+                            .ok_or("missing Siracusa player")?;
+                        let data = &self.lifecycle.as_ref().unwrap()["siracusa"][&pid];
+                        let c = data["c"].as_f64().ok_or("missing Siracusa PRD constant")?;
+                        let end = data["end"].as_f64().ok_or("missing stealth grace period")?;
+                        let n = data["n"]
+                            .as_u64()
+                            .ok_or("missing Siracusa counter")?
+                            .checked_add(1)
+                            .ok_or("Siracusa counter overflow")?;
+                        let bb = data["bb"].clone();
                         self.units[i].read_stats()?;
-                        let last=&self.units[i].extras.as_ref().unwrap()["memory"]["siraStealthEnd"];
-                        if !self.units[i].flag("stealth") && !last.as_f64().is_some_and(|until|self.time<=until+end+super::EPS) {continue;}
-                        let fires=self.draw()<(c*n as f64).min(1.);
-                        self.lifecycle.as_mut().unwrap()["siracusa"][&pid]["n"]=json!(if fires{0}else{n});
+                        let last =
+                            &self.units[i].extras.as_ref().unwrap()["memory"]["siraStealthEnd"];
+                        if !self.units[i].flag("stealth")
+                            && !last
+                                .as_f64()
+                                .is_some_and(|until| self.time <= until + end + super::EPS)
+                        {
+                            continue;
+                        }
+                        let fires = self.draw() < (c * n as f64).min(1.);
+                        self.lifecycle.as_mut().unwrap()["siracusa"][&pid]["n"] =
+                            json!(if fires { 0 } else { n });
                         if fires {
-                            let layer=self.hooks.get("deploy").and_then(|hs|hs.iter().find_map(|h|match &h.rule{
-                                super::Rule::DeployBond(super::deploy_bonds::DeployBond::Siracusa{layers,members,..}) if members.contains(&src)=>Some(layers),_=>None,
-                            })).ok_or("missing Siracusa layers")?;
-                            let damage=bb["base_damage"].as_f64().unwrap_or(0.)+bb["damage_per_stack"].as_f64().unwrap_or(0.)*self.deploy_bond_layers(layer,"siracusaShip")?;
-                            let target=&self.units[j];
+                            let layer = self
+                                .hooks
+                                .get("deploy")
+                                .and_then(|hs| {
+                                    hs.iter().find_map(|h| match &h.rule {
+                                        super::Rule::DeployBond(
+                                            super::deploy_bonds::DeployBond::Siracusa {
+                                                layers,
+                                                members,
+                                                ..
+                                            },
+                                        ) if members.contains(&src) => Some(layers),
+                                        _ => None,
+                                    })
+                                })
+                                .ok_or("missing Siracusa layers")?;
+                            let damage = bb["base_damage"].as_f64().unwrap_or(0.)
+                                + bb["damage_per_stack"].as_f64().unwrap_or(0.)
+                                    * self.deploy_bond_layers(layer, "siracusaShip")?;
+                            let target = &self.units[j];
                             self.event(json!(["fx","bondProc",super::js_round(target.position[0]*100.)/100.,super::js_round(target.position[1]*100.)/100.,{"id":target.id,"src":"bond:siracusaShip","key":"assassin","from":src,"amount":damage}]));
-                            if damage>0.{self.hit_damage(i,j,"true",damage,super::strike::HitOrigin::Addition,observe)?;}
-                            let fear=bb["fear"].as_f64().unwrap_or(0.);
-                            if self.units[j].alive && fear>0.{self.enemy_status(Some(i),j,"fear",fear,false)?;}
+                            if damage > 0. {
+                                self.hit_damage(
+                                    i,
+                                    j,
+                                    "true",
+                                    damage,
+                                    super::strike::HitOrigin::Addition,
+                                    observe,
+                                )?;
+                            }
+                            let fear = bb["fear"].as_f64().unwrap_or(0.);
+                            if self.units[j].alive && fear > 0. {
+                                self.enemy_status(Some(i), j, "fear", fear, false)?;
+                            }
                         }
                     }
                 }
@@ -275,15 +451,37 @@ impl Field {
                     + bb["atk_per_stack"].as_f64().unwrap_or(0.) * self.arcane_layers(pid)?)
                 .abs();
                 if scale > 0. {
-                    if !ordinary && !periodic && !matches!(origin,super::strike::HitOrigin::Precomputed|super::strike::HitOrigin::Element) {
+                    if !ordinary
+                        && !periodic
+                        && !matches!(
+                            origin,
+                            super::strike::HitOrigin::Precomputed
+                                | super::strike::HitOrigin::Element
+                        )
+                    {
                         return Err("arcane deferred or non-normal hit classification".into());
                     }
                     self.units[i].read_stats()?;
                     let raw = scale * self.units[i].attack()?;
-                    if periodic || matches!(ty,"element"|"elemental") {
-                        self.schedule_once(src, 0., super::Rule::DeferredRider{target:self.units[j].id, damage:"arts".into(), amount:raw})?;
+                    if periodic || matches!(ty, "element" | "elemental") {
+                        self.schedule_once(
+                            src,
+                            0.,
+                            super::Rule::DeferredRider {
+                                target: self.units[j].id,
+                                damage: "arts".into(),
+                                amount: raw,
+                            },
+                        )?;
                     } else {
-                        self.hit_damage(i, j, "arts", raw, super::strike::HitOrigin::Addition, observe)?;
+                        self.hit_damage(
+                            i,
+                            j,
+                            "arts",
+                            raw,
+                            super::strike::HitOrigin::Addition,
+                            observe,
+                        )?;
                     }
                 }
             }
@@ -302,14 +500,11 @@ impl Field {
         let mut met = false;
         let mut layers = 0.0_f64;
         for p in &self.players {
-            let b =
-                &p.counters.as_ref().ok_or("missing arcane count")?["bonds"]["arcaneShip"];
+            let b = &p.counters.as_ref().ok_or("missing arcane count")?["bonds"]["arcaneShip"];
             if need > 0.
                 && b["active"] == true
                 && (b["count"].as_f64().unwrap_or(0.) >= need
-                    || tier.is_some_and(|t| {
-                        b["tier"].as_f64().unwrap_or(1.).max(1.) >= t as f64
-                    }))
+                    || tier.is_some_and(|t| b["tier"].as_f64().unwrap_or(1.).max(1.) >= t as f64))
             {
                 met = true;
             }

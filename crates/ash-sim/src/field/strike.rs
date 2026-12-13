@@ -71,6 +71,11 @@ pub(super) enum HitOrigin {
     Unclassified,
 }
 
+pub(super) struct DamageKind<'a> {
+    pub ty: &'a str,
+    pub origin: HitOrigin,
+}
+
 impl HitOrigin {
     pub(super) fn is_ordinary(self) -> bool {
         matches!(self, Self::Normal | Self::SkillAttack | Self::Splash)
@@ -78,7 +83,13 @@ impl HitOrigin {
     fn attack(self) -> Option<bool> {
         match self {
             Self::Normal | Self::SkillAttack | Self::Splash => Some(true),
-            Self::Addition | Self::Precomputed | Self::EnemyAbility | Self::Periodic | Self::Reflection | Self::Element | Self::Mark(_) => Some(false),
+            Self::Addition
+            | Self::Precomputed
+            | Self::EnemyAbility
+            | Self::Periodic
+            | Self::Reflection
+            | Self::Element
+            | Self::Mark(_) => Some(false),
             Self::Unclassified => None,
         }
     }
@@ -98,22 +109,40 @@ impl Field {
         let id = self.units[i].id;
         self.units[i].extras.as_mut().unwrap()["memory"]["duskSummoned"] = json!(true);
         // An existing dragon on this tile is refreshed even on otherwise reserved ground.
-        if self.allies.iter().map(|id| &self.units[self.index[id]]).any(|u|
-            u.kind == "token" && u.active() && u.tile == tile &&
-            u.extras.as_ref().is_some_and(|e| e["ownerUnit"] == id)) {
+        if self
+            .allies
+            .iter()
+            .map(|id| &self.units[self.index[id]])
+            .any(|u| {
+                u.kind == "token"
+                    && u.active()
+                    && u.tile == tile
+                    && u.extras.as_ref().is_some_and(|e| e["ownerUnit"] == id)
+            })
+        {
             return Err("Dusk owned token refresh on target tile".into());
         }
-        if !self.spawn_config.contains(tile) { return Ok(()); }
+        if !self.spawn_config.contains(tile) {
+            return Ok(());
+        }
         let board = self.board.as_ref().ok_or("missing board for Dusk summon")?;
         let k = (tile[0] * 21 + tile[1]) as usize;
         let layer = board.layers[k];
         // grid.unblockable is set on ALL-pass terrain that rejects melee placement.
-        if board.obstacles[k] != 0 || layer & 64 == 0 || layer & 2 != 0 || self.occupied_by_other(tile, 0)? {
+        if board.obstacles[k] != 0
+            || layer & 64 == 0
+            || layer & 2 != 0
+            || self.occupied_by_other(tile, 0)?
+        {
             return Ok(());
         }
         for id in &self.allies {
             let a = &self.units[self.lookup(*id)?];
-            if !a.alive && !a.removed && matches!(a.kind.as_str(), "op" | "token") && a.rest_tile()? == tile {
+            if !a.alive
+                && !a.removed
+                && matches!(a.kind.as_str(), "op" | "token")
+                && a.rest_tile()? == tile
+            {
                 return Ok(());
             }
         }
@@ -124,50 +153,81 @@ impl Field {
         let len = self.hooks.get("kill").map_or(0, Vec::len);
         for n in 0..len {
             let hook = &self.hooks["kill"][n];
-            if let Rule::KillTalent(rule)=&hook.rule{
-                if hook.once{return Err("one-shot kill talent".into());}
-                if let Some(k)=killer{
-                    let owner=self.lookup(hook.owner.ok_or("missing kill talent owner")?)?;
-                    self.apply_kill_talent(owner,k,j,&rule.clone())?;
+            if let Rule::KillTalent(rule) = &hook.rule {
+                if hook.once {
+                    return Err("one-shot kill talent".into());
+                }
+                if let Some(k) = killer {
+                    let owner = self.lookup(hook.owner.ok_or("missing kill talent owner")?)?;
+                    self.apply_kill_talent(owner, k, j, &rule.clone())?;
                 }
                 continue;
             }
-            if !hook.once && matches!(&hook.rule, Rule::Unknown { symbol }
-                if symbol == "777b3bd7df5abdb357239044dc644482b3e0cb7801bc2e64b457132840360a76") {
+            if !hook.once
+                && matches!(&hook.rule, Rule::Unknown { symbol }
+                if symbol == "777b3bd7df5abdb357239044dc644482b3e0cb7801bc2e64b457132840360a76")
+            {
                 if let Some(i) = killer
                     && hook.owner == Some(self.units[i].id)
                     && self.units[j].side == "enemy"
                 {
                     let u = &self.units[i];
-                    let base = u.skill.as_ref().map(|s| &s["endRules"]["baseProfile"])
-                        .filter(|p| p.is_object()).unwrap_or(&u.extras.as_ref().unwrap()["combat"]);
-                    self.credit_dp(i, base["dpOnKill"].as_f64().unwrap_or(1.0),true);
+                    let base = u
+                        .skill
+                        .as_ref()
+                        .map(|s| &s["endRules"]["baseProfile"])
+                        .filter(|p| p.is_object())
+                        .unwrap_or(&u.extras.as_ref().unwrap()["combat"]);
+                    self.credit_dp(i, base["dpOnKill"].as_f64().unwrap_or(1.0), true);
                 }
                 continue;
             }
-            if !hook.once && matches!(&hook.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::CREDIT_KILL){
-                if let Some(i)=killer && hook.owner==Some(self.units[i].id){self.settle_carried_kill(i,j)?;}
+            if !hook.once
+                && matches!(&hook.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::CREDIT_KILL)
+            {
+                if let Some(i) = killer
+                    && hook.owner == Some(self.units[i].id)
+                {
+                    self.settle_carried_kill(i, j)?;
+                }
                 continue;
             }
             let Rule::GarrisonKill { rows } = &hook.rule else {
                 if let Some(i) = killer {
-                    if !hook.once && let Rule::Unknown { symbol } = &hook.rule {
+                    if !hook.once
+                        && let Rule::Unknown { symbol } = &hook.rule
+                    {
                         let source = &self.units[i];
                         let victim = &self.units[j];
                         match symbol.as_str() {
                             // Texas and Penance only react to their own kills of enemies.
-                            "f921975bb1f02938c0bd1dba47b7f22a463cf3b6845fa6e66134e53851b82f87" |
-                            "33e1b7b6e835f2fdcc8b570ab7fc36619002af46cdba3c631b1e1c7b667264d0"
-                                if hook.owner.is_some() && (hook.owner != Some(source.id) || victim.side != "enemy") => continue,
+                            "f921975bb1f02938c0bd1dba47b7f22a463cf3b6845fa6e66134e53851b82f87"
+                            | "33e1b7b6e835f2fdcc8b570ab7fc36619002af46cdba3c631b1e1c7b667264d0"
+                                if hook.owner.is_some()
+                                    && (hook.owner != Some(source.id)
+                                        || victim.side != "enemy") =>
+                            {
+                                continue;
+                            }
                             // The garrison dispatches only to instances keyed by this killer.
                             "bd933b0c980939eb61f48730af77a8d8c285ca10b6c6af313e74a7bc46c95361"
-                                if self.lifecycle.as_ref().and_then(|l| l["garrisonCaps"].as_array())
-                                    .is_some_and(|rows| rows.iter().all(|r| r["id"] != source.id)) => continue,
+                                if self
+                                    .lifecycle
+                                    .as_ref()
+                                    .and_then(|l| l["garrisonCaps"].as_array())
+                                    .is_some_and(|rows| {
+                                        rows.iter().all(|r| r["id"] != source.id)
+                                    }) =>
+                            {
+                                continue;
+                            }
                             _ => {}
                         }
                     }
                     self.strike_hook_slice("kill", i, j, n..n + 1)?;
-                } else if hook.once || !super::death::inactive_sourceless_kill(&hook.rule, &self.units[j]) {
+                } else if hook.once
+                    || !super::death::inactive_sourceless_kill(&hook.rule, &self.units[j])
+                {
                     return Err(format!("sourceless kill[{n}]: {:?}", hook.rule));
                 }
                 continue;
@@ -189,17 +249,26 @@ impl Field {
                     "global" => true,
                     "none" => false,
                     "grid" => {
-                        let grid=row.grid.as_ref().ok_or("missing garrison range grid")?;
-                        let mut keys=super::skill_windows::base_range(carrier,&json!({"grid":grid,"extraKeys":[]}),0)?;
+                        let grid = row.grid.as_ref().ok_or("missing garrison range grid")?;
+                        let mut keys = super::skill_windows::base_range(
+                            carrier,
+                            &json!({"grid":grid,"extraKeys":[]}),
+                            0,
+                        )?;
                         if row.exclude_self.unwrap_or(false) {
-                            keys.retain(|&k| k!=carrier.tile[0]*21+carrier.tile[1]);
+                            keys.retain(|&k| k != carrier.tile[0] * 21 + carrier.tile[1]);
                         }
-                        t.body_overlaps(&self.spawn_config.defs,&keys)?
+                        t.body_overlaps(&self.spawn_config.defs, &keys)?
                     }
-                    "unmapped" if row.grant.as_ref().is_some_and(|g| g["bb"]["at_root"].as_f64()==Some(1.0)
-                        && g["strings"]["range_id"].as_str().is_none_or(str::is_empty)) =>
-                        t.body_overlaps(&self.spawn_config.defs,&carrier.range)?,
-                    "attack" => t.body_overlaps(&self.spawn_config.defs,&carrier.range)?,
+                    "unmapped"
+                        if row.grant.as_ref().is_some_and(|g| {
+                            g["bb"]["at_root"].as_f64() == Some(1.0)
+                                && g["strings"]["range_id"].as_str().is_none_or(str::is_empty)
+                        }) =>
+                    {
+                        t.body_overlaps(&self.spawn_config.defs, &carrier.range)?
+                    }
+                    "attack" => t.body_overlaps(&self.spawn_config.defs, &carrier.range)?,
                     _ => return Err(format!("garrison {} kill range {}", row.gid, row.mode)),
                 };
                 if !in_range {
@@ -255,11 +324,19 @@ impl Field {
         j: usize,
         range: std::ops::Range<usize>,
     ) -> Result<HitModifiers> {
-        self.hit_context(name,i,j,range,HitOrigin::Unclassified,None)
+        self.hit_context(name, i, j, range, HitOrigin::Unclassified, None)
     }
 
-    fn hit_context(&mut self,name:&str,i:usize,j:usize,range:std::ops::Range<usize>,origin:HitOrigin,ty:Option<&str>)->Result<HitModifiers>{
-        let attack=origin.attack();
+    fn hit_context(
+        &mut self,
+        name: &str,
+        i: usize,
+        j: usize,
+        range: std::ops::Range<usize>,
+        origin: HitOrigin,
+        ty: Option<&str>,
+    ) -> Result<HitModifiers> {
+        let attack = origin.attack();
         let Some(hooks) = self.hooks.get(name) else {
             return Ok(HitModifiers {
                 multiplier: 1.0,
@@ -271,229 +348,423 @@ impl Field {
         let mut multiplier = 1.0;
         let mut amount_scale = 1.0;
         let mut ignore = 0.0;
-        let mut def_flat=0.0;
+        let mut def_flat = 0.0;
         let count = hooks.len();
         for n in range.start..range.end.min(count) {
             let h = &self.hooks[name][n];
-            if name=="attack" && !h.once && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::SETTLE_ATTACK){
-                if h.owner==Some(self.units[i].id){self.settle_carried_attack(i)?;}
-                continue;
-            }
-            if let Rule::CommandShield { target, key, probability } = &h.rule {
-                if h.once || name != "attack" { return Err("invalid command shield registration".into()); }
-                if self.units[i].id == *target && self.units[i].active() {
-                    let (key, p) = (key.clone(), *probability);
-                    if self.draw() < p { self.add_command_shield(i, &key)?; }
+            if name == "attack"
+                && !h.once
+                && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::SETTLE_ATTACK)
+            {
+                if h.owner == Some(self.units[i].id) {
+                    self.settle_carried_attack(i)?;
                 }
                 continue;
             }
-            if name == "attack" && !h.once && matches!(&h.rule,Rule::Unknown{symbol} if symbol==DUSK_FIRST_ATTACK) {
-                if h.owner == Some(self.units[i].id) && self.units[i].extras.as_ref().unwrap()["memory"]["duskSummoned"] != true && self.units[j].side == "enemy" {
+            if let Rule::CommandShield {
+                target,
+                key,
+                probability,
+            } = &h.rule
+            {
+                if h.once || name != "attack" {
+                    return Err("invalid command shield registration".into());
+                }
+                if self.units[i].id == *target && self.units[i].active() {
+                    let (key, p) = (key.clone(), *probability);
+                    if self.draw() < p {
+                        self.add_command_shield(i, &key)?;
+                    }
+                }
+                continue;
+            }
+            if name == "attack"
+                && !h.once
+                && matches!(&h.rule,Rule::Unknown{symbol} if symbol==DUSK_FIRST_ATTACK)
+            {
+                if h.owner == Some(self.units[i].id)
+                    && self.units[i].extras.as_ref().unwrap()["memory"]["duskSummoned"] != true
+                    && self.units[j].side == "enemy"
+                {
                     self.dusk_first_target(i, j)?;
                 }
                 continue;
             }
-            if matches!(h.rule,Rule::LogosLexicon{..}) && name=="attack" && !h.once && h.owner!=Some(self.units[i].id){continue;}
-            if let Rule::MinosPeak{sources} = &h.rule {
-                if name != "hit" || h.once { return Err("invalid Minos talent subscription".into()); }
+            if matches!(h.rule, Rule::LogosLexicon { .. })
+                && name == "attack"
+                && !h.once
+                && h.owner != Some(self.units[i].id)
+            {
+                continue;
+            }
+            if let Rule::MinosPeak { sources } = &h.rule {
+                if name != "hit" || h.once {
+                    return Err("invalid Minos talent subscription".into());
+                }
                 let source = &self.units[i];
-                if source.kind == "op" && source.nation.as_deref() == Some("minos")
-                    && attack.ok_or("missing attack identity for Minos talent")? && self.units[j].side == "enemy" {
+                if source.kind == "op"
+                    && source.nation.as_deref() == Some("minos")
+                    && attack.ok_or("missing attack identity for Minos talent")?
+                    && self.units[j].side == "enemy"
+                {
                     let mut best = 0.;
                     for &(id, scale) in sources {
-                        if scale > best && self.units[self.lookup(id)?].active() { best = scale; }
+                        if scale > best && self.units[self.lookup(id)?].active() {
+                            best = scale;
+                        }
                     }
                     if best > 1. {
-                        let mut ratio = |k:usize| -> Result<f64> {
+                        let mut ratio = |k: usize| -> Result<f64> {
                             self.units[k].read_stats()?;
                             let u = &self.units[k];
                             let max = u.cached_max.ok_or("missing max HP for Minos talent")?;
                             Ok(if max > 0. { u.hp / max } else { 0. })
                         };
-                        if ratio(j)? <= ratio(i)? { amount_scale *= best; }
+                        if ratio(j)? <= ratio(i)? {
+                            amount_scale *= best;
+                        }
                     }
                 }
                 continue;
             }
-            if let Rule::LieselBlast{minimum}=h.rule{
-                if name!="beforeAttack" || h.once {return Err("invalid Liesel registration".into());}
-                if h.owner==Some(self.units[i].id){
-                    let rad=self.units[i].extras.as_ref().unwrap()["combat"]["splashRadius"].as_f64().filter(|r|*r!=0.0).unwrap_or(1.1);
-                    let [x,y]=self.units[j].position;
-                    let mut count=0;
-                    for &id in &self.enemies{
-                        let e=&mut self.units[self.index[&id]];
-                        if !e.alive || e.hidden || (e.position[0]-x).powi(2)+(e.position[1]-y).powi(2)>rad*rad+super::EPS{continue;}
+            if let Rule::LieselBlast { minimum } = h.rule {
+                if name != "beforeAttack" || h.once {
+                    return Err("invalid Liesel registration".into());
+                }
+                if h.owner == Some(self.units[i].id) {
+                    let rad = self.units[i].extras.as_ref().unwrap()["combat"]["splashRadius"]
+                        .as_f64()
+                        .filter(|r| *r != 0.0)
+                        .unwrap_or(1.1);
+                    let [x, y] = self.units[j].position;
+                    let mut count = 0;
+                    for &id in &self.enemies {
+                        let e = &mut self.units[self.index[&id]];
+                        if !e.alive
+                            || e.hidden
+                            || (e.position[0] - x).powi(2) + (e.position[1] - y).powi(2)
+                                > rad * rad + super::EPS
+                        {
+                            continue;
+                        }
                         e.read_stats()?;
-                        if !e.flag("untargetable") && !e.stealthed(){count+=1;}
+                        if !e.flag("untargetable") && !e.stealthed() {
+                            count += 1;
+                        }
                     }
-                    self.units[i].extras.as_mut().unwrap()["memory"]["lieselBoost"]=json!(f64::from(count)>=minimum);
+                    self.units[i].extras.as_mut().unwrap()["memory"]["lieselBoost"] =
+                        json!(f64::from(count) >= minimum);
                 }
                 continue;
             }
-            if let Rule::GuardedHit{guard,effect}=&h.rule {
-                if name!="hit" || h.once{return Err("invalid filtered hit registration".into());}
-                let owner=self.lookup(h.owner.ok_or("missing hit owner")?)?;
-                let effect=effect.clone();
-                match guard.as_str(){
-                    "liesel" =>{
-                        if i==owner && self.units[owner].extras.as_ref().unwrap()["memory"]["lieselBoost"]==true && attack.ok_or("missing Liesel attack tags")?{
-                            multiplier*=effect["boost"].as_f64().ok_or("missing Liesel talent ratio")?;
+            if let Rule::GuardedHit { guard, effect } = &h.rule {
+                if name != "hit" || h.once {
+                    return Err("invalid filtered hit registration".into());
+                }
+                let owner = self.lookup(h.owner.ok_or("missing hit owner")?)?;
+                let effect = effect.clone();
+                match guard.as_str() {
+                    "liesel" => {
+                        if i == owner
+                            && self.units[owner].extras.as_ref().unwrap()["memory"]["lieselBoost"]
+                                == true
+                            && attack.ok_or("missing Liesel attack tags")?
+                        {
+                            multiplier *= effect["boost"]
+                                .as_f64()
+                                .ok_or("missing Liesel talent ratio")?;
                         }
                         continue;
                     }
-                    "pianist"=>{
-                        if i!=owner && j!=owner {continue;}
-                        if j==owner && self.units[i].side=="enemy" && self.units[i].alive && effect["echo"].as_f64().ok_or("missing Pianist arts counter")?>0.0 {
+                    "pianist" => {
+                        if i != owner && j != owner {
+                            continue;
+                        }
+                        if j == owner
+                            && self.units[i].side == "enemy"
+                            && self.units[i].alive
+                            && effect["echo"]
+                                .as_f64()
+                                .ok_or("missing Pianist arts counter")?
+                                > 0.0
+                        {
                             return Err("Pianist echo needs incoming arts identity".into());
                         }
-                        if effect["trait"].as_f64().ok_or("missing Pianist trait scale")?>0.0 && self.units[owner].skill_active {
-                            if (i==owner && attack!=Some(false)) || (j==owner && self.units[i].side=="enemy"){
-                                return Err("Pianist active trait needs attack tags and amount".into());
+                        if effect["trait"]
+                            .as_f64()
+                            .ok_or("missing Pianist trait scale")?
+                            > 0.0
+                            && self.units[owner].skill_active
+                            && ((i == owner && attack != Some(false))
+                                || (j == owner && self.units[i].side == "enemy"))
+                        {
+                            return Err("Pianist active trait needs attack tags and amount".into());
+                        }
+                        continue;
+                    }
+                    "target" if owner != j => continue,
+                    "target"
+                        if effect["symbol"]
+                            == "0f9ef48efb0252c4f6a5d7ae7b11076118122cd8238b157e5c4964803562b917" =>
+                    {
+                        if ty.ok_or("missing damage type for physical resistance")? == "phys" {
+                            let target = &mut self.units[j];
+                            target.read_stats()?;
+                            let max = target
+                                .cached_max
+                                .ok_or("missing max HP for physical resistance")?;
+                            let trait_bb = &target
+                                .extras
+                                .as_ref()
+                                .ok_or("missing defender profile")?["combat"]["tb"];
+                            let threshold = trait_bb["hp_ratio"].as_f64().unwrap_or(0.);
+                            let reduction = trait_bb["damage_resistance"]
+                                .as_f64()
+                                .ok_or("missing physical resistance")?;
+                            if max > 0. && target.hp / max > threshold {
+                                multiplier *= 1. - reduction;
                             }
                         }
                         continue;
-                    },
-                    "target" if owner!=j =>continue,
-                    "target" if effect["symbol"]=="0f9ef48efb0252c4f6a5d7ae7b11076118122cd8238b157e5c4964803562b917"=>{
-                        if ty.ok_or("missing damage type for physical resistance")?=="phys"{
-                            let target=&mut self.units[j];
-                            target.read_stats()?;
-                            let max=target.cached_max.ok_or("missing max HP for physical resistance")?;
-                            let trait_bb=&target.extras.as_ref().ok_or("missing defender profile")?["combat"]["tb"];
-                            let threshold=trait_bb["hp_ratio"].as_f64().unwrap_or(0.);
-                            let reduction=trait_bb["damage_resistance"].as_f64().ok_or("missing physical resistance")?;
-                            if max>0. && target.hp/max>threshold {multiplier*=1.-reduction;}
+                    }
+                    "source" if owner != i || self.units[j].side != "enemy" => continue,
+                    "pack_owner" => {
+                        let Some(w) = self.live_pack(owner)? else {
+                            continue;
+                        };
+                        if (i == owner || i == w)
+                            && self.units[j].act().blocked_by == Some(self.units[w].id)
+                            && attack
+                                .ok_or("missing attack identity for wolf defense penetration")?
+                        {
+                            def_flat += effect["pen"]
+                                .as_f64()
+                                .ok_or("missing pack DEF penetration")?
+                                .max(0.);
                         }
                         continue;
                     }
-                    "source" if owner!=i || self.units[j].side!="enemy" => continue,
-                    "pack_owner" =>{
-                        let Some(w)=self.live_pack(owner)? else{continue;};
-                        if (i==owner||i==w) && self.units[j].act().blocked_by==Some(self.units[w].id) &&
-                            attack.ok_or("missing attack identity for wolf defense penetration")? {
-                            def_flat+=effect["pen"].as_f64().ok_or("missing pack DEF penetration")?.max(0.);
+                    "pack" => {
+                        let wolf = &self.units[owner];
+                        let owner_id = wolf.extras.as_ref().unwrap()["ownerUnit"].as_u64();
+                        if wolf.alive
+                            && effect["managed"] == false
+                            && (i == owner || owner_id == Some(self.units[i].id as u64))
+                            && self.units[j].act().blocked_by == Some(wolf.id)
+                            && attack.ok_or("missing attack identity for token penetration")?
+                        {
+                            def_flat += effect["pen"]
+                                .as_f64()
+                                .ok_or("missing token DEF penetration")?
+                                .max(0.);
+                        }
+                        if j == owner && self.units[i].act().blocked_by == Some(wolf.id) {
+                            multiplier *= effect["guardMul"]
+                                .as_f64()
+                                .ok_or("missing pack block factor")?;
                         }
                         continue;
-                    },
-                    "pack" =>{
-                        let wolf=&self.units[owner];let owner_id=wolf.extras.as_ref().unwrap()["ownerUnit"].as_u64();
-                        if wolf.alive && effect["managed"]==false && (i==owner || owner_id==Some(self.units[i].id as u64))
-                            && self.units[j].act().blocked_by==Some(wolf.id) && attack.ok_or("missing attack identity for token penetration")? {
-                            def_flat+=effect["pen"].as_f64().ok_or("missing token DEF penetration")?.max(0.);
-                        }
-                        if j==owner && self.units[i].act().blocked_by==Some(wolf.id){multiplier*=effect["guardMul"].as_f64().ok_or("missing pack block factor")?;}
-                        continue;
-                    },
-                    "source"|"target" =>{},
-                    other =>return Err(format!("unknown hit guard {other}")),
+                    }
+                    "source" | "target" => {}
+                    other => return Err(format!("unknown hit guard {other}")),
                 }
-                match effect["name"].as_str(){
+                match effect["name"].as_str() {
                     Some("passenger_analysis") => {
-                        if ty == Some("element") { continue; }
+                        if ty == Some("element") {
+                            continue;
+                        }
                         let key = effect["key"].as_str().ok_or("missing Passenger mark key")?;
                         if attack.ok_or("missing attack classification for Passenger mark")? {
                             self.units[j].read_stats()?;
                             let u = &self.units[j];
                             let max = u.cached_max.ok_or("missing max HP for Passenger mark")?;
                             let hp_ratio = if max > 0. { u.hp / max } else { 0. };
-                            if hp_ratio >= effect["threshold"].as_f64().ok_or("missing Passenger threshold")? - super::EPS {
-                                self.replace(j, key, effect["duration"].as_f64().ok_or("missing Passenger duration")?, Some(self.units[i].id), Value::Null)?;
+                            if hp_ratio
+                                >= effect["threshold"]
+                                    .as_f64()
+                                    .ok_or("missing Passenger threshold")?
+                                    - super::EPS
+                            {
+                                self.replace(
+                                    j,
+                                    key,
+                                    effect["duration"]
+                                        .as_f64()
+                                        .ok_or("missing Passenger duration")?,
+                                    Some(self.units[i].id),
+                                    Value::Null,
+                                )?;
                             }
                         }
                         if self.units[j].buffs.iter().any(|b| b.key == key) {
-                            multiplier *= effect["multiplier"].as_f64().ok_or("missing Passenger damage scale")?;
+                            multiplier *= effect["multiplier"]
+                                .as_f64()
+                                .ok_or("missing Passenger damage scale")?;
                         }
                         continue;
                     }
-                    Some("burst_damage")=>{
-                        if ty!=Some("element") {self.units[j].read_stats()?;if self.units[j].flag("burstLock"){multiplier*=effect["multiplier"].as_f64().ok_or("missing burst bonus")?;}}
-                        continue;
-                    }
-                    Some("sleep_damage")=>{
-                        self.units[j].read_stats()?;
-                        if self.units[j].flag("sleep"){amount_scale*=effect["scale"].as_f64().ok_or("missing sleep bonus")?;}
-                        continue;
-                    }
-                    Some("low_hp_arts")=>{
-                        if self.units[i].skill_active && ty==Some("arts"){
+                    Some("burst_damage") => {
+                        if ty != Some("element") {
                             self.units[j].read_stats()?;
-                            let t=&self.units[j]; let max=t.cached_max.ok_or("missing target max HP")?;
-                            let ratio=if max>0.{t.hp/max}else{0.};
-                            if ratio<effect["ratio"].as_f64().ok_or("missing HP threshold")?{multiplier*=effect["multiplier"].as_f64().ok_or("missing low HP bonus")?;}
+                            if self.units[j].flag("burstLock") {
+                                multiplier *=
+                                    effect["multiplier"].as_f64().ok_or("missing burst bonus")?;
+                            }
                         }
                         continue;
                     }
-                    _=>{}
+                    Some("sleep_damage") => {
+                        self.units[j].read_stats()?;
+                        if self.units[j].flag("sleep") {
+                            amount_scale *=
+                                effect["scale"].as_f64().ok_or("missing sleep bonus")?;
+                        }
+                        continue;
+                    }
+                    Some("low_hp_arts") => {
+                        if self.units[i].skill_active && ty == Some("arts") {
+                            self.units[j].read_stats()?;
+                            let t = &self.units[j];
+                            let max = t.cached_max.ok_or("missing target max HP")?;
+                            let ratio = if max > 0. { t.hp / max } else { 0. };
+                            if ratio < effect["ratio"].as_f64().ok_or("missing HP threshold")? {
+                                multiplier *= effect["multiplier"]
+                                    .as_f64()
+                                    .ok_or("missing low HP bonus")?;
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
                 }
-                if effect["name"]=="skill_lift" {
-                    if attack.is_some() && origin!=HitOrigin::SkillAttack {continue;}
+                if effect["name"] == "skill_lift" {
+                    if attack.is_some() && origin != HitOrigin::SkillAttack {
+                        continue;
+                    }
                     return Err("Ho'olheyak skill attack levitation".into());
                 }
-                if effect["name"]=="flying_hit" {
-                    if attack==Some(false){continue;}
-                    let u=&mut self.units[j];
+                if effect["name"] == "flying_hit" {
+                    if attack == Some(false) {
+                        continue;
+                    }
+                    let u = &mut self.units[j];
                     u.read_stats()?;
-                    let flying=u.flag("levitate") || !u.flag("groundbind") && (u.act().fly||u.flag("float"));
+                    let flying = u.flag("levitate")
+                        || !u.flag("groundbind") && (u.act().fly || u.flag("float"));
                     if flying {
-                        if attack.is_none(){return Err("Ho'olheyak hit needs attack identity".into());}
-                        amount_scale*=effect["scale"].as_f64().ok_or("missing air talent scale")?;
-                        let duration=effect["silence"].as_f64().ok_or("missing air talent silence")?;
-                        if duration>0.&&u.alive{self.enemy_status(Some(i),j,"silence",duration,false)?;}
+                        if attack.is_none() {
+                            return Err("Ho'olheyak hit needs attack identity".into());
+                        }
+                        amount_scale *=
+                            effect["scale"].as_f64().ok_or("missing air talent scale")?;
+                        let duration = effect["silence"]
+                            .as_f64()
+                            .ok_or("missing air talent silence")?;
+                        if duration > 0. && u.alive {
+                            self.enemy_status(Some(i), j, "silence", duration, false)?;
+                        }
                     }
                     continue;
                 }
-                if effect["name"]=="hp_scale" {
+                if effect["name"] == "hp_scale" {
                     self.units[j].read_stats()?;
-                    let target=&self.units[j];
-                    let max=target.cached_max.ok_or("missing hit target max HP")?;
-                    let ratio=if max>0. {target.hp/max}else{0.};
-                    let hp_hi=effect["hpHi"].as_f64().ok_or("missing high HP threshold")?;
-                    let hp_lo=effect["hpLo"].as_f64().ok_or("missing low HP threshold")?;
-                    let add_hi=effect["addHi"].as_f64().ok_or("missing high damage addition")?;
-                    let add_lo=effect["addLo"].as_f64().ok_or("missing low damage addition")?;
-                    let t=if hp_hi>hp_lo {((hp_hi-ratio)/(hp_hi-hp_lo)).clamp(0.,1.)}else{f64::from(ratio<=hp_lo)};
-                    multiplier*=1.+add_lo+(add_hi-add_lo)*t;
+                    let target = &self.units[j];
+                    let max = target.cached_max.ok_or("missing hit target max HP")?;
+                    let ratio = if max > 0. { target.hp / max } else { 0. };
+                    let hp_hi = effect["hpHi"].as_f64().ok_or("missing high HP threshold")?;
+                    let hp_lo = effect["hpLo"].as_f64().ok_or("missing low HP threshold")?;
+                    let add_hi = effect["addHi"]
+                        .as_f64()
+                        .ok_or("missing high damage addition")?;
+                    let add_lo = effect["addLo"]
+                        .as_f64()
+                        .ok_or("missing low damage addition")?;
+                    let t = if hp_hi > hp_lo {
+                        ((hp_hi - ratio) / (hp_hi - hp_lo)).clamp(0., 1.)
+                    } else {
+                        f64::from(ratio <= hp_lo)
+                    };
+                    multiplier *= 1. + add_lo + (add_hi - add_lo) * t;
                     continue;
                 }
-                if effect["name"]=="skill_crit" {
-                    if self.units[i].skill.as_ref().is_some_and(|s|s["active"]==true&&s["id"]==effect["skill"]) &&
-                        self.draw()<effect["prob"].as_f64().ok_or("missing skill crit chance")? {
-                        amount_scale*=effect["scale"].as_f64().ok_or("missing skill crit scale")?;
+                if effect["name"] == "skill_crit" {
+                    if self.units[i]
+                        .skill
+                        .as_ref()
+                        .is_some_and(|s| s["active"] == true && s["id"] == effect["skill"])
+                        && self.draw()
+                            < effect["prob"].as_f64().ok_or("missing skill crit chance")?
+                    {
+                        amount_scale *=
+                            effect["scale"].as_f64().ok_or("missing skill crit scale")?;
                     }
                     continue;
                 }
-                if effect["name"]=="demetr_last" {
-                    let target=self.units[j].id;
-                    let Some(st)=self.units[i].extras.as_mut().unwrap()["memory"].get_mut("demetrS3") else {continue;};
-                    if st.is_object() && attack.ok_or("missing attack identity for Demetr target memory")? {
-                        st["lastHit"]=json!({"$entity":target});
-                        st["lastHitAt"]=json!(self.time);
+                if effect["name"] == "demetr_last" {
+                    let target = self.units[j].id;
+                    let Some(st) =
+                        self.units[i].extras.as_mut().unwrap()["memory"].get_mut("demetrS3")
+                    else {
+                        continue;
+                    };
+                    if st.is_object()
+                        && attack.ok_or("missing attack identity for Demetr target memory")?
+                    {
+                        st["lastHit"] = json!({"$entity":target});
+                        st["lastHitAt"] = json!(self.time);
                     }
                     continue;
                 }
-                if effect["name"]=="demetr_means" {
-                    if !self.units[j].alive || attack==Some(false){continue;}
-                    if attack.is_none(){return Err("missing attack identity for Demetr means".into());}
-                    self.apply_demetr_means(i,j,&effect)?;
+                if effect["name"] == "demetr_means" {
+                    if !self.units[j].alive || attack == Some(false) {
+                        continue;
+                    }
+                    if attack.is_none() {
+                        return Err("missing attack identity for Demetr means".into());
+                    }
+                    self.apply_demetr_means(i, j, &effect)?;
                     continue;
                 }
-                if effect["name"]=="ethan_bind" {
-                    if origin==HitOrigin::Splash || attack==Some(false){continue;}
-                    if attack!=Some(true){return Err("Ethan hit needs main/splash attack classification".into());}
-                    if self.units[j].alive{
-                        let skill=self.units[i].skill.as_ref();
-                        let boost=skill.filter(|s|s["active"]==true&&s["id"]=="skchr_ethan_2").and_then(|s|s["bb"]["talent_scale"].as_f64()).unwrap_or(1.);
-                        let prob=effect["prob"].as_f64().ok_or("missing bind chance")?*boost;
-                        if self.draw()<prob{self.enemy_status(Some(i),j,"bind",effect["duration"].as_f64().ok_or("missing bind duration")?,false)?;}
+                if effect["name"] == "ethan_bind" {
+                    if origin == HitOrigin::Splash || attack == Some(false) {
+                        continue;
+                    }
+                    if attack != Some(true) {
+                        return Err("Ethan hit needs main/splash attack classification".into());
+                    }
+                    if self.units[j].alive {
+                        let skill = self.units[i].skill.as_ref();
+                        let boost = skill
+                            .filter(|s| s["active"] == true && s["id"] == "skchr_ethan_2")
+                            .and_then(|s| s["bb"]["talent_scale"].as_f64())
+                            .unwrap_or(1.);
+                        let prob = effect["prob"].as_f64().ok_or("missing bind chance")? * boost;
+                        if self.draw() < prob {
+                            self.enemy_status(
+                                Some(i),
+                                j,
+                                "bind",
+                                effect["duration"].as_f64().ok_or("missing bind duration")?,
+                                false,
+                            )?;
+                        }
                     }
                     continue;
                 }
-                return Err(format!("hit[{n}] active owner {} -> {}: {effect}",self.units[i].id,self.units[j].id));
+                return Err(format!(
+                    "hit[{n}] active owner {} -> {}: {effect}",
+                    self.units[i].id, self.units[j].id
+                ));
             }
-            if let Rule::InjuryAura(aura)=&h.rule {
-                if h.once || name!="hit" {return Err("invalid target injury aura subscription".into());}
-                self.sync_injury_aura(self.lookup(h.owner.ok_or("missing aura owner")?)?,&aura.clone(),Some(j))?;
+            if let Rule::InjuryAura(aura) = &h.rule {
+                if h.once || name != "hit" {
+                    return Err("invalid target injury aura subscription".into());
+                }
+                self.sync_injury_aura(
+                    self.lookup(h.owner.ok_or("missing aura owner")?)?,
+                    &aura.clone(),
+                    Some(j),
+                )?;
                 continue;
             }
             let life = self.lifecycle.as_ref().ok_or("missing lifecycle")?;
@@ -702,46 +973,55 @@ impl Field {
             .and_then(|e| e["combat"].as_object())
             .ok_or("missing combat profile")?;
         if prof.get("dmgType").is_some_and(|v| v == "heal")
-            && prof.get("heal").is_some_and(|h|h.is_object() || h==true)
+            && prof.get("heal").is_some_and(|h| h.is_object() || h == true)
         {
             return self.healing_attack(i, observe);
         }
-        let store_energy=prof.get("storeEnergy").is_some_and(|v|!v.is_null());
-        if let Some(callback)=prof.get("canAttack").filter(|v|!v.is_null()) {
-            let symbol=callback["$callback"].as_str().ok_or("missing canAttack callback identity")?;
+        let store_energy = prof.get("storeEnergy").is_some_and(|v| !v.is_null());
+        if let Some(callback) = prof.get("canAttack").filter(|v| !v.is_null()) {
+            let symbol = callback["$callback"]
+                .as_str()
+                .ok_or("missing canAttack callback identity")?;
             if !u.can_attack_using(symbol)? {
-                if store_energy { return Err("energy storage when canAttack is false".into()); }
+                if store_energy {
+                    return Err("energy storage when canAttack is false".into());
+                }
                 return Ok(());
             }
         }
-        let armed = u.skill.as_ref()
+        let armed = u
+            .skill
+            .as_ref()
             .filter(|sk| sk["charges"].as_f64().is_some_and(|n| n >= 1.0))
             .map(super::SkillState::clock)
             .filter(|clock| clock.before_attack);
-        let area_attack = prof.get("allInRange").is_some_and(|v|v==true) || prof.get("rangeAoe").is_some_and(|v|v==true);
+        let area_attack = prof.get("allInRange").is_some_and(|v| v == true)
+            || prof.get("rangeAoe").is_some_and(|v| v == true);
         let mut targets = self.select_targets(i)?;
         if targets.is_empty() {
             if armed.is_some_and(|clock| clock.trigger_allies) {
                 return Err("charged skill ally target condition".into());
             }
-            if allow_commit && !area_attack {
-                if let Some((_, committed)) = self
+            if allow_commit
+                && !area_attack
+                && let Some((_, committed)) = self
                     .attack_commit
                     .as_ref()
                     .and_then(|rows| rows.iter().find(|(source, _)| *source == id))
-                {
-                    let spec = self.units[i].act().target_spec.clone();
-                    for &target in committed {
-                        let j = self.lookup(target)?;
-                        if self.units[j].selectable(&spec)? {
-                            targets.push(target);
-                        }
+            {
+                let spec = self.units[i].act().target_spec.clone();
+                for &target in committed {
+                    let j = self.lookup(target)?;
+                    if self.units[j].selectable(&spec)? {
+                        targets.push(target);
                     }
                 }
             }
             if targets.is_empty() {
                 self.units[i].had_target = Some(false);
-                if store_energy { return Err("energy storage on an empty attack search".into()); }
+                if store_energy {
+                    return Err("energy storage on an empty attack search".into());
+                }
                 return Ok(());
             }
         }
@@ -749,16 +1029,28 @@ impl Field {
         if allow_commit
             && let Some(clock) = armed
             && !self.units[i].flag("silence")
-            && clock.manual_ready.is_none_or(|t| self.time >= t - super::EPS)
+            && clock
+                .manual_ready
+                .is_none_or(|t| self.time >= t - super::EPS)
         {
             let skill = self.units[i].skill.as_ref().unwrap()["id"].clone();
             self.activate_before_attack(i, observe)
                 .map_err(|e| format!("{skill} before attack on {}: {e}", targets[0]))?;
-            if self.units[i].attack_profile.as_ref().is_some_and(|p| p.overrides.get("noAttack")==Some(&Value::Bool(true))) {return Ok(());}
+            if self.units[i]
+                .attack_profile
+                .as_ref()
+                .is_some_and(|p| p.overrides.get("noAttack") == Some(&Value::Bool(true)))
+            {
+                return Ok(());
+            }
             return self.strike_with_targets(i, false, observe);
         }
         let u = &self.units[i];
-        let prof = u.extras.as_ref().and_then(|e|e["combat"].as_object()).ok_or("missing combat profile")?;
+        let prof = u
+            .extras
+            .as_ref()
+            .and_then(|e| e["combat"].as_object())
+            .ok_or("missing combat profile")?;
         if u.skill.as_ref().is_some_and(|s| s.clock().special_attack) {
             return Err("onAboutToAttack/skill attack profile".into());
         }
@@ -769,13 +1061,25 @@ impl Field {
         }) && prof.get("dmgMul").is_some_and(|v| {
             v["$callback"] == "c550438fbac32246e66740e29c0a81ee42cb86731242e2039a183ce9c959b85c"
         });
-        let stalker = prof.get("install").is_some_and(|s|s["$callback"]=="0fef84c25251941e2420e58ca82b28223e95a9dbe07397b689c78368e3ad953d");
-        let lord=prof.get("dmgMul").is_some_and(|v|v["$callback"]==super::projectiles::LORD_DAMAGE);
-        let pack=prof.get("dmgMul").is_some_and(|v|v["$callback"]==super::reinforcements::PACK_DAMAGE);
+        let stalker = prof.get("install").is_some_and(|s| {
+            s["$callback"] == "0fef84c25251941e2420e58ca82b28223e95a9dbe07397b689c78368e3ad953d"
+        });
+        let lord = prof
+            .get("dmgMul")
+            .is_some_and(|v| v["$callback"] == super::projectiles::LORD_DAMAGE);
+        let pack = prof
+            .get("dmgMul")
+            .is_some_and(|v| v["$callback"] == super::reinforcements::PACK_DAMAGE);
         for k in prof.keys() {
             // installStalker consumes this value only when it registers the persistent dodge buff.
-            if stalker && k=="dodge" { continue; }
-            if (pack && matches!(k.as_str(),"dmgMul"|"reinforceScale")) || (lord && matches!(k.as_str(),"dmgMul"|"rangedScale")){continue;}
+            if stalker && k == "dodge" {
+                continue;
+            }
+            if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
+                || (lord && matches!(k.as_str(), "dmgMul" | "rangedScale"))
+            {
+                continue;
+            }
 
             if hunter
                 && matches!(
@@ -829,9 +1133,15 @@ impl Field {
         }
         let flag = |k: &str| prof.get(k).is_some_and(|v| v == true);
         let flag_skill = flag("isSkill");
-        let directional=prof.get("skillOnHit").is_some_and(|p|p["$callback"]==super::sword::DIRECTIONAL_PUSH);
-        let varkis = prof.get("skillOnHit").is_some_and(|p|p["$callback"]==super::varkis::HIT);
-        if prof.contains_key("skillOnHit") && !directional && !varkis{return Err("unmapped skill hit callback".into());}
+        let directional = prof
+            .get("skillOnHit")
+            .is_some_and(|p| p["$callback"] == super::sword::DIRECTIONAL_PUSH);
+        let varkis = prof
+            .get("skillOnHit")
+            .is_some_and(|p| p["$callback"] == super::varkis::HIT);
+        if prof.contains_key("skillOnHit") && !directional && !varkis {
+            return Err("unmapped skill hit callback".into());
+        }
         let fragile_hit = prof.get("skillOnEachHit").is_some_and(|v| {
             v["$callback"] == "a8f1371e7f1526ef4fdee2928c4f6f1f6c248b7a1ff303a0b7c0063d0b1e0970"
         });
@@ -839,22 +1149,33 @@ impl Field {
             return Err("unmapped per-hit skill callback".into());
         }
         // resolveHit marks a strike with a skill profile as both isAttack and isSkill.
-        let skill_melee = flag_skill && prof.get("attack").is_some_and(|v| v == "melee")
+        let skill_melee = flag_skill
+            && prof.get("attack").is_some_and(|v| v == "melee")
             && prof.get("projectile").is_none_or(|v| v == "none")
             && !prof.contains_key("skillOnEachHit");
         if flag_skill
             && !skill_melee
-            && !fragile_hit && !directional
+            && !fragile_hit
+            && !directional
             && !(prof.get("sub").is_some_and(|v| v == "phalanx")
                 && prof.get("projectile").is_some_and(|v| v == "beam"))
         {
             return Err("skill attack profile and per-hit callbacks".into());
         }
         if flag("heal")
-            || prof.get("chain").is_some_and(|v| !v.is_null()) && (prof.get("attack").is_none_or(|v|v!="ranged") || prof.get("projectile").is_none_or(|v|v=="beam" || v=="none"))
-            || (prof.get("splashRadius").and_then(Value::as_f64).is_some_and(|r|r > 0.0)
-                && (prof.get("attack").is_none_or(|v|v != "ranged")
-                    || prof.get("projectile").is_none_or(|v|v == "none" || v == "beam")))
+            || prof.get("chain").is_some_and(|v| !v.is_null())
+                && (prof.get("attack").is_none_or(|v| v != "ranged")
+                    || prof
+                        .get("projectile")
+                        .is_none_or(|v| v == "beam" || v == "none"))
+            || (prof
+                .get("splashRadius")
+                .and_then(Value::as_f64)
+                .is_some_and(|r| r > 0.0)
+                && (prof.get("attack").is_none_or(|v| v != "ranged")
+                    || prof
+                        .get("projectile")
+                        .is_none_or(|v| v == "none" || v == "beam")))
         {
             return Err("heal, area or chain attack".into());
         }
@@ -865,7 +1186,9 @@ impl Field {
             .to_owned();
         let ranged = prof.get("attack").is_some_and(|v| v == "ranged")
             && !matches!(vis.as_str(), "none" | "beam");
-        if ranged && (directional || varkis){return Err("projectile with melee skill hit callback".into());}
+        if ranged && (directional || varkis) {
+            return Err("projectile with melee skill hit callback".into());
+        }
         if !ranged && prof.contains_key("funnelMul") {
             return Err("direct funnel hit".into());
         }
@@ -879,7 +1202,10 @@ impl Field {
             .to_owned();
         let scale = prof.get("atkScale").and_then(Value::as_f64).unwrap_or(1.0);
         let wolf_hits = match prof.get("hitsFn").filter(|f| !f.is_null()) {
-            Some(f) if f["$callback"] == "fbeaeca66ce31554236eaccc9e44fb279c4ceb93c09894106b77998d6313ae02" => {
+            Some(f)
+                if f["$callback"]
+                    == "fbeaeca66ce31554236eaccc9e44fb279c4ceb93c09894106b77998d6313ae02" =>
+            {
                 // The wolf kit writes shadows on every change of its live wolf count.
                 true
             }
@@ -939,7 +1265,7 @@ impl Field {
             e["memory"]["engaged"] = json!(true);
             self.event(json!(["engage", id]));
         }
-        let target_count=targets.len();
+        let target_count = targets.len();
         for (n, target) in targets.into_iter().enumerate() {
             let j = self.lookup(target)?;
             self.event(json!(["atk", id, target, vis]));
@@ -951,18 +1277,32 @@ impl Field {
             } else {
                 let raw = self.units[i].attack()? * (scale * self.units[i].mul("atkScaleMul")?);
                 let hits = if wolf_hits {
-                    self.units[i].extras.as_ref().unwrap()["memory"]["shadows"].as_f64().unwrap_or(1.0)
+                    self.units[i].extras.as_ref().unwrap()["memory"]["shadows"]
+                        .as_f64()
+                        .unwrap_or(1.0)
                 } else {
                     profile_hits
-                }.clamp(1.0, 100.0).ceil() as u32;
+                }
+                .clamp(1.0, 100.0)
+                .ceil() as u32;
                 for _ in 0..hits {
                     if !self.units[j].alive {
                         break;
                     }
-                    let mult=if pack {self.pack_damage_scale(i,j)} else if lord {self.lord_damage_scale(i,j)?} else {1.0};
-                    let origin = if skill_melee { HitOrigin::SkillAttack }
-                        else if flag_skill { HitOrigin::Unclassified }
-                        else { HitOrigin::Normal };
+                    let mult = if pack {
+                        self.pack_damage_scale(i, j)
+                    } else if lord {
+                        self.lord_damage_scale(i, j)?
+                    } else {
+                        1.0
+                    };
+                    let origin = if skill_melee {
+                        HitOrigin::SkillAttack
+                    } else if flag_skill {
+                        HitOrigin::Unclassified
+                    } else {
+                        HitOrigin::Normal
+                    };
                     self.hit_damage(i, j, &ty, raw * mult, origin, observe)?;
                 }
                 if fragile_hit && self.units[j].alive {
@@ -976,33 +1316,64 @@ impl Field {
                             "fragile",
                             duration,
                             false,
-                            Some(value),
-                            None,
+                            super::statuses::StatusPayload::Strength(value),
                         )?;
                     }
                 }
-                if varkis {self.varkis_hit(i)?;}
+                if varkis {
+                    self.varkis_hit(i)?;
+                }
             }
         }
-        if directional{
-            let force=self.units[i].skill.as_ref().ok_or("missing push skill")?["bb"]["attack@force"].as_f64().unwrap_or(1.);
-            self.directional_push(i,first,force)?;
+        if directional {
+            let force =
+                self.units[i].skill.as_ref().ok_or("missing push skill")?["bb"]["attack@force"]
+                    .as_f64()
+                    .unwrap_or(1.);
+            self.directional_push(i, first, force)?;
         }
         if hunter {
             let ammo = &mut self.units[i].extras.as_mut().unwrap()["trait"]["ammo"];
             *ammo = json!((ammo.as_f64().unwrap_or(8.0) - 1.0).max(0.0));
         }
-        for n in 0..self.hooks.get("attack").map_or(0,Vec::len) {
-            let h=&self.hooks["attack"][n];
-            if let Rule::LogosLexicon{prob,scale,sluggish,elem,emit}=h.rule{
-                if h.once{return Err("one-shot Lexicon handler".into());}
-                if h.owner==Some(self.units[i].id) && self.units[i].active(){
-                    for _ in 0..target_count{self.lexicon(i,prob,scale,sluggish,elem,emit,observe)?;}
+        for n in 0..self.hooks.get("attack").map_or(0, Vec::len) {
+            let h = &self.hooks["attack"][n];
+            if let Rule::LogosLexicon {
+                prob,
+                scale,
+                sluggish,
+                elem,
+                emit,
+            } = h.rule
+            {
+                if h.once {
+                    return Err("one-shot Lexicon handler".into());
                 }
-            }else{self.strike_hook_slice("attack",i,first,n..n+1)?;}
+                if h.owner == Some(self.units[i].id) && self.units[i].active() {
+                    for _ in 0..target_count {
+                        self.lexicon(
+                            i,
+                            super::logos::Lexicon {
+                                chance: prob,
+                                scale,
+                                sluggish,
+                                elem,
+                                emit,
+                            },
+                            observe,
+                        )?;
+                    }
+                }
+            } else {
+                self.strike_hook_slice("attack", i, first, n..n + 1)?;
+            }
         }
-        if self.units[i].skill.as_ref().is_some_and(|s| s.clock().attack_sp) {
-            self.gain_sp(i,1.0,"attack",false)?;
+        if self.units[i]
+            .skill
+            .as_ref()
+            .is_some_and(|s| s.clock().attack_sp)
+        {
+            self.gain_sp(i, 1.0, "attack", false)?;
         }
         self.units[i].read_stats()?;
         self.units[i].attack_cd = self.units[i].attack_cd.max(self.units[i].interval());
@@ -1022,64 +1393,126 @@ impl Field {
         ordinary_attack: bool,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
-        let origin=if ordinary_attack{HitOrigin::Normal}else{HitOrigin::Unclassified};
-        self.hit_damage(i,j,ty,raw,origin,observe)
+        let origin = if ordinary_attack {
+            HitOrigin::Normal
+        } else {
+            HitOrigin::Unclassified
+        };
+        self.hit_damage(i, j, ty, raw, origin, observe)
     }
 
-    pub(super) fn hit_damage(&mut self,i:usize,j:usize,ty:&str,raw:f64,origin:HitOrigin,observe:&mut impl FnMut(&str,Option<u64>,&Self)->Result<()>)->Result<()> {
+    pub(super) fn hit_damage(
+        &mut self,
+        i: usize,
+        j: usize,
+        ty: &str,
+        raw: f64,
+        origin: HitOrigin,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         if !self.units[j].active() || self.units[j].removed || self.units[j].hidden {
             return Ok(());
         }
         self.units[j].read_stats()?;
         let t = &self.units[j];
-        if t.side == self.units[i].side || t.practice || (t.flag("liftoff") && origin!=HitOrigin::Reflection) {
+        if t.side == self.units[i].side
+            || t.practice
+            || (t.flag("liftoff") && origin != HitOrigin::Reflection)
+        {
             return Err("nonstandard damage recipient".into());
         }
         if t.flag("sleep") || t.flag("invulnerable") {
             return Ok(());
         }
-        let mods = self.hit_context("hit",i,j,0..usize::MAX,origin,Some(ty))?;
+        let mods = self.hit_context("hit", i, j, 0..usize::MAX, origin, Some(ty))?;
         self.units[j].read_stats()?;
         let hook_mul = mods.multiplier;
         let raw = raw * mods.scale;
-        let mut ty=ty;
-        let calculation_count=if matches!(origin,HitOrigin::Precomputed|HitOrigin::Reflection|HitOrigin::Mark(_)) {0}else{self.hooks.get("damageCalculate").map_or(0,Vec::len)};
-        for k in 0..calculation_count{
-            let h=&self.hooks["damageCalculate"][k];
-            if h.once{return Err("one-shot damageCalculate listener".into());}
-            match &h.rule{
-                Rule::WeaknessDamage{members}=>{
-                    if self.units[j].side=="enemy" && members.contains(&self.units[i].id) && matches!(ty,"phys"|"arts"){
-                        self.units[i].read_stats()?;self.units[j].read_stats()?;
+        let mut ty = ty;
+        let calculation_count = if matches!(
+            origin,
+            HitOrigin::Precomputed | HitOrigin::Reflection | HitOrigin::Mark(_)
+        ) {
+            0
+        } else {
+            self.hooks.get("damageCalculate").map_or(0, Vec::len)
+        };
+        for k in 0..calculation_count {
+            let h = &self.hooks["damageCalculate"][k];
+            if h.once {
+                return Err("one-shot damageCalculate listener".into());
+            }
+            match &h.rule {
+                Rule::WeaknessDamage { members } => {
+                    if self.units[j].side == "enemy"
+                        && members.contains(&self.units[i].id)
+                        && matches!(ty, "phys" | "arts")
+                    {
+                        self.units[i].read_stats()?;
+                        self.units[j].read_stats()?;
                         let s = self.units[i].extras.as_ref().unwrap();
                         let t = self.units[j].extras.as_ref().unwrap();
                         let v = |obj: &super::stats::Extras, k: &str| {
-                            obj.stat(k).ok_or_else(|| format!("missing {k} for weakness damage"))
+                            obj.stat(k)
+                                .ok_or_else(|| format!("missing {k} for weakness damage"))
                         };
-                        let def=(v(t,"def")?-(mods.def_flat+v(s,"defIgnoreFlat")?)).max(0.)*(1.0-(mods.penetration+v(s,"defIgnorePct")?).clamp(0.,1.));
-                        let res=(v(t,"res")?-v(s,"resIgnoreFlat")?).max(0.)*(1.-v(s,"resIgnorePct")?.clamp(0.,1.));
-                        let arts=raw+v(t,"artsAttackAddition")?;
-                        let ph=(raw-def).max(raw*0.05);let ar=(arts*(1.-res.min(100.)/100.)).max(arts*0.05);
-                        if ar>ph+super::EPS{ty="arts";}else if ph>ar+super::EPS{ty="phys";}
+                        let def = (v(t, "def")? - (mods.def_flat + v(s, "defIgnoreFlat")?)).max(0.)
+                            * (1.0 - (mods.penetration + v(s, "defIgnorePct")?).clamp(0., 1.));
+                        let res = (v(t, "res")? - v(s, "resIgnoreFlat")?).max(0.)
+                            * (1. - v(s, "resIgnorePct")?.clamp(0., 1.));
+                        let arts = raw + v(t, "artsAttackAddition")?;
+                        let ph = (raw - def).max(raw * 0.05);
+                        let ar = (arts * (1. - res.min(100.) / 100.)).max(arts * 0.05);
+                        if ar > ph + super::EPS {
+                            ty = "arts";
+                        } else if ph > ar + super::EPS {
+                            ty = "phys";
+                        }
                     }
                 }
-                Rule::SoulRend{key,duration,addition,res}=>{
-                    if h.owner==Some(self.units[i].id) && self.units[j].side=="enemy" && self.units[j].alive && *duration>0.{
-                        let (key,dur,add,res)=(key.clone(),*duration,*addition,*res);
-                        if let Some(old)=self.units[j].buffs.iter_mut().find(|b|b.key==key){
-                            if !old.data.as_ref().is_some_and(|d|d["value"].as_f64()==Some(add)&&d["tail"].is_null()){
+                Rule::SoulRend {
+                    key,
+                    duration,
+                    addition,
+                    res,
+                } => {
+                    if h.owner == Some(self.units[i].id)
+                        && self.units[j].side == "enemy"
+                        && self.units[j].alive
+                        && *duration > 0.
+                    {
+                        let (key, dur, add, res) = (key.clone(), *duration, *addition, *res);
+                        if let Some(old) = self.units[j].buffs.iter_mut().find(|b| b.key == key) {
+                            if !old.data.as_ref().is_some_and(|d| {
+                                d["value"].as_f64() == Some(add) && d["tail"].is_null()
+                            }) {
                                 return Err(format!("contested strongest effect {key}"));
                             }
-                            if old.time_left.is_some_and(|t|dur>t){old.time_left=Some(dur);old.duration=old.duration.map(|d|dur.max(d));}
-                        }else{
-                            self.replace(j,&key,dur,Some(self.units[i].id),json!({"resFlat":res,"artsAttackAddition":add}))?;
-                            let b=self.units[j].buffs.iter_mut().find(|b|b.key==key).unwrap();
-                            b.data=Some(json!({"value":add,"tail":null}));b.on_expire=Some(super::statuses::VALUED_EXPIRE.into());b.plain=false;
+                            if old.time_left.is_some_and(|t| dur > t) {
+                                old.time_left = Some(dur);
+                                old.duration = old.duration.map(|d| dur.max(d));
+                            }
+                        } else {
+                            self.replace(
+                                j,
+                                &key,
+                                dur,
+                                Some(self.units[i].id),
+                                json!({"resFlat":res,"artsAttackAddition":add}),
+                            )?;
+                            let b = self.units[j]
+                                .buffs
+                                .iter_mut()
+                                .find(|b| b.key == key)
+                                .unwrap();
+                            b.data = Some(json!({"value":add,"tail":null}));
+                            b.on_expire = Some(super::statuses::VALUED_EXPIRE.into());
+                            b.plain = false;
                         }
                         self.units[j].read_stats()?;
                     }
                 }
-                rule=>return Err(format!("damageCalculate[{k}] {rule:?}")),
+                rule => return Err(format!("damageCalculate[{k}] {rule:?}")),
             }
         }
         let t = &self.units[j];
@@ -1093,19 +1526,40 @@ impl Field {
             "damageApplied",
             "modifierApplied",
         ] {
-            for hook in self.hooks.get(name).into_iter().flatten(){
-                let ignored=match (&hook.rule, name) {
-                    (Rule::Unknown{symbol}, "hpDamage") if symbol=="1907086f5ad2aad470e2b3fcfe2ace9684abb8ca1a1d9848d229585f274f52fc" && hook.owner.is_some() => {
-                        let st=&t.extras.as_ref().unwrap()["memory"]["huangDefib"];
-                        hook.owner!=Some(t.id) || ["lockA","lockB"].iter().all(|key|st[key]["$number"]=="-Infinity" || st[key].as_f64().is_some_and(|end|self.time>=end))
+            for hook in self.hooks.get(name).into_iter().flatten() {
+                let ignored = match (&hook.rule, name) {
+                    (Rule::Unknown { symbol }, "hpDamage")
+                        if symbol
+                            == "1907086f5ad2aad470e2b3fcfe2ace9684abb8ca1a1d9848d229585f274f52fc"
+                            && hook.owner.is_some() =>
+                    {
+                        let st = &t.extras.as_ref().unwrap()["memory"]["huangDefib"];
+                        hook.owner != Some(t.id)
+                            || ["lockA", "lockB"].iter().all(|key| {
+                                st[key]["$number"] == "-Infinity"
+                                    || st[key].as_f64().is_some_and(|end| self.time >= end)
+                            })
                     }
-                    (Rule::Unknown{symbol}, "damageApplied") if symbol=="9a41cedca90219e988f7e5bef79308a699ed643cf67c50ba43e3ab5ce6707dd1" && hook.owner.is_some() => {
-                        let o=&self.units[self.index[&hook.owner.unwrap()]];
-                        o.extras.as_ref().unwrap()["memory"]["yuWall"].is_null() || !o.active() || o.removed || o.hidden || ty!="arts" || self.units[i].side!="ally" || t.side!="enemy" || self.units[i].id==o.id
+                    (Rule::Unknown { symbol }, "damageApplied")
+                        if symbol
+                            == "9a41cedca90219e988f7e5bef79308a699ed643cf67c50ba43e3ab5ce6707dd1"
+                            && hook.owner.is_some() =>
+                    {
+                        let o = &self.units[self.index[&hook.owner.unwrap()]];
+                        o.extras.as_ref().unwrap()["memory"]["yuWall"].is_null()
+                            || !o.active()
+                            || o.removed
+                            || o.hidden
+                            || ty != "arts"
+                            || self.units[i].side != "ally"
+                            || t.side != "enemy"
+                            || self.units[i].id == o.id
                     }
-                    _=>false,
+                    _ => false,
                 };
-                if !ignored || hook.once {return Err(format!("{name} damage hook {:?}",hook.rule));}
+                if !ignored || hook.once {
+                    return Err(format!("{name} damage hook {:?}", hook.rule));
+                }
             }
         }
         let stat = |n: usize, key: &str| {
@@ -1134,17 +1588,17 @@ impl Field {
                 let mit = |d: f64| (raw - d).max(raw * 0.05);
                 (
                     mit(def),
-                    mit((def - (mods.def_flat+stat(i, "defIgnoreFlat")?)).max(0.0)
+                    mit((def - (mods.def_flat + stat(i, "defIgnoreFlat")?)).max(0.0)
                         * (1.0 - (mods.penetration + stat(i, "defIgnorePct")?).clamp(0.0, 1.0))),
                     stat(i, "physDealtMul")?,
                     "physTakenMul",
                 )
             }
-            "true" => (raw,raw,1.0,"trueTakenMul"),
+            "true" => (raw, raw, 1.0, "trueTakenMul"),
             _ => return Err(format!("damage type {ty}")),
         };
         let base = base * (hook_mul * (stat(i, "dmgDealtMul")? * mul));
-        let estimate = base * (stat(j,"dmgTakenMul")? * stat(j,key)?);
+        let estimate = base * (stat(j, "dmgTakenMul")? * stat(j, key)?);
         if t.leader
             && estimate.ceil() >= 300000.0
             && matches!(
@@ -1156,8 +1610,9 @@ impl Field {
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":t.id,"n":estimate.ceil()}]));
             return Ok(());
         }
-        let amount=self.ordered_hp_injury(Some(i),j,ty,key,base,origin,observe)?;
-        let t=&self.units[j];
+        let amount =
+            self.ordered_hp_injury(Some(i), j, DamageKind { ty, origin }, key, base, observe)?;
+        let t = &self.units[j];
         let is_pool = t.boss_pool;
         let hp_loss = if amount > 0.0 && (t.flag("hitCount") || t.flag("hitCountArts")) {
             f64::from(t.flag("hitCount") || matches!(ty, "arts" | "true"))
@@ -1174,10 +1629,12 @@ impl Field {
         let dealt = if is_pool {
             self.damage_shared_pool(Some(i), j, hp_loss)?
         } else {
-            let before=self.units[j].hp;
-            self.units[j].hp=(before-hp_loss).max(0.);
-            if fatal {self.fatal_intervention(i,j)?;}
-            (before-self.units[j].hp.max(0.)).max(0.)
+            let before = self.units[j].hp;
+            self.units[j].hp = (before - hp_loss).max(0.);
+            if fatal {
+                self.fatal_intervention(i, j)?;
+            }
+            (before - self.units[j].hp.max(0.)).max(0.)
         };
         let t = &mut self.units[j];
         t.taken += dealt;
@@ -1207,8 +1664,10 @@ impl Field {
             }
             self.event(ev);
         }
-        if is_pool && dealt>0.0 && self.audit_pool_hit {observe("poolHit",Some(target.into()),self)?;}
-        self.after_damage(i, j, dealt, ty,origin,observe)?;
+        if is_pool && dealt > 0.0 && self.audit_pool_hit {
+            observe("poolHit", Some(target.into()), self)?;
+        }
+        self.after_damage(i, j, dealt, ty, origin, observe)?;
         if self.units[j].side == "ally" && ty != "element" {
             if self.units[j]
                 .skill
@@ -1239,7 +1698,11 @@ impl Field {
                 self.units[j].skill = Some(sk);
             }
         }
-        let dead=if is_pool {self.lifecycle.as_ref().unwrap()["settlement"]["bossHp"].as_f64()==Some(0.)}else{self.units[j].hp<=0.};
+        let dead = if is_pool {
+            self.lifecycle.as_ref().unwrap()["settlement"]["bossHp"].as_f64() == Some(0.)
+        } else {
+            self.units[j].hp <= 0.
+        };
         if dead && self.units[j].alive {
             if self.units[j].side == "enemy" {
                 self.kill_enemy(Some(i), j, observe)?;
@@ -1325,7 +1788,10 @@ impl Field {
             .push(json!(id));
         self.event(json!(["leak", id]));
         if self.match_lp.is_some() {
-            let cost = self.units[i].spawn_meta["lpr"].as_f64().filter(|v| *v >= 0.0).unwrap_or(1.0);
+            let cost = self.units[i].spawn_meta["lpr"]
+                .as_f64()
+                .filter(|v| *v >= 0.0)
+                .unwrap_or(1.0);
             self.debit_match_lp(cost);
         }
         if self.hooks.get("enemyLeak").is_some_and(|h| !h.is_empty()) {
@@ -1358,10 +1824,14 @@ impl Field {
     ) -> Result<()> {
         self.units[j].hp = 0.0;
         self.kill_hooks(killer, j)?;
-        if !self.units[j].alive { return Ok(()); }
+        if !self.units[j].alive {
+            return Ok(());
+        }
         if self.units[j].hp > 0.0 && !self.units[j].boss_pool {
             self.units[j].read_stats()?;
-            self.units[j].hp = self.units[j].hp.min(self.units[j].cached_max.ok_or("missing revived HP cap")?);
+            self.units[j].hp = self.units[j]
+                .hp
+                .min(self.units[j].cached_max.ok_or("missing revived HP cap")?);
             return Ok(());
         }
         self.units[j].hp = 0.0;

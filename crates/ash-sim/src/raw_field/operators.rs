@@ -347,7 +347,10 @@ impl Roster {
         if body["golden"] == true && body["moduleId"].is_string() {
             visual["moduleId"] = body["moduleId"].clone();
         }
-        if piece["potential"].as_u64().is_some_and(|p| (1..6).contains(&p)) {
+        if piece["potential"]
+            .as_u64()
+            .is_some_and(|p| (1..6).contains(&p))
+        {
             visual["potential"] = piece["potential"].clone();
         }
         for k in ["uid", "skin", "garrisonTags", "cultivate"] {

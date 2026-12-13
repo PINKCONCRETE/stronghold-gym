@@ -6,6 +6,7 @@ import os
 import subprocess
 from collections import Counter
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -20,7 +21,7 @@ from ash_rl.surrogate import _load_surrogate_shards
 from ash_rl.tactical_bc import _load_tactical_bc_shards
 
 
-def _assert_bond_columns(raw: np.ndarray, spec: dict, pid: str) -> None:
+def _assert_bond_columns(raw: np.ndarray, spec: dict[str, Any], pid: str) -> None:
     batch = sur.unpack_surrogate_binary_batch(raw.reshape(1, -1), torch.device("cpu"))
     columns = batch["bond_tokens"][0, :, 1:4].numpy()
     bonds = next(p["bonds"] for p in spec["players"] if p["playerId"] == pid)
@@ -36,7 +37,7 @@ def _assert_bond_columns(raw: np.ndarray, spec: dict, pid: str) -> None:
         ]
     ids = batch["bond_ids"][0].tolist()
     assert len(expected) == len(ids) == len(bonds)
-    np.testing.assert_array_equal(columns, np.float32([expected[i] for i in ids]))
+    np.testing.assert_array_equal(columns, np.asarray([expected[i] for i in ids], dtype=np.float32))
 
 
 def test_object_and_array_bond_encoding_and_settlement() -> None:
@@ -47,10 +48,10 @@ def test_object_and_array_bond_encoding_and_settlement() -> None:
 
 
 def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
-    directory = Path(__file__).resolve().parents[2] / "human_replays"
-    files = list(directory.glob("*13891c6b-85ef-46e6-a199-a62598201708.jsonl"))
-    if not files:
-        pytest.skip("original 15-battle solo journal is not installed")
+    journal = os.environ.get("ASH_TEST_HUMAN_JOURNAL")
+    if not journal:
+        pytest.skip("set ASH_TEST_HUMAN_JOURNAL to the optional 15-battle solo journal")
+    files = [Path(journal)]
     out = tmp_path / "dataset"
     with files[0].open(encoding="utf8") as stream:
         header = json.loads(stream.readline())
@@ -63,15 +64,26 @@ def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
     assert report["surrogate_rows"] == 15
     assert report["bc_rows"] == 292
     assert report["recovered_actions"] == {
-        "g.move": 27, "g.equip": 18, "g.freeze": 1, "g.sell": 2, "g.buy": 1,
+        "g.move": 27,
+        "g.equip": 18,
+        "g.freeze": 1,
+        "g.sell": 2,
+        "g.buy": 1,
     }
     assert report["raw_prep_reasons"] == {
-        "hand_reorder_or_swap": 8, "retreat_to_specific_slot": 4, "equipment_row_reorder": 4,
+        "hand_reorder_or_swap": 8,
+        "retreat_to_specific_slot": 4,
+        "equipment_row_reorder": 4,
     }
     obs, acts, coop, comp = _load_tactical_bc_shards((out / "bc",))
     seqs = [json.loads(r)[2] for r in (out / "bc/rows.jsonl").read_bytes().splitlines()]
-    for seq, action in {1435: [35, 7, 0], 1539: [33, 10, 0], 260: [52, 22, 2],
-                        1914: [10, 0, 0], 1918: [127, 0, 0]}.items():
+    for seq, action in {
+        1435: [35, 7, 0],
+        1539: [33, 10, 0],
+        260: [52, 22, 2],
+        1914: [10, 0, 0],
+        1918: [127, 0, 0],
+    }.items():
         np.testing.assert_array_equal(acts[seqs.index(seq)], action)
     masks = tac.unpack_tactical_binary_batch(obs[seqs.index(1435)][None], torch.device("cpu"))
     assert masks["equip_target_mask"][0, 3, 7] and masks["equip_target_mask"][0, 3].sum() > 1

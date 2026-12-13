@@ -7,9 +7,14 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any, Never
 
-from archive_rollout import read_numbers, state_digest
-from check_field import runtime_env, verify_guard
+if TYPE_CHECKING or __package__:
+    from .archive_rollout import read_numbers, state_digest
+    from .check_field import run_isolated, runtime_env, verify_guard
+else:
+    from archive_rollout import read_numbers, state_digest
+    from check_field import run_isolated, runtime_env, verify_guard
 
 
 def raw_options(directory: Path, manifest: dict[str, object]) -> bytes:
@@ -23,15 +28,21 @@ def raw_options(directory: Path, manifest: dict[str, object]) -> bytes:
     return json.dumps(initial, separators=(",", ":")).encode()
 
 
-def check(directory, binary, isolated, receipt_only=False, repro=None):
+def check(
+    directory: Path,
+    binary: Path,
+    isolated: bool,
+    receipt_only: bool = False,
+    repro: Path | None = None,
+) -> dict[str, Any]:
     binary = binary.resolve()
     manifest = json.loads((directory / "manifest.json").read_bytes())
     raw = raw_options(directory, manifest)
-    repro = repro or Path("runs/v73/raw-first-difference") / directory.name
+    output = repro or Path("runs/v73/raw-first-difference") / directory.name
 
-    def fail(filename, content, message):
-        repro.mkdir(parents=True, exist_ok=True)
-        path = repro / filename
+    def fail(filename: str, content: bytes, message: str) -> Never:
+        output.mkdir(parents=True, exist_ok=True)
+        path = output / filename
         path.write_bytes(gzip.compress(content, mtime=0))
         raise ValueError(f"{message}; reproducer: {path}")
 
@@ -48,10 +59,8 @@ def check(directory, binary, isolated, receipt_only=False, repro=None):
     )
     with tempfile.TemporaryDirectory() as temp:
 
-        def run(args, out):
+        def run(args: list[str], out: IO[bytes]) -> int:
             if isolated:
-                from windows_isolation import run_isolated
-
                 proc = run_isolated(binary, args, raw, temp, runtime_env(temp), stdout_sink=out)
             else:
                 proc = subprocess.run(

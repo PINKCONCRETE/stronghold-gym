@@ -46,3 +46,28 @@ def test_whole_match_split_spans_shards_and_preserves_sources(tmp_path: Path) ->
     (dirs[0] / "rows.jsonl").write_text("")
     with pytest.raises(ValueError, match="row count"):
         match_split(dirs, 0.2, 42)
+
+
+def test_release_formatting_preserves_only_verified_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from ash_rl import run_manifest as manifest
+
+    assert encoding_hash() == "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9"
+    assert manifest.parallel_fields_hash() == (
+        "7571054e5248324e7cf42f74ca85ee9f0e780265f0bf526970c130248b92436a"
+    )
+    original = manifest.ROOT
+    monkeypatch.setattr(manifest, "ROOT", tmp_path)
+    for (name, source), compatible in manifest._FORMAT_EQUIVALENTS.items():
+        data = (original / "src" / name).read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(data).hexdigest() == source
+        target = tmp_path / "src" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data.replace(b"\n", b"\r\n"))
+        assert manifest._compatible_source_hash(name) == compatible
+        changed = data + b"unrecognized edit\n"
+        target.write_bytes(changed)
+        assert manifest._compatible_source_hash(name) == hashlib.sha256(changed).hexdigest()

@@ -185,7 +185,10 @@ impl Action {
         *self.times.get_or_init(|| {
             let dur = self.anim["dur"].as_f64().unwrap_or(0.0);
             let hit = if dur > 0.0 {
-                self.anim["hit"].as_f64().unwrap_or(dur * 0.5).clamp(0.0, dur)
+                self.anim["hit"]
+                    .as_f64()
+                    .unwrap_or(dur * 0.5)
+                    .clamp(0.0, dur)
             } else {
                 0.0
             };
@@ -193,7 +196,7 @@ impl Action {
         })
     }
 
-    pub(super) fn summon(position: [f64; 2], damage: String, pursuit:bool) -> Self {
+    pub(super) fn summon(position: [f64; 2], damage: String, pursuit: bool) -> Self {
         Self {
             origin: position,
             pursuit,
@@ -532,18 +535,39 @@ impl Field {
                 }
             }
         }
-        let gun=self.units[i].enemy_ability["list"][0]["tick"]["$callback"]==super::gun::TICK;
+        let gun = self.units[i].enemy_ability["list"][0]["tick"]["$callback"] == super::gun::TICK;
         let mut j = self.lookup(first)?;
         let mut valid = still(&mut self.units[j])?;
         if self.hooks.contains_key("beforeAttack") {
-            for n in 0..self.hooks["beforeAttack"].len(){
-                let h=&self.hooks["beforeAttack"][n];
-                if gun && !h.once && matches!(h.rule,Rule::CombatGuard{guard:super::strike::CombatGuard::EnemySource}){
-                    if let Some(target)=self.gun_before(i)?{j=target;first=self.units[j].id;}
-                }else if !h.once && matches!(h.rule,Rule::CombatGuard{guard:super::strike::CombatGuard::EnemySource})
-                    && self.units[i].enemy_ability["list"][0]["before"]["$callback"]==super::prisoners::BEFORE {
+            for n in 0..self.hooks["beforeAttack"].len() {
+                let h = &self.hooks["beforeAttack"][n];
+                if gun
+                    && !h.once
+                    && matches!(
+                        h.rule,
+                        Rule::CombatGuard {
+                            guard: super::strike::CombatGuard::EnemySource
+                        }
+                    )
+                {
+                    if let Some(target) = self.gun_before(i)? {
+                        j = target;
+                        first = self.units[j].id;
+                    }
+                } else if !h.once
+                    && matches!(
+                        h.rule,
+                        Rule::CombatGuard {
+                            guard: super::strike::CombatGuard::EnemySource
+                        }
+                    )
+                    && self.units[i].enemy_ability["list"][0]["before"]["$callback"]
+                        == super::prisoners::BEFORE
+                {
                     self.prisoner_before(i)?;
-                }else{self.strike_hook_slice("beforeAttack",i,j,n..n+1)?;}
+                } else {
+                    self.strike_hook_slice("beforeAttack", i, j, n..n + 1)?;
+                }
             }
             valid = still(&mut self.units[j])?;
         }
@@ -574,11 +598,21 @@ impl Field {
                 self.direct_hit(i, j, &ty, amount)?;
             }
         }
-        for n in 0..self.hooks.get("attack").map_or(0,Vec::len){
-            let h=&self.hooks["attack"][n];
-            if gun && !h.once && matches!(h.rule,Rule::CombatGuard{guard:super::strike::CombatGuard::EnemySource}){
-                self.gun_attack(i,valid.then_some(first))?;
-            }else{self.strike_hook_slice("attack",i,j,n..n+1)?;}
+        for n in 0..self.hooks.get("attack").map_or(0, Vec::len) {
+            let h = &self.hooks["attack"][n];
+            if gun
+                && !h.once
+                && matches!(
+                    h.rule,
+                    Rule::CombatGuard {
+                        guard: super::strike::CombatGuard::EnemySource
+                    }
+                )
+            {
+                self.gun_attack(i, valid.then_some(first))?;
+            } else {
+                self.strike_hook_slice("attack", i, j, n..n + 1)?;
+            }
         }
         let u = &mut self.units[i];
         u.read_stats()?;
@@ -778,22 +812,29 @@ impl Field {
         self.units[i].act_mut().blocked_by = Some(blocker);
         self.units[j].act_mut().blocking.push(id);
         self.units[i].act_mut().moving = false;
-        let count=self.hooks.get("blocked").map_or(0,Vec::len);
-        if count>0 {
+        let count = self.hooks.get("blocked").map_or(0, Vec::len);
+        if count > 0 {
             for k in 0..count {
-                let h=&self.hooks["blocked"][k];
+                let h = &self.hooks["blocked"][k];
                 match &h.rule {
-                    Rule::Unknown{symbol} if symbol=="61b685269138ecf0571537afb70d53283d1f6407d0b57bc65420fa986dc4d4e8" && !h.once => {
-                        let owner=h.owner.ok_or("missing owner of pack blocked listener")?;
-                        self.on_pack_block(owner,j,i)?;
+                    Rule::Unknown { symbol }
+                        if symbol
+                            == "61b685269138ecf0571537afb70d53283d1f6407d0b57bc65420fa986dc4d4e8"
+                            && !h.once =>
+                    {
+                        let owner = h.owner.ok_or("missing owner of pack blocked listener")?;
+                        self.on_pack_block(owner, j, i)?;
                     }
                     Rule::CrateBlocked
                         if self.units[j].kind != "device"
                             || self.units[j].def_id != "trap_1105_accrate" => {}
                     Rule::EnemyBlocked
-                        if self.units[i].enemy_ability["list"][0]["blocked"]["$callback"]==super::reborn::BLOCKED && !h.once => {
-                            self.sync_reborn_blocker(i,Some(blocker))?;
-                        }
+                        if self.units[i].enemy_ability["list"][0]["blocked"]["$callback"]
+                            == super::reborn::BLOCKED
+                            && !h.once =>
+                    {
+                        self.sync_reborn_blocker(i, Some(blocker))?;
+                    }
                     Rule::EnemyBlocked
                         if self.units[i].enemy_ability["list"]
                             .as_array()
@@ -801,7 +842,7 @@ impl Field {
                     _ => return Err(format!("blocked event {blocker} -> {id}: {:?}", h.rule)),
                 }
             }
-            let hooks=self.hooks.get_mut("blocked").unwrap();
+            let hooks = self.hooks.get_mut("blocked").unwrap();
             hooks.retain(|h| !h.once);
             if hooks.is_empty() {
                 self.hooks.remove("blocked");

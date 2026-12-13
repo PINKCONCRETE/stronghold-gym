@@ -24,7 +24,8 @@ def check_shard_encoding(directory: Path, expected: str, *, allow_legacy: bool) 
     meta = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
     actual = meta.get("schema_version")
     legacy = (
-        {None, "surrogate_v4_1"} if expected == SURROGATE_ENCODING
+        {None, "surrogate_v4_1"}
+        if expected == SURROGATE_ENCODING
         else {None, "tactical_v4", "tactical_v4_1"}
     )
     if actual != expected and not (allow_legacy and actual in legacy):

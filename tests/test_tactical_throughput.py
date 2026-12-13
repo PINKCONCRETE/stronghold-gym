@@ -43,7 +43,7 @@ def _episode(env: StrongholdTacticalEnv, seed: int) -> tuple[list[bytes], float]
         decisions[key] += 1
         n_tiles = TACTICAL_NUM_PLACE_UNITS * TACTICAL_NUM_TILES
         n_equips = TACTICAL_NUM_EQUIP * TACTICAL_NUM_PLACE_UNITS
-        masks = obs[-(TACTICAL_NUM_PRIMARY + n_tiles + n_equips):]
+        masks = obs[-(TACTICAL_NUM_PRIMARY + n_tiles + n_equips) :]
         legal = np.flatnonzero(masks[:TACTICAL_NUM_PRIMARY])
         tiles = masks[TACTICAL_NUM_PRIMARY:][:n_tiles].reshape(-1, TACTICAL_NUM_TILES)
         buys = legal[legal < 5]
@@ -77,7 +77,7 @@ def test_training_snapshot_and_cache_parity() -> None:
         envs = (baseline, fast)
         for seed in (100, 101, 102, 103):
             traces = []
-            for i in ((0, 1) if seed % 2 else (1, 0)):
+            for i in (0, 1) if seed % 2 else (1, 0):
                 trace, elapsed = _episode(envs[i], seed)
                 traces.append(trace)
                 if seed != 100:  # warm both workers before measuring
@@ -85,4 +85,6 @@ def test_training_snapshot_and_cache_parity() -> None:
             assert traces[0] == traces[1], seed
             if seed != 100:
                 steps += len(traces[0]) - 1
-    print(f"{steps} steps per arm, baseline {steps/times[0]:.2f}, training {steps/times[1]:.2f}/s")
+    print(
+        f"{steps} steps per arm, baseline {steps / times[0]:.2f}, training {steps / times[1]:.2f}/s"
+    )

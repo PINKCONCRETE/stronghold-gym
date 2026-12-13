@@ -1,12 +1,13 @@
 """From actual seed and intents, compare the normal-to-unite handoff with frozen Match."""
 
 import base64
-import hashlib
 import gzip
+import hashlib
 import json
 import socket
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,8 +15,8 @@ native = pytest.importorskip("ash_battle_batch")
 RAW = Path(__file__).resolve().parents[1] / "research/v7/raw/v73"
 
 
-def test_native_post_combat_from_seed_and_after_restore(monkeypatch):
-    def forbidden(*args, **kwargs):
+def test_native_post_combat_from_seed_and_after_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("unexpected process or socket in native R1")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)
@@ -60,8 +61,9 @@ def test_native_post_combat_from_seed_and_after_restore(monkeypatch):
         assert project_round_state(live, expected_next["prep"]) == expected_next["prep"]
 
 
-def test_gym_round_handoff_rewards_and_checkpoints():
+def test_gym_round_handoff_rewards_and_checkpoints() -> None:
     from contextlib import closing
+
     from ash_core.config import DEFAULT_GAME_VERSION
     from ash_rl.tactical_eval import evaluation_mode
     from ash_sim.tactical_env import StrongholdTacticalEnv
@@ -105,7 +107,7 @@ def test_gym_round_handoff_rewards_and_checkpoints():
             assert env.save_state() == blocked
 
 
-def project_round_state(observed, template):
+def project_round_state(observed: dict[str, Any], template: dict[str, Any]) -> dict[str, Any]:
     base = {k: observed[k] for k in template if k != "seats"}
     base["seats"] = [
         {k: p.get(k) for k in s} for p, s in zip(observed["seats"], template["seats"], strict=True)
@@ -113,8 +115,9 @@ def project_round_state(observed, template):
     return base
 
 
-def test_small_bc_second_prep():
+def test_small_bc_second_prep() -> None:
     from contextlib import closing
+
     from ash_rl.competitive_rollout import pinned_competitive_mode
     from ash_sim.tactical_env import StrongholdTacticalEnv
 
@@ -149,8 +152,9 @@ def test_small_bc_second_prep():
             assert state["uidSeq"] == t["uidSeq"] and state["stock"] == [n for _, n in t["stock"]]
 
 
-def test_second_round_fields_and_cumulative_settlement():
+def test_second_round_fields_and_cumulative_settlement() -> None:
     from contextlib import closing
+
     from ash_core.config import DEFAULT_GAME_VERSION
     from ash_rl.competitive_rollout import pinned_competitive_mode
     from ash_rl.tactical_eval import evaluation_mode

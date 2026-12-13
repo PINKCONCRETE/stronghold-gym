@@ -23,7 +23,9 @@ from ash_rl.tactical_model import StrongholdTacticalPolicy
         ),
     ],
 )
-def test_cached_fields_are_bitwise_equal_for_tail_and_repeated_rows(rows, backend):
+def test_cached_fields_are_bitwise_equal_for_tail_and_repeated_rows(
+    rows: int, backend: str
+) -> None:
     device = torch.device(backend)
     raw = np.random.default_rng(18).integers(256, size=(rows, TACTICAL_BIN_BYTES), dtype=np.uint8)
     cache = RolloutCache(raw, device)
@@ -38,7 +40,7 @@ def test_cached_fields_are_bitwise_equal_for_tail_and_repeated_rows(rows, backen
             assert torch.equal(ref.view(torch.uint8), got.view(torch.uint8)), name
 
 
-def test_cached_update_preserves_gradients_and_kl_stop():
+def test_cached_update_preserves_gradients_and_kl_stop() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(44)
     model = StrongholdTacticalPolicy("tiny_1m").eval()

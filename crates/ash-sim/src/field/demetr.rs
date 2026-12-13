@@ -16,23 +16,55 @@ fn value(d: &Value, key: &str) -> Result<f64> {
 }
 
 impl Field {
-    pub(super) fn apply_demetr_means(&mut self,i:usize,j:usize,params:&Value)->Result<()> {
-        let src=&self.units[i];
-        let id=src.id;
-        let pct=value(params,"pct")?;
-        if pct<=0.{return Ok(());}
-        let cap5=value(params,"cap5")?;
-        let cap8=value(params,"cap8")?;
-        let cap=if src.active() && src.skill.as_ref().is_some_and(|s|s["active"]==true && s["id"]=="skchr_demetr_2"){cap8}else{cap5};
-        let buffs=&self.units[j].buffs;
-        let previous=buffs.iter().find(|b|is_means(b)&&b.source==Some(id));
-        let key=if let Some(old)=previous{old.key.clone()}else if buffs.iter().any(|b|b.key==MEANS){format!("{MEANS}#{id}")}else{MEANS.into()};
-        let old=previous.and_then(|b|b.data.as_ref()).and_then(|d|d["stacks"].as_f64()).unwrap_or(0.);
-        self.replace(j,&key,value(params,"dur")?,Some(id),json!({"defMul":1}))?;
-        let b=self.units[j].buffs.iter_mut().find(|b|b.key==key).unwrap();
-        b.data=Some(json!({"src":{"$entity":id},"stacks":if old<cap{old+1.}else{old},"pct":pct,"cap5":cap5,"cap8":cap8}));
-        b.details.as_mut().ok_or("missing Demetr mark details")?["tags"]=json!(["talent"]);
-        b.on_expire=Some(EXPIRY.into());
+    pub(super) fn apply_demetr_means(&mut self, i: usize, j: usize, params: &Value) -> Result<()> {
+        let src = &self.units[i];
+        let id = src.id;
+        let pct = value(params, "pct")?;
+        if pct <= 0. {
+            return Ok(());
+        }
+        let cap5 = value(params, "cap5")?;
+        let cap8 = value(params, "cap8")?;
+        let cap = if src.active()
+            && src
+                .skill
+                .as_ref()
+                .is_some_and(|s| s["active"] == true && s["id"] == "skchr_demetr_2")
+        {
+            cap8
+        } else {
+            cap5
+        };
+        let buffs = &self.units[j].buffs;
+        let previous = buffs.iter().find(|b| is_means(b) && b.source == Some(id));
+        let key = if let Some(old) = previous {
+            old.key.clone()
+        } else if buffs.iter().any(|b| b.key == MEANS) {
+            format!("{MEANS}#{id}")
+        } else {
+            MEANS.into()
+        };
+        let old = previous
+            .and_then(|b| b.data.as_ref())
+            .and_then(|d| d["stacks"].as_f64())
+            .unwrap_or(0.);
+        self.replace(
+            j,
+            &key,
+            value(params, "dur")?,
+            Some(id),
+            json!({"defMul":1}),
+        )?;
+        let b = self.units[j]
+            .buffs
+            .iter_mut()
+            .find(|b| b.key == key)
+            .unwrap();
+        b.data = Some(
+            json!({"src":{"$entity":id},"stacks":if old<cap{old+1.}else{old},"pct":pct,"cap5":cap5,"cap8":cap8}),
+        );
+        b.details.as_mut().ok_or("missing Demetr mark details")?["tags"] = json!(["talent"]);
+        b.on_expire = Some(EXPIRY.into());
         self.demetr_recount(j)
     }
 

@@ -27,11 +27,31 @@ def headless_hash() -> str:
     return hashlib.sha256(loader.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
+# The V7.5 training files predate two formatting-only edits for the source release.
+# These exact source pairs have identical Python ASTs or differ by one trailing
+# newline in the worker. Never normalize a new edit or an unrelated file.
+_FORMAT_EQUIVALENTS = {
+    (
+        "ash_rl/live_observation.py",
+        "8d2ff705540e2127438b2420b2dd5cf1c0ae8d6e03ff2fdbe7ddb1e0bac95f86",
+    ): "3f310de7f66e281135768223f7f22f085400bf7ad03d3dcb8bcafc1a723493e5",
+    (
+        "ash_sim/node_worker/parallel_fields.mjs",
+        "ad6de7dd0966fd24a7cc1c1fe1a0c3849850f26f2eb19c6d37e3953aed7f3291",
+    ): "d8f1f7480b50b9d54d42f537faa9fc7b6c40f5d670a4ff1d8a56680c6891aede",
+}
+
+
+def _compatible_source_hash(relative: str) -> str:
+    raw = (ROOT / "src" / relative).read_bytes().replace(b"\r\n", b"\n")
+    actual = hashlib.sha256(raw).hexdigest()
+    return _FORMAT_EQUIVALENTS.get((relative, actual), actual)
+
+
 def parallel_fields_hash() -> str:
-    root = ROOT / "src/ash_sim/node_worker"
     return digest(
         {
-            name: hashlib.sha256((root / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            name: _compatible_source_hash("ash_sim/node_worker/" + name)
             for name in (
                 "parallel_exact.mjs",
                 "parallel_fields.mjs",
@@ -66,10 +86,7 @@ def encoding_hash(command_actions: bool = False) -> str:
     return digest(
         [
             TACTICAL_ENCODING,
-            [
-                hashlib.sha256((ROOT / "src" / p).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-                for p in paths
-            ],
+            [_compatible_source_hash(p) for p in paths],
         ]
     )
 

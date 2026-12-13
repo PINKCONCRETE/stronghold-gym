@@ -53,7 +53,7 @@ impl Field {
         capacity: u32,
         token: Option<&Value>,
         opening: bool,
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let owner_id = self.units[owner].id;
         let pid = self.units[owner]
@@ -101,7 +101,14 @@ impl Field {
         let key = def["key"]
             .as_str()
             .ok_or("missing styling device definition ID")?;
-        let j = self.allocate_summon(&pid, Some(owner_id), key, tile, facing, def, false)?;
+        let j = self.allocate_summon(
+            &pid,
+            super::summons::SummonSource::Operator(owner_id),
+            key,
+            tile,
+            facing,
+            def,
+        )?;
         let id = self.units[j].id;
         let sk = &def["skill"];
         if sk["duration"].as_f64().is_some_and(|v| v > 0.0)

@@ -2,7 +2,8 @@ use super::SkillState;
 use super::{EPS, Field, Result, js_round};
 use serde_json::{Value, json};
 
-pub(super) const DIRECTIONAL_PUSH:&str="67baf379cc6781c3d9158b332671dda1ca71a6d5bf3e66018e985e763c6c4fb6";
+pub(super) const DIRECTIONAL_PUSH: &str =
+    "67baf379cc6781c3d9158b332671dda1ca71a6d5bf3e66018e985e763c6c4fb6";
 
 impl Field {
     fn slash(
@@ -225,16 +226,24 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn directional_push(&mut self,i:usize,j:usize,force:f64)->Result<()>{
-        let source=&self.units[i];
-        let [x,y]=source.position;
-        let [mut dx,mut dy]=match source.extras.as_ref().unwrap()["dir"].as_str(){
-            Some("RIGHT")=>[1.,0.],Some("LEFT")=>[-1.,0.],Some("UP")=>[0.,-1.],Some("DOWN")=>[0.,1.],other=>return Err(format!("unknown push direction {other:?}")),
+    pub(super) fn directional_push(&mut self, i: usize, j: usize, force: f64) -> Result<()> {
+        let source = &self.units[i];
+        let [x, y] = source.position;
+        let [mut dx, mut dy] = match source.extras.as_ref().unwrap()["dir"].as_str() {
+            Some("RIGHT") => [1., 0.],
+            Some("LEFT") => [-1., 0.],
+            Some("UP") => [0., -1.],
+            Some("DOWN") => [0., 1.],
+            other => return Err(format!("unknown push direction {other:?}")),
         };
-        let target=&mut self.units[j];
-        if !target.alive || target.side!="enemy" || target.leader{return Ok(());}
+        let target = &mut self.units[j];
+        if !target.alive || target.side != "enemy" || target.leader {
+            return Ok(());
+        }
         target.read_stats()?;
-        if target.flag("noDisplace"){return Ok(());}
+        if target.flag("noDisplace") {
+            return Ok(());
+        }
         let mut level = js_round(force)
             - target
                 .extras
@@ -242,26 +251,43 @@ impl Field {
                 .unwrap()
                 .stat("massLevel")
                 .ok_or("missing push mass")?;
-        if target.act().static_body.ok_or("missing static body descriptor")? {
-            if level>=-2. {target.act_mut().unbalance(self.time,0.1);}
+        if target
+            .act()
+            .static_body
+            .ok_or("missing static body descriptor")?
+        {
+            if level >= -2. {
+                target.act_mut().unbalance(self.time, 0.1);
+            }
             return Ok(());
         }
-        let [tx,ty]=target.position;
-        let vx=tx-x;
-        let vy=ty-y;
-        let length=(vx*vx+vy*vy).sqrt();
-        let dot=vx*dx+vy*dy;
-        if length<0.25 || dot<length*std::f64::consts::FRAC_1_SQRT_2{
-            level-=2.;
-            if length>1e-6 {dx=vx/length;dy=vy/length;}
+        let [tx, ty] = target.position;
+        let vx = tx - x;
+        let vy = ty - y;
+        let length = (vx * vx + vy * vy).sqrt();
+        let dot = vx * dx + vy * dy;
+        if length < 0.25 || dot < length * std::f64::consts::FRAC_1_SQRT_2 {
+            level -= 2.;
+            if length > 1e-6 {
+                dx = vx / length;
+                dy = vy / length;
+            }
         }
-        let row=js_round(level);
-        if row<=-3.{return Ok(());}
-        let row=(row.min(3.)+2.) as usize;
-        let tiles=if dot<0.{[0.085,0.374,1.562,1.987,2.773,3.331]}else{[0.12,0.44,1.7,2.14,2.96,3.53]};
-        let hold=[0.2,0.4,0.8,0.9,32./30.,35./30.][row];
-        self.displace_enemy(j,[dx,dy],tiles[row],hold)?;
-        if self.units[j].position==[tx,ty] {self.units[j].act_mut().unbalance(self.time,0.1);}
+        let row = js_round(level);
+        if row <= -3. {
+            return Ok(());
+        }
+        let row = (row.min(3.) + 2.) as usize;
+        let tiles = if dot < 0. {
+            [0.085, 0.374, 1.562, 1.987, 2.773, 3.331]
+        } else {
+            [0.12, 0.44, 1.7, 2.14, 2.96, 3.53]
+        };
+        let hold = [0.2, 0.4, 0.8, 0.9, 32. / 30., 35. / 30.][row];
+        self.displace_enemy(j, [dx, dy], tiles[row], hold)?;
+        if self.units[j].position == [tx, ty] {
+            self.units[j].act_mut().unbalance(self.time, 0.1);
+        }
         Ok(())
     }
 

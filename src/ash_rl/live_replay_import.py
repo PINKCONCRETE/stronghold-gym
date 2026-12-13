@@ -275,8 +275,14 @@ def export_bc_shard(
         }
         (stage / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         out_dir.mkdir(exist_ok=True)
-        for name in ("obs_bin.u8", "actions.i64", "ret_coop.f32", "ret_comp.f32",
-                     "rows.jsonl", "meta.json"):
+        for name in (
+            "obs_bin.u8",
+            "actions.i64",
+            "ret_coop.f32",
+            "ret_comp.f32",
+            "rows.jsonl",
+            "meta.json",
+        ):
             (stage / name).replace(out_dir / name)
     return meta
 

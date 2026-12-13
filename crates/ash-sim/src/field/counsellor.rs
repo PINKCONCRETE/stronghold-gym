@@ -74,9 +74,7 @@ impl Field {
                 return Ok(());
             }
             let u = &self.units[i];
-            if !self.board.as_ref().unwrap().ally_targets.is_empty()
-                || spec["fortress"] == true
-            {
+            if !self.board.as_ref().unwrap().ally_targets.is_empty() || spec["fortress"] == true {
                 return Err("additional ACTIVE_RANGE trigger targets".into());
             }
             for id in u.act().blocking.clone() {
@@ -112,7 +110,12 @@ impl Field {
         self.start_duration(i, sk, observe)
     }
 
-    pub(super) fn apply_window(&mut self, i: usize, sk: &mut SkillState, window: &Value) -> Result<()> {
+    pub(super) fn apply_window(
+        &mut self,
+        i: usize,
+        sk: &mut SkillState,
+        window: &Value,
+    ) -> Result<()> {
         let u = &mut self.units[i];
         let tg = &window["targeting"];
         let atk = &window["attack"];
@@ -122,14 +125,27 @@ impl Field {
         if let Some(ov) = atk.as_object().filter(|_| atk["$undefined"] != true) {
             for (k, v) in ov {
                 let dest = match k.as_str() {
-                    "onHit" if matches!(v["$callback"].as_str(),Some(super::sword::DIRECTIONAL_PUSH|super::varkis::HIT))=>"skillOnHit",
+                    "onHit"
+                        if matches!(
+                            v["$callback"].as_str(),
+                            Some(super::sword::DIRECTIONAL_PUSH | super::varkis::HIT)
+                        ) =>
+                    {
+                        "skillOnHit"
+                    }
                     "onEachHit" => "skillOnEachHit",
                     "atkScale" => "atkScale",
-                    "canHitFly" | "groundOnly" | "hitAllBlocked" | "maxTargets" |
-                    "priority" | "strictAttackRange" | "attackRangeRadius" | "rangeTiles" => {
-                        let target=std::sync::Arc::make_mut(&mut u.act_mut().target_spec);
-                        if v.is_null() {target.as_object_mut().ok_or("missing target profile")?.remove(k);}
-                        else {target[k]=v.clone();}
+                    "canHitFly" | "groundOnly" | "hitAllBlocked" | "maxTargets" | "priority"
+                    | "strictAttackRange" | "attackRangeRadius" | "rangeTiles" => {
+                        let target = std::sync::Arc::make_mut(&mut u.act_mut().target_spec);
+                        if v.is_null() {
+                            target
+                                .as_object_mut()
+                                .ok_or("missing target profile")?
+                                .remove(k);
+                        } else {
+                            target[k] = v.clone();
+                        }
                         k.as_str()
                     }
                     "noAttack" => {
@@ -225,20 +241,41 @@ impl Field {
         }
         Ok(())
     }
-    pub(super) fn add_owner_dp(&mut self,i:usize,amount:f64){
-        self.credit_dp(i,amount,false);
+    pub(super) fn add_owner_dp(&mut self, i: usize, amount: f64) {
+        self.credit_dp(i, amount, false);
     }
 
-    pub(super) fn credit_dp(&mut self,i:usize,amount:f64,attributed:bool){
-        let unit=&self.units[i];
-        let Some(p)=self.players.iter_mut().find(|p|Some(&p.id)==unit.owner.as_ref())else{return;};
-        let before=p.dp;
-        p.dp=(p.dp+amount).clamp(0.,self.dp_max);
-        let delta=p.dp-before;
-        if !attributed || delta==0. || !unit.active() || unit.hidden || self.lifecycle.as_ref().is_none_or(|l|l["resourceNumbers"]!=true){return;}
-        let sub=unit.extras.as_ref().and_then(|ex|ex["combat"]["sub"].as_str());
-        if amount>0. && matches!(sub,Some("agent"|"charger"|"pioneer")) || amount<0. && sub==Some("merchant"){
-            self.event(json!(["resource",unit.id,"cost",delta,sub]));
+    pub(super) fn credit_dp(&mut self, i: usize, amount: f64, attributed: bool) {
+        let unit = &self.units[i];
+        let Some(p) = self
+            .players
+            .iter_mut()
+            .find(|p| Some(&p.id) == unit.owner.as_ref())
+        else {
+            return;
+        };
+        let before = p.dp;
+        p.dp = (p.dp + amount).clamp(0., self.dp_max);
+        let delta = p.dp - before;
+        if !attributed
+            || delta == 0.
+            || !unit.active()
+            || unit.hidden
+            || self
+                .lifecycle
+                .as_ref()
+                .is_none_or(|l| l["resourceNumbers"] != true)
+        {
+            return;
+        }
+        let sub = unit
+            .extras
+            .as_ref()
+            .and_then(|ex| ex["combat"]["sub"].as_str());
+        if amount > 0. && matches!(sub, Some("agent" | "charger" | "pioneer"))
+            || amount < 0. && sub == Some("merchant")
+        {
+            self.event(json!(["resource", unit.id, "cost", delta, sub]));
         }
     }
 
@@ -344,7 +381,7 @@ impl Field {
             if e.flag("untargetable") {
                 continue;
             }
-            if e.body_overlaps(&self.spawn_config.defs,&keys)? {
+            if e.body_overlaps(&self.spawn_config.defs, &keys)? {
                 targets.push(id);
             }
         }

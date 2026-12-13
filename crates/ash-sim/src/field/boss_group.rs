@@ -152,21 +152,26 @@ impl BossGroup {
     }
 
     fn sweep(&mut self) -> Result<()> {
-        self.sweep_with(|_,s|s.advance_in_place(|_,_,_|Ok(())))
+        self.sweep_with(|_, s| s.advance_in_place(|_, _, _| Ok(())))
     }
 
     /// Inspect the next sweep in the real scheduler, retaining pool, LP and counters between fields.
-    pub fn audit_pool_sweep(&mut self, mut emit:impl FnMut(usize,&str,Option<u64>,&Field)->Result<()>)->Result<()>{
-        self.sweep_with(|idx,f|{
-            f.audit_pool_hit=true;
-            f.advance_in_place(|at,seq,s|{
-                if matches!(at,"enemySpawn"|"poolHit"|"tickEnd"){emit(idx,at,seq,s)?;}
+    pub fn audit_pool_sweep(
+        &mut self,
+        mut emit: impl FnMut(usize, &str, Option<u64>, &Field) -> Result<()>,
+    ) -> Result<()> {
+        self.sweep_with(|idx, f| {
+            f.audit_pool_hit = true;
+            f.advance_in_place(|at, seq, s| {
+                if matches!(at, "enemySpawn" | "poolHit" | "tickEnd") {
+                    emit(idx, at, seq, s)?;
+                }
                 Ok(())
             })
         })
     }
 
-    fn sweep_with(&mut self,mut step:impl FnMut(usize,&mut Field)->Result<()>) -> Result<()> {
+    fn sweep_with(&mut self, mut step: impl FnMut(usize, &mut Field) -> Result<()>) -> Result<()> {
         self.tick = self
             .tick
             .checked_add(1)
@@ -181,11 +186,7 @@ impl BossGroup {
                 field.match_players = Some(std::mem::take(&mut m.players));
             }
             field
-                .run_frames(
-                    Some(1),
-                    |s| step(index,s),
-                    |_| Ok(()),
-                )
+                .run_frames(Some(1), |s| step(index, s), |_| Ok(()))
                 .map_err(|e| format!("field {index}: {e}"))?;
             self.clock.team_lp = field.match_lp.take().unwrap();
             if let Some(m) = self.final_assault.as_mut() {

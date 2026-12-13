@@ -5,14 +5,23 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   quality:
     runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      ASH_PREP_ORACLE: "1"
     steps:
       - name: Checkout repository & Stronghold-Protocol submodule
         uses: actions/checkout@v4
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -32,36 +41,12 @@ jobs:
 
       - name: Sync dependencies (data + sim + dev + CPU PyTorch)
         run: |
-          uv sync --extra data --extra sim --extra dev
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv sync --locked --python 3.11 --extra data --extra sim --extra dev
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
           uv pip install --python .venv/bin/python tensorboard
 
-      - name: Guard against official game assets or raw dumps
-        run: |
-          uv run --no-sync python - <<'PY'
-          import pathlib, sys
-          forbidden_exts = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".pt", ".pth", ".onnx"}
-          bad = [
-              str(p) for p in pathlib.Path(".").rglob("*")
-              if p.is_file()
-              and ".git" not in p.parts
-              and ".venv" not in p.parts
-              and "third_party" not in p.parts
-              and p.suffix.lower() in forbidden_exts
-          ]
-          if bad:
-              print("Forbidden asset/checkpoint files committed:", bad)
-              sys.exit(1)
-          PY
-
-      - name: Build and check native Gym against the pinned Node referee
-        run: |
-          .venv/bin/python scripts/v7/install_native.py
-          .venv/bin/python -m pytest \
-            tests/test_v75_native_draft.py tests/test_v75_native_inference.py \
-            tests/test_v75_exact_eval.py \
-            tests/test_v74_native_prep.py tests/test_v74_field_pool.py tests/test_v74_native_pipeline.py \
-            tests/test_v73_gym_batch.py tests/test_v73_opening_unite.py
+      - name: Check tracked files for assets, data and training outputs
+        run: .venv/bin/python scripts/check_release_files.py
 
       - name: Ruff lint
         run: uv run --no-sync ruff check src tests
@@ -72,5 +57,12 @@ jobs:
       - name: Mypy strict check
         run: uv run --no-sync mypy src tests
 
-      - name: Pytest
-        run: uv run --no-sync pytest -v
+      - name: Check native simulator and build the Python extension
+        run: |
+          cargo test --locked -p ash-sim
+          .venv/bin/python scripts/v7/install_native.py
+          cargo build --locked --release -p ash-sim --bin ash-field
+          echo "ASH_FIELD_TEST_BINARY=$GITHUB_WORKSPACE/target/release/ash-field" >> "$GITHUB_ENV"
+
+      - name: Pytest (including native Gym against the pinned Node referee)
+        run: .venv/bin/python -m pytest -ra --durations=15

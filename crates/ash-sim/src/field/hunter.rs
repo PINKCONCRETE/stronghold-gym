@@ -102,10 +102,13 @@ impl Field {
             }
             match hook.rule {
                 Rule::Librator { .. } => {
-                    if hook.owner==Some(id){self.librator_stance(i,None)?;}
+                    if hook.owner == Some(id) {
+                        self.librator_stance(i, None)?;
+                    }
                 }
-                Rule::DeployBond(ref rule @ super::deploy_bonds::DeployBond::KazWindow{..}) =>
-                    self.deploy_bond(i,hook.owner,false,rule)?,
+                Rule::DeployBond(ref rule @ super::deploy_bonds::DeployBond::KazWindow { .. }) => {
+                    self.deploy_bond(i, hook.owner, false, rule)?
+                }
                 Rule::AmmoTalent { .. } => {}
                 Rule::Unknown { symbol }
                     if symbol

@@ -4,6 +4,7 @@ import gzip
 import json
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ RAW = Path(__file__).resolve().parents[1] / "research/v7/raw/v73"
 
 
 @pytest.mark.parametrize("multiplayer", [False, True])
-def test_fork_opening_after_skip_purchase_and_deployment(multiplayer):
+def test_fork_opening_after_skip_purchase_and_deployment(multiplayer: bool) -> None:
     case = next(
         c
         for c in json.loads(gzip.decompress((RAW / "match-opening.json.gz").read_bytes()))["cases"]
@@ -27,7 +28,7 @@ def test_fork_opening_after_skip_purchase_and_deployment(multiplayer):
     )
     original = native.NativeMatchOpening(case["mode"], case["seed"], case["seats"])
 
-    def checkpoint(match):
+    def checkpoint(match: Any) -> Any:
         value = match.save_state()
         restored = native.NativeMatchOpening.from_snapshot(value)
         assert restored.save_state() == value
@@ -64,7 +65,7 @@ def test_fork_opening_after_skip_purchase_and_deployment(multiplayer):
     assert fork.normal_fields() == original.normal_fields()
 
 
-def test_gym_restore_is_atomic_and_supports_an_alternative_action():
+def test_gym_restore_is_atomic_and_supports_an_alternative_action() -> None:
     mode = evaluation_mode(DEFAULT_GAME_VERSION)
     with closing(
         StrongholdTacticalEnv(mode, controlled_seats=(0, 1, 2, 3), native_opening=True)
@@ -88,7 +89,7 @@ def test_gym_restore_is_atomic_and_supports_an_alternative_action():
         assert not np.array_equal(first[0], other[0])
 
 
-def test_restore_before_and_after_four_natural_field_results():
+def test_restore_before_and_after_four_natural_field_results() -> None:
     cases = json.loads(gzip.decompress((RAW / "policy-normal.json.gz").read_bytes()))["cases"]
     case = next(
         c

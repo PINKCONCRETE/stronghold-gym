@@ -28,37 +28,48 @@
 
 ## 快速开始
 
-三期下半的冻结规则、Rust 逐 tick 验证、战术搜索对照和本分支的云端复现命令见 [P0 交接](research/P0-RESULTS.md)。
+使用 Git、Node.js 22 或更高版本、uv 和支持 Rust 2024 的近期稳定工具链。首次运行需要联网获取依赖。以下示例使用 CPU 和 Python 3.11，适用于 PowerShell 和 Bash。已在仓库根目录时跳过前两行。
 
-```bash
-# 1. 从 Git 检出固定规则，安装 Node.js 22+ 无头依赖和 Python 工具。首次构建 Rust 时会在 target 内生成规则表。
+```sh
+git clone --branch v0.2.0-rc.1 --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git
+cd stronghold-gym
 git submodule update --init
 npm ci --prefix third_party/stronghold-protocol --omit=dev --ignore-scripts
-uv sync --extra sim --extra data --extra dev
-
-# 2. 安装 PyTorch（Windows RTX 4060 或 Linux 4x B20Z 均建议使用对应 CUDA 源）
-uv pip install torch --index-url https://download.pytorch.org/whl/cu128
+uv sync --locked --python 3.11 --extra sim --extra data --extra dev
+uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 uv pip install tensorboard
 uv run --no-sync python scripts/v7/install_native.py
-
-# 3. 检查本机 / 训练机算力（CPU/RAM、Node.js、RTX 4060 或 4x B20Z CUDA 兼容性）
-uv run --no-sync ash-check-compute
-
-# 4. 评测 Random vs Heuristic 基线（《卫戍协议·规程·序列Ⅰ》4 人终极同盟模拟，常规 30 帧 / Boss 20 帧）
-uv run --no-sync ash-bench --game-version act3autochess@V3_1 --difficulty ultimate --match-format alliance --seeds 5
-
-# 5. 本机 RTX 4060 启动 Entity Transformer + Masked PPO 训练（并行 Node.js 无头仿真池）
-uv run --no-sync ash-train --num-envs 8 --num-steps 64 --total-timesteps 200000 --boss-fps 20
-
-# 6. 4x B20Z Linux 多卡服务器启动 PyTorch DDP 训练（每张卡配 16 个 CPU Node worker，共 64 路并发对局）
-torchrun --nproc_per_node=4 -m ash_rl.train --num-envs 16 --num-steps 128 --minibatch-size 256 --total-timesteps 5000000 --boss-fps 20 --boss-jitter
-
-# 7. 运行代码审查门禁与全部单测
-uv run ruff check src tests
-uv run ruff format --check src tests
-uv run mypy src tests
-uv run pytest
 ```
+
+完整对局只需 Node 裁判。使用 Rust 开局与批处理时执行最后一行，Cargo 会在本机生成规则表。若使用 CUDA，按驱动与设备选择对应的 PyTorch 包。本机验证使用 PyTorch 2.11.0+cu128。完整的安装和性能选项见[构建与复验](research/v7/RUNBOOK.md)。
+
+### 训练一局并复放
+
+示例从随机初始化的 Tiny 策略开始，单席对战三名 Bot，做一次 PPO 更新。在空的输出目录上运行。训练完成后可在 `runs/preview-cpu/` 中查看 `latest.pt`、`metrics.jsonl` 和完整动作记录。
+
+```sh
+uv run --no-sync python -m ash_rl.competitive_ppo --run-dir runs/preview-cpu --model tiny_1m --device cpu --seed 752001 --learner-seats 1 --opponent bot --games-per-update 1 --epochs 1 --minibatch 64 --max-updates 1 --save-replays
+uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1.jsonl
+```
+
+复放器核对动作合法性、四席结算和终局。成功时显示 `Verified 1 complete exact matches`。该例用于验证安装和训练流程。策略强弱请用独立种子评测，参见[小规模对照结果](research/v7/LEARNING.md)。
+
+### 检查与扩展
+
+```sh
+uv run --no-sync python scripts/check_release_files.py
+uv run --no-sync ruff check src tests
+uv run --no-sync ruff format --check src tests
+uv run --no-sync mypy --strict src tests
+cargo test --locked -p ash-sim
+uv run --no-sync python -m pytest -ra
+```
+
+完整测试需要安装上述原生扩展。缺少 CUDA、选配的 15 场战斗记录或带录制功能的开发部署时，相关测试会标为跳过。复验旧版记录可设置 `ASH_TEST_HUMAN_JOURNAL` 指定本地文件，另可通过 `SP_DEV_PLAY_ROOT` 和 `SP_HUMAN_REPLAY_DIR` 指定录制器和输出目录。
+
+- 多批完整对局、断点续训和配对评测见[训练指南](docs/SERVER-TRAINING-GUIDE.md)。
+- 常规 Gym 基线可用 `uv run --no-sync ash-bench --help` 和 `uv run --no-sync ash-train --help` 查看。历史多卡训练例子见[B20Z 指南](docs/b20z_training_guide.md)。
+- 研究文档的历史命令与公开测试样例范围见[复验材料说明](research/README.md)。
 
 ## 导入本地真人对局
 

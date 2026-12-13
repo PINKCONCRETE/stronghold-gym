@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from ash_core.tactical_schema import unpack_tactical_binary_batch
@@ -52,7 +53,9 @@ def test_paired_engine_and_live_fields() -> None:
             assert not encoded["tile_tokens"][..., 2:12].any()
 
 
-def test_bridge_logs_observed_missing_and_unreported_provenance(caplog) -> None:
+def test_bridge_logs_observed_missing_and_unreported_provenance(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     engine = LiveBridgeEngine(device="cpu")
     state = {"hp": 0, "gold": 0, "round_index": 14}
     with caplog.at_level(logging.INFO, logger="ash_rl.serve_live_bridge"):

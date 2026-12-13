@@ -1,10 +1,17 @@
-pub(super) const RESIST_DECAY: &str = "0c7733fad21129946ec1bdc3e4dd9480b14f63aa30062002422ceeeefe8d6053";
+pub(super) const RESIST_DECAY: &str =
+    "0c7733fad21129946ec1bdc3e4dd9480b14f63aa30062002422ceeeefe8d6053";
 pub(super) const VALUED_EXPIRE: &str =
     "19bb74e3ea324e37bf43ecad86c80afd9933689bd0e91ecd430837211854bb89";
 use super::{Field, Result, Rule, strike::no_enemy_callback};
 use crate::grid::collider_tiles;
 use crate::rng::Rng;
 use serde_json::{Value, json};
+
+pub(super) enum StatusPayload {
+    Plain,
+    Strength(f64),
+    Attract([i32; 2]),
+}
 
 // Descriptors are fixed by the status. Install owned values only on first
 // application or if an imported descriptor actually needs to change.
@@ -42,57 +49,153 @@ impl Field {
         source: usize,
         target: usize,
         amount: f64,
-        damage_type:&str,
-        origin:super::strike::HitOrigin,
-        observe:&mut impl FnMut(&str,Option<u64>,&Self)->Result<()>,
+        damage_type: &str,
+        origin: super::strike::HitOrigin,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
-        let ordinary_attack=origin.is_ordinary();
+        let ordinary_attack = origin.is_ordinary();
         let count = self.hooks.get("damaged").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["damaged"][n];
-            if matches!(&hook.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::TRACK_HIT) && !hook.once {
-                self.track_carried_damage(hook.owner.ok_or("missing carried-hit owner")?,source,target,origin)?;
+            if matches!(&hook.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::TRACK_HIT)
+                && !hook.once
+            {
+                self.track_carried_damage(
+                    hook.owner.ok_or("missing carried-hit owner")?,
+                    source,
+                    target,
+                    origin,
+                )?;
                 continue;
             }
-            if damage_type=="element" && !hook.once && matches!(hook.rule,Rule::DamageFilter{filter:super::DamageFilter::EnemyAbility,..}){continue;}
-            if let Rule::PianistStacks{skill,key,per,cap}=&hook.rule{
-                let u=&self.units[target];
-                if hook.once{return Err("one-shot Pianist talent".into());}
-                if hook.owner!=Some(u.id) || !u.skill_active || u.skill.as_ref().is_none_or(|s|s["id"]!=skill.as_str()) ||
-                    self.units[source].side!="enemy" || damage_type=="element" || amount<=0. || *per<=0. || !u.alive{continue;}
-                let (key,per,cap)=(key.clone(),*per,*cap);
-                let u=&mut self.units[target];
-                if let Some(b)=u.buffs.iter_mut().find(|b|b.key==key){
-                    self.next_buff_seq=self.next_buff_seq.checked_add(1).ok_or("buff sequence overflow")?;
-                    let info=b.details.as_mut().ok_or("missing Pianist stacking metadata")?;
-                    let max=info["maxStacks"].as_f64().ok_or("missing Pianist stack cap")?.max(cap);
-                    b.stacks=(b.stacks+1.0).min(max);
-                    info["maxStacks"]=json!(max);b.time_left=None;b.duration=None;b.mods=json!({"atkPct":per});
+            if damage_type == "element"
+                && !hook.once
+                && matches!(
+                    hook.rule,
+                    Rule::DamageFilter {
+                        filter: super::DamageFilter::EnemyAbility,
+                        ..
+                    }
+                )
+            {
+                continue;
+            }
+            if let Rule::PianistStacks {
+                skill,
+                key,
+                per,
+                cap,
+            } = &hook.rule
+            {
+                let u = &self.units[target];
+                if hook.once {
+                    return Err("one-shot Pianist talent".into());
+                }
+                if hook.owner != Some(u.id)
+                    || !u.skill_active
+                    || u.skill.as_ref().is_none_or(|s| s["id"] != skill.as_str())
+                    || self.units[source].side != "enemy"
+                    || damage_type == "element"
+                    || amount <= 0.
+                    || *per <= 0.
+                    || !u.alive
+                {
+                    continue;
+                }
+                let (key, per, cap) = (key.clone(), *per, *cap);
+                let u = &mut self.units[target];
+                if let Some(b) = u.buffs.iter_mut().find(|b| b.key == key) {
+                    self.next_buff_seq = self
+                        .next_buff_seq
+                        .checked_add(1)
+                        .ok_or("buff sequence overflow")?;
+                    let info = b
+                        .details
+                        .as_mut()
+                        .ok_or("missing Pianist stacking metadata")?;
+                    let max = info["maxStacks"]
+                        .as_f64()
+                        .ok_or("missing Pianist stack cap")?
+                        .max(cap);
+                    b.stacks = (b.stacks + 1.0).min(max);
+                    info["maxStacks"] = json!(max);
+                    b.time_left = None;
+                    b.duration = None;
+                    b.mods = json!({"atkPct":per});
                     u.invalidate_stats();
-                }else{
-                    self.indefinite_buff(target,&key,json!({"atkPct":per}),false)?;
-                    let info=self.units[target].buffs.iter_mut().find(|b|b.key==key).unwrap().details.as_mut().unwrap();
-                    info["refresh"]=json!("stack");info["maxStacks"]=json!(cap);
+                } else {
+                    self.indefinite_buff(target, &key, json!({"atkPct":per}), false)?;
+                    let info = self.units[target]
+                        .buffs
+                        .iter_mut()
+                        .find(|b| b.key == key)
+                        .unwrap()
+                        .details
+                        .as_mut()
+                        .unwrap();
+                    info["refresh"] = json!("stack");
+                    info["maxStacks"] = json!(cap);
                 }
                 continue;
             }
-            if let Rule::AfterHit{effect}=&hook.rule {
-                if hook.once{return Err("one-shot damaged registration".into());}
-                self.apply_after_hit(hook.owner,source,target,damage_type,origin,&effect.clone(),observe)?;
+            if let Rule::AfterHit { effect } = &hook.rule {
+                if hook.once {
+                    return Err("one-shot damaged registration".into());
+                }
+                self.apply_after_hit(
+                    hook.owner,
+                    source,
+                    target,
+                    super::strike::DamageKind {
+                        ty: damage_type,
+                        origin,
+                    },
+                    &effect.clone(),
+                    observe,
+                )?;
                 continue;
             }
-            if matches!(hook.rule,Rule::DamageFilter{filter:super::DamageFilter::EnemyAbility,..}) && !hook.once && ordinary_attack
-                && self.units[source].enemy_ability["list"][0]["dealt"]["$callback"]==super::reborn::DEALT && self.units[target].side=="ally" {
-                self.reborn_dealt(source,target)?;
+            if matches!(
+                hook.rule,
+                Rule::DamageFilter {
+                    filter: super::DamageFilter::EnemyAbility,
+                    ..
+                }
+            ) && !hook.once
+                && ordinary_attack
+                && self.units[source].enemy_ability["list"][0]["dealt"]["$callback"]
+                    == super::reborn::DEALT
+                && self.units[target].side == "ally"
+            {
+                self.reborn_dealt(source, target)?;
                 continue;
             }
-            if matches!(hook.rule,Rule::DamageFilter{filter:super::DamageFilter::EnemyAbility,..}) && !hook.once && ordinary_attack
-                && self.units[source].enemy_ability["list"][0]["tick"]["$callback"]==super::gun::TICK && self.units[target].side=="ally" {
-                self.gun_erosion(source,target)?;
+            if matches!(
+                hook.rule,
+                Rule::DamageFilter {
+                    filter: super::DamageFilter::EnemyAbility,
+                    ..
+                }
+            ) && !hook.once
+                && ordinary_attack
+                && self.units[source].enemy_ability["list"][0]["tick"]["$callback"]
+                    == super::gun::TICK
+                && self.units[target].side == "ally"
+            {
+                self.gun_erosion(source, target)?;
                 continue;
             }
-            if matches!(hook.rule,Rule::DamageFilter{filter:super::DamageFilter::EnemyAbility,..}) && !ordinary_attack && !hook.once &&
-                (self.units[target].side!="enemy" || no_enemy_callback(&self.units[target],"taken")) {
+            if matches!(
+                hook.rule,
+                Rule::DamageFilter {
+                    filter: super::DamageFilter::EnemyAbility,
+                    ..
+                }
+            ) && !ordinary_attack
+                && !hook.once
+                && (self.units[target].side != "enemy"
+                    || no_enemy_callback(&self.units[target], "taken"))
+            {
                 continue;
             }
             if matches!(
@@ -150,7 +253,7 @@ impl Field {
         duration: f64,
         resisted: bool,
     ) -> Result<bool> {
-        self.enemy_status_with_value(source, j, key, duration, resisted, None, None)
+        self.enemy_status_with_value(source, j, key, duration, resisted, StatusPayload::Plain)
     }
 
     pub(super) fn enemy_status_with_value(
@@ -160,9 +263,13 @@ impl Field {
         key: &str,
         mut duration: f64,
         resisted: bool,
-        value: Option<f64>,
-        point: Option<[i32; 2]>,
+        payload: StatusPayload,
     ) -> Result<bool> {
+        let (value, point) = match payload {
+            StatusPayload::Plain => (None, None),
+            StatusPayload::Strength(v) => (Some(v), None),
+            StatusPayload::Attract(p) => (None, Some(p)),
+        };
         let enemy_source = source.is_some_and(|i| self.units[i].side != self.units[j].side);
         let source_id = source.map(|i| self.units[i].id);
         let t = &mut self.units[j];
@@ -202,7 +309,7 @@ impl Field {
             .any(|v| {
                 v == if key == "tremble" {
                     "feared"
-                } else if key == "stun" || key=="silence" {
+                } else if key == "stun" || key == "silence" {
                     key
                 } else {
                     "frozen"
@@ -294,8 +401,15 @@ impl Field {
             .buffs
             .iter()
             .any(|b| b.status.as_deref().unwrap_or(&b.key) == key);
-        if matches!(key,"fragile"|"resist") {
-            self.valued_status(j, key, source_id, duration, value.unwrap_or(if key=="resist"{0.5}else{0.3}), entered)?;
+        if matches!(key, "fragile" | "resist") {
+            self.valued_status(
+                j,
+                key,
+                source_id,
+                duration,
+                value.unwrap_or(if key == "resist" { 0.5 } else { 0.3 }),
+                entered,
+            )?;
         } else if let Some(index) = t.buffs.iter().position(|b| b.key == key) {
             self.next_buff_seq = self
                 .next_buff_seq
@@ -343,8 +457,10 @@ impl Field {
                 return Err("one-shot statusApplied".into());
             }
             match &h.rule {
-                Rule::Unknown{symbol} if symbol=="e3c59747ff09a756067ec4e3d84927c127f13c03e8329694146b6d062f2ecee3"
-                    && (key!="stealth" || self.units[j].side!="enemy")=>{},
+                Rule::Unknown { symbol }
+                    if symbol
+                        == "e3c59747ff09a756067ec4e3d84927c127f13c03e8329694146b6d062f2ecee3"
+                        && (key != "stealth" || self.units[j].side != "enemy") => {}
                 Rule::Unknown { symbol }
                     if symbol
                         == "b536a2ccbba9057f3182d8024bccf9eae5a8e5bd619e51096bbf225df4b46962"
@@ -362,18 +478,31 @@ impl Field {
         Ok(true)
     }
 
-    pub(super) fn resist_decay(&mut self, i:usize) -> Result<()> {
-        let u=&mut self.units[i];
-        let Some(n)=u.buffs.iter().position(|b|b.key=="palsy") else{return Ok(());};
-        u.buffs[n].stacks-=1.;
-        if u.buffs[n].stacks>0.{u.invalidate_stats();return Ok(());}
-        let b=u.buffs.remove(n);
+    pub(super) fn resist_decay(&mut self, i: usize) -> Result<()> {
+        let u = &mut self.units[i];
+        let Some(n) = u.buffs.iter().position(|b| b.key == "palsy") else {
+            return Ok(());
+        };
+        u.buffs[n].stacks -= 1.;
+        if u.buffs[n].stacks > 0. {
+            u.invalidate_stats();
+            return Ok(());
+        }
+        let b = u.buffs.remove(n);
         u.invalidate_stats();
-        let key=b.status.as_ref().unwrap_or(&b.key);
-        let id=u.id;
-        let visible=(b.visible || b.status.is_some()) && !u.buffs.iter().any(|x|x.status.as_ref().unwrap_or(&x.key)==key);
-        if visible{self.event(json!(["status",id,key,0]));}
-        if let Some(callback)=b.on_remove{return Err(format!("palsy.onRemove {callback}"));}
+        let key = b.status.as_ref().unwrap_or(&b.key);
+        let id = u.id;
+        let visible = (b.visible || b.status.is_some())
+            && !u
+                .buffs
+                .iter()
+                .any(|x| x.status.as_ref().unwrap_or(&x.key) == key);
+        if visible {
+            self.event(json!(["status", id, key, 0]));
+        }
+        if let Some(callback) = b.on_remove {
+            return Err(format!("palsy.onRemove {callback}"));
+        }
         Ok(())
     }
 
@@ -431,7 +560,11 @@ impl Field {
             key,
             duration,
             source,
-            if key=="resist"{Value::Null}else{json!({"dmgTakenMul":1.0+value})},
+            if key == "resist" {
+                Value::Null
+            } else {
+                json!({"dmgTakenMul":1.0+value})
+            },
         )?;
         let b = self.units[j]
             .buffs
@@ -440,8 +573,14 @@ impl Field {
             .unwrap();
         b.visible = true;
         b.status = Some(key.into());
-        if !duration.is_finite(){b.duration=None;b.time_left=None;}
-        if key=="resist" {b.interval=5.;b.on_tick=Some(RESIST_DECAY.into());}
+        if !duration.is_finite() {
+            b.duration = None;
+            b.time_left = None;
+        }
+        if key == "resist" {
+            b.interval = 5.;
+            b.on_tick = Some(RESIST_DECAY.into());
+        }
         b.data = Some(json!({"value":value,"tail":null}));
         // replace() already installed a fresh descriptor with refresh = "replace".
         b.on_expire = Some(VALUED_EXPIRE.into());

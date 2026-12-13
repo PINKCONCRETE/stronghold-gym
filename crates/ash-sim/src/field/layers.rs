@@ -159,10 +159,10 @@ impl Field {
         if registrations.next().is_some() {
             return Err("ambiguous layer refresh registration".into());
         }
-        if matches!(scope,"bond"|"core") {
+        if matches!(scope, "bond" | "core") {
             let (pid, bond) = key.split_once('|').ok_or("invalid bond refresh key")?;
             for r in readers.iter().filter(|r| r["target"] == key) {
-                if r["effect"]=="kazimierz" && bond=="kazimierzShip" {
+                if r["effect"] == "kazimierz" && bond == "kazimierzShip" {
                     self.refresh_kazimierz(pid)?;
                     continue;
                 }

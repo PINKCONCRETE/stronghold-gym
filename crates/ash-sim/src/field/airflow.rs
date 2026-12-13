@@ -112,7 +112,9 @@ pub(super) struct TerrainMemory {
     changes: u8,
 }
 impl Default for TerrainMemory {
-    fn default() -> Self { Self::from(Value::Null) }
+    fn default() -> Self {
+        Self::from(Value::Null)
+    }
 }
 impl From<Value> for TerrainMemory {
     fn from(raw: Value) -> Self {

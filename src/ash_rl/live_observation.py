@@ -26,7 +26,8 @@ VISIBILITY = json.loads(
 
 def missing_wire_fields(state: StrongholdState) -> list[str]:
     return sorted(
-        name for name in VISIBILITY["fields"]
+        name
+        for name in VISIBILITY["fields"]
         if name in StrongholdState.model_fields
         and (name not in state.model_fields_set or getattr(state, name) is None)
         and (name != "boss_side" or state.is_boss_round or state.round_index >= 14)
@@ -220,8 +221,10 @@ class LivePosition:
         golden = unit.is_golden or entity.record.get("isGolden", False)
         return bool(rec.get("buffs")) and all(
             buff["key"] in VISIBILITY["equip_consumes"]
-            or (buff["key"] in {"use_equip_upgrade_char", "equip_round_start_upgrade_char"}
-                and not golden)
+            or (
+                buff["key"] in {"use_equip_upgrade_char", "equip_round_start_upgrade_char"}
+                and not golden
+            )
             for buff in rec["buffs"]
         )
 
@@ -590,7 +593,8 @@ def _shared(frame: Frame, pos: LivePosition, tactical: bool) -> None:
     if tactical:
         g[4:7] = [s.phase == "strategy_select", s.phase == "adaptation_draft", s.phase == "prep"]
         g[7] = (
-            VISIBILITY["unknown_boss_side"] if pos.boss_round and s.boss_side is None
+            VISIBILITY["unknown_boss_side"]
+            if pos.boss_round and s.boss_side is None
             else float(s.boss_side == "R")
         )
         g[8] = alive
@@ -680,7 +684,10 @@ def encode_tactical(
             if s.phase == "prep" and not s.has_popup:
                 frame["choice_ids"][-1], frame["choice_mask"][-1] = entity.vocab_id, 1
                 frame["choice_tokens"][-1, [0, 10, 11, 18]] = [
-                    1, slot.cost / 10, (entity.tier or 1) / 6, tac.TACTICAL_EXTRA_SHOP in moves
+                    1,
+                    slot.cost / 10,
+                    (entity.tier or 1) / 6,
+                    tac.TACTICAL_EXTRA_SHOP in moves,
                 ]
             continue
         equip = slot.is_equipment or entity.kind == "equipment"

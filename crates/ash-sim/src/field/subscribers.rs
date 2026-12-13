@@ -138,12 +138,17 @@ impl Field {
                     self.swim_tick(i, interval)?;
                     continue;
                 }
-                Clock::Infection { interval, silenceable } => {
+                Clock::Infection {
+                    interval,
+                    silenceable,
+                } => {
                     if !silenceable || !u.flag("silence") {
                         let pos = u.position;
                         let board = self.board.as_ref().unwrap();
                         u.enemy_ability.advance_infection(self.dt, interval, || {
-                            if tile(pos[0], pos[1]).is_some_and(|k| board.layers[k as usize] & 16 != 0) {
+                            if tile(pos[0], pos[1])
+                                .is_some_and(|k| board.layers[k as usize] & 16 != 0)
+                            {
                                 return Err(format!("entity {}: due infection ability", u.id));
                             }
                             Ok(())
@@ -177,8 +182,8 @@ impl Field {
                 continue;
             }
             if u.enemy_ability["list"][0]["tick"]["$callback"] == super::reborn::TICK {
-                let blocker=u.act().blocked_by;
-                self.sync_reborn_blocker(i,blocker)?;
+                let blocker = u.act().blocked_by;
+                self.sync_reborn_blocker(i, blocker)?;
                 continue;
             }
             let silence = u.flag("silence");
@@ -196,13 +201,12 @@ impl Field {
                     }
                     let acc = super::ability_clock::advance(previous, self.dt, iv, || {
                         match ab["tick"]["$callback"].as_str() {
-                            Some(super::ability_clock::INFECTION_TICK) if !infection && ab["on"] != true => Ok(()),
-                            _ => {
-                                return Err(format!(
-                                    "entity {}: due ability tick {}",
-                                    u.id, ab["tick"]
-                                ));
+                            Some(super::ability_clock::INFECTION_TICK)
+                                if !infection && ab["on"] != true =>
+                            {
+                                Ok(())
                             }
+                            _ => Err(format!("entity {}: due ability tick {}", u.id, ab["tick"])),
                         }
                     })?;
                     super::write_slot(ab, "_acc", acc);
@@ -293,7 +297,10 @@ impl Field {
         let cold = extra["snowS2"]["cold"].as_f64().unwrap_or(0.0);
         let dot = extra["snowS2"]["dot"].as_f64().unwrap_or(0.0);
         let epoch = u.snow_epoch;
-        let SnowTiles { mut layers, mut last } = match u.snow_cache.take() {
+        let SnowTiles {
+            mut layers,
+            mut last,
+        } = match u.snow_cache.take() {
             Some(cached) => cached,
             None => SnowTiles {
                 layers: Vec::deserialize(&state["snow"]).map_err(|e| e.to_string())?,
@@ -475,8 +482,7 @@ impl Field {
                 if d <= 1e-6 {
                     mul = held
                 } else {
-                    let dot = (dx * f.fx.ok_or("airflow fx")?
-                        + dy * f.fy.ok_or("airflow fy")?) / d;
+                    let dot = (dx * f.fx.ok_or("airflow fx")? + dy * f.fy.ok_or("airflow fy")?) / d;
                     mul = f.speed(dot);
                 }
             }
@@ -595,10 +601,12 @@ impl Field {
         for id in &self.pursuit_targets {
             let enemy = &self.units[self.index[id]];
             let reaches = if enemy.has_body_rect {
-                super::selection::BodyRect::from_unit(enemy,&self.spawn_config.defs)?.distance(pos)<=radius+EPS
+                super::selection::BodyRect::from_unit(enemy, &self.spawn_config.defs)?.distance(pos)
+                    <= radius + EPS
             } else {
-                let dx=pos[0]-enemy.position[0];let dy=pos[1]-enemy.position[1];
-                (dx*dx+dy*dy).sqrt()<=radius+0.1+EPS
+                let dx = pos[0] - enemy.position[0];
+                let dy = pos[1] - enemy.position[1];
+                (dx * dx + dy * dy).sqrt() <= radius + 0.1 + EPS
             };
             if reaches {
                 clear_route(&mut self.units[i].extras.as_mut().unwrap()["memory"]);
@@ -621,10 +629,16 @@ impl Field {
             for (n, h) in list.iter().enumerate() {
                 let owner = h.owner.map(|id| self.lookup(id)).transpose()?;
                 match (&h.rule, owner) {
-                    (Rule::ConditionalStat(rule), Some(i)) if !h.once => self.check_stat_condition(i,rule)?,
-                    (Rule::InjuryAura(aura), Some(i)) if !h.once => self.sync_injury_aura(i,aura,None)?,
-                    (Rule::WeightlessAura{key,ratio},Some(i)) if !h.once => self.weightless_aura(i,key,*ratio)?,
-                    (Rule::SandScan{player},None) if !h.once => self.scan_sand(player)?,
+                    (Rule::ConditionalStat(rule), Some(i)) if !h.once => {
+                        self.check_stat_condition(i, rule)?
+                    }
+                    (Rule::InjuryAura(aura), Some(i)) if !h.once => {
+                        self.sync_injury_aura(i, aura, None)?
+                    }
+                    (Rule::WeightlessAura { key, ratio }, Some(i)) if !h.once => {
+                        self.weightless_aura(i, key, *ratio)?
+                    }
+                    (Rule::SandScan { player }, None) if !h.once => self.scan_sand(player)?,
                     (Rule::AbilityClock, None) => self.ability_clock()?,
                     (Rule::AreaLayers, Some(i)) => self.layer_tick(i)?,
                     (Rule::TerrainTick, None) => self.terrain_tick()?,
@@ -664,7 +678,9 @@ impl Field {
                             == "1d81f69d8323969f32efa9aa1ab6cd8fba901bd67f8c47d1779b1f6ce594df8b" =>
                     {
                         let u = &mut self.units[i];
-                        if u.active() && !u.hidden { u.read_stats()?; }
+                        if u.active() && !u.hidden {
+                            u.read_stats()?;
+                        }
                         if u.active()
                             && !u.hidden
                             && !u.stunned()

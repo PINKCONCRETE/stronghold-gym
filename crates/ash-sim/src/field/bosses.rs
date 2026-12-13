@@ -95,12 +95,18 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn boss_targets(&mut self, i: usize, area: bool, column: Option<i32>, radius: Option<f64>) -> Result<Vec<usize>> {
+    pub(super) fn boss_targets(
+        &mut self,
+        i: usize,
+        area: bool,
+        column: Option<i32>,
+        radius: Option<f64>,
+    ) -> Result<Vec<usize>> {
         let u = &self.units[i];
         let flies =
             u.flag("levitate") || (!u.flag("groundbind") && (u.act().fly || u.flag("float")));
         let blocker = u.act().blocked_by;
-        let [x,y]=u.position;
+        let [x, y] = u.position;
         let mut candidates = Vec::new();
         for &id in &self.allies {
             let j = self.index[&id];
@@ -108,7 +114,9 @@ impl Field {
             if !a.active()
                 || a.hidden
                 || a.kind == "device"
-                || radius.is_some_and(|r|(a.position[0]-x).powi(2)+(a.position[1]-y).powi(2)>r*r+super::EPS)
+                || radius.is_some_and(|r| {
+                    (a.position[0] - x).powi(2) + (a.position[1] - y).powi(2) > r * r + super::EPS
+                })
                 || column.is_some_and(|c| a.tile[1] != c)
             {
                 continue;
@@ -132,9 +140,9 @@ impl Field {
         }
         Ok(candidates)
     }
-    fn deer_targets(&mut self,i:usize,area:bool,column:Option<i32>)->Result<Vec<usize>>{
-        let mut candidates=self.boss_targets(i,area,column,None)?;
-        let blocker=self.units[i].act().blocked_by;
+    fn deer_targets(&mut self, i: usize, area: bool, column: Option<i32>) -> Result<Vec<usize>> {
+        let mut candidates = self.boss_targets(i, area, column, None)?;
+        let blocker = self.units[i].act().blocked_by;
         if !area {
             let priority = |j: usize| {
                 let a = &self.units[j];

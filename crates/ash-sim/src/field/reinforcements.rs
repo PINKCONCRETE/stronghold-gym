@@ -1,15 +1,18 @@
 use super::{Field, Result, Rule, Timer, js_round};
 use serde_json::{Value, json};
 
-pub(super) const PACK_DAMAGE: &str = "f1d7f750342be5bfed57b53f9ca1964e3333d34e4a03189fcd583698c6bfbfb3";
+pub(super) const PACK_DAMAGE: &str =
+    "f1d7f750342be5bfed57b53f9ca1964e3333d34e4a03189fcd583698c6bfbfb3";
 
 impl Field {
-    pub(super) fn pack_damage_scale(&self, actor:usize,target:usize)->f64 {
-        let e=self.units[actor].extras.as_ref().unwrap();
-        let wolf=e["trait"]["reinforcement"]["$entity"].as_u64();
-        if wolf.is_some() && self.units[target].act().blocked_by.map(u64::from)==wolf {
+    pub(super) fn pack_damage_scale(&self, actor: usize, target: usize) -> f64 {
+        let e = self.units[actor].extras.as_ref().unwrap();
+        let wolf = e["trait"]["reinforcement"]["$entity"].as_u64();
+        if wolf.is_some() && self.units[target].act().blocked_by.map(u64::from) == wolf {
             e["combat"]["reinforceScale"].as_f64().unwrap_or(1.5)
-        }else{1.0}
+        } else {
+            1.0
+        }
     }
 
     pub(super) fn tactician_deploy(
@@ -18,7 +21,7 @@ impl Field {
         rule: &Value,
         initial: bool,
         opening: Option<&Value>,
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let id = self.units[owner].id;
         let token = rule["token"]
@@ -105,7 +108,7 @@ impl Field {
         owner: usize,
         token: &str,
         opening: Option<&Value>,
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let u = &self.units[owner];
         if !u.active() {

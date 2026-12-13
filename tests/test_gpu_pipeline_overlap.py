@@ -125,9 +125,7 @@ def test_compute_batched_gae_gpu_matches_numpy_reference() -> None:
             device=dev,
         )
         assert adv.device.type == dev.type
-        np.testing.assert_allclose(
-            adv.cpu().numpy(), np.concatenate(ref_adv), rtol=1e-5, atol=1e-5
-        )
+        np.testing.assert_allclose(adv.cpu().numpy(), np.concatenate(ref_adv), rtol=1e-5, atol=1e-5)
         np.testing.assert_allclose(
             ret_c.cpu().numpy(), np.concatenate(ref_rc), rtol=1e-5, atol=1e-5
         )

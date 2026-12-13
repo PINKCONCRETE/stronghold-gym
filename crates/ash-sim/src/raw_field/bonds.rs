@@ -210,19 +210,37 @@ impl FieldCatalog {
                 let id = p["playerId"].as_str().ok_or("missing player ID")?;
                 let bb = &self.bonds["steadShip"]["params"];
                 let layers = number(&p["bonds"]["steadShip"], "layers", 0.).max(0.);
-                let hp = number(bb, "base_max_hp", 0.) + number(bb, "max_hp_per_stack", 0.) * layers;
+                let hp =
+                    number(bb, "base_max_hp", 0.) + number(bb, "max_hp_per_stack", 0.) * layers;
                 for i in 0..roster.units.len() {
                     if roster.units[i]["owner"] == id && roster.units[i]["kind"] == "op" {
-                        passive(roster, i, "bond:steadShip", if hp == 0. { json!({}) } else { json!({"hpPct":hp}) });
+                        passive(
+                            roster,
+                            i,
+                            "bond:steadShip",
+                            if hp == 0. {
+                                json!({})
+                            } else {
+                                json!({"hpPct":hp})
+                            },
+                        );
                     }
                 }
                 player_layers.push(format!("{id}|steadShip"));
             }
-            if tier(p,"indomShip")>0 {
-                let pid=p["playerId"].as_str().ok_or("missing player ID")?;
-                let bb=&self.bonds["indomShip"]["params"];
-                let ops:Vec<_>=roster.units.iter().filter(|u|u["kind"]=="op" && u["owner"]==pid).collect();
-                let ground:Vec<_>=ops.iter().filter(|u|self.operators[u["defId"].as_str().unwrap()]["ground"]==true).map(|u|&u["id"]).collect();
+            if tier(p, "indomShip") > 0 {
+                let pid = p["playerId"].as_str().ok_or("missing player ID")?;
+                let bb = &self.bonds["indomShip"]["params"];
+                let ops: Vec<_> = roster
+                    .units
+                    .iter()
+                    .filter(|u| u["kind"] == "op" && u["owner"] == pid)
+                    .collect();
+                let ground: Vec<_> = ops
+                    .iter()
+                    .filter(|u| self.operators[u["defId"].as_str().unwrap()]["ground"] == true)
+                    .map(|u| &u["id"])
+                    .collect();
                 indom.push(json!({"pid":pid,"ops":ops.iter().map(|u|&u["id"]).collect::<Vec<_>>(),"ground":ground,"tier":tier(p,"indomShip"),
                     "base":number(bb,"base_prob",0.),"per":number(bb,"prob_per_stack",0.),"sp":number(bb,"sp",0.),
                     "temporary":number(&p["tempLayers"],"indomShip",0.)}));
@@ -260,7 +278,12 @@ impl FieldCatalog {
             }
         }
         if !player_layers.is_empty() {
-            global(hooks, "bondLayersChanged", 0, json!({"kind":"layer_listener","scope":"player","targets":player_layers,"readers":[]}));
+            global(
+                hooks,
+                "bondLayersChanged",
+                0,
+                json!({"kind":"layer_listener","scope":"player","targets":player_layers,"readers":[]}),
+            );
         }
         if solo {
             global(
@@ -271,9 +294,19 @@ impl FieldCatalog {
             );
         }
         if !indom.is_empty() {
-            global(hooks,"death",10,json!({"kind":"indom_death","seats":indom}));
-            global(hooks,"dollSwap",0,json!({"kind":"indom_swap","seats":indom}));
-            global(hooks,"deploy",0,json!({"kind":"indom_deploy"}));
+            global(
+                hooks,
+                "death",
+                10,
+                json!({"kind":"indom_death","seats":indom}),
+            );
+            global(
+                hooks,
+                "dollSwap",
+                0,
+                json!({"kind":"indom_swap","seats":indom}),
+            );
+            global(hooks, "deploy", 0, json!({"kind":"indom_deploy"}));
         }
         Ok(Installed { hit, lethania })
     }

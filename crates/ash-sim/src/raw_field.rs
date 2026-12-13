@@ -78,7 +78,7 @@ fn rect(spec: &Value, kind: &str) -> Rect {
     full.filter(|r| {
         r.r0 >= 0 && r.r1 < 19 && r.c0 >= 0 && r.c1 < 21 && r.r0 <= r.r1 && r.c0 <= r.c1
     })
-    .unwrap_or_else(|| match kind {
+    .unwrap_or(match kind {
         "unite" => Rect {
             r0: 9,
             r1: 12,
@@ -106,8 +106,11 @@ impl FieldCatalog {
         static PINNED: OnceLock<Result<FieldCatalog>> = OnceLock::new();
         PINNED
             .get_or_init(|| {
-                let data: Self = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/field_catalog.json")))
-                    .map_err(|e| e.to_string())?;
+                let data: Self = serde_json::from_str(include_str!(concat!(
+                    env!("OUT_DIR"),
+                    "/field_catalog.json"
+                )))
+                .map_err(|e| e.to_string())?;
                 if data.revision != REVISION {
                     return Err("field catalog revision mismatch".into());
                 }
@@ -287,14 +290,20 @@ impl FieldCatalog {
             // Amiya applies a synchronous buff when the active-bond threshold is met.
             // Active bonds are rejected below until their complete rules are installed.
             let medic_band = band.is_some_and(|id| self.medic_variants.contains_key(id));
-            if let Some(b) = effects.and_then(|rows| rows.iter().find(|b| {
-                b["key"] != "act1autochess_band2_buff" && b["key"] != "act2autochess_band3_buff"
-                    && !(b["key"] == "auto_chess_change_map" && medic_band)
-            }))
-            {
+            if let Some(b) = effects.and_then(|rows| {
+                rows.iter().find(|b| {
+                    b["key"] != "act1autochess_band2_buff"
+                        && b["key"] != "act2autochess_band3_buff"
+                        && !(b["key"] == "auto_chess_change_map" && medic_band)
+                })
+            }) {
                 return Err(format!("raw band registration {}", b["key"]));
             }
-            for effect in effects.into_iter().flatten().filter(|b| b["key"] == "act2autochess_band3_buff") {
+            for effect in effects
+                .into_iter()
+                .flatten()
+                .filter(|b| b["key"] == "act2autochess_band3_buff")
+            {
                 let atk = effect["params"]["atk_per_cnt"].as_f64().unwrap_or(0.);
                 let hp = effect["params"]["max_hp_per_cnt"].as_f64().unwrap_or(0.);
                 if atk > 0. || hp > 0. {
@@ -308,7 +317,8 @@ impl FieldCatalog {
                     .get(key)
                     .ok_or_else(|| format!("unknown teammate band {key}"))?;
                 if !self.medic_variants.contains_key(key)
-                    && effects.iter().any(|b| b["key"] == "auto_chess_change_map") {
+                    && effects.iter().any(|b| b["key"] == "auto_chess_change_map")
+                {
                     return Err(format!("raw match band {key} map overrides"));
                 }
             }
@@ -440,7 +450,9 @@ impl FieldCatalog {
             }
         };
         if !after_bonds {
-            for rule in opening_bands {bonds::global(&mut domain_hooks, "battleStart", 0, rule);}
+            for rule in opening_bands {
+                bonds::global(&mut domain_hooks, "battleStart", 0, rule);
+            }
             self.install_map_medics(spec, stage, &roster, &mut domain_hooks)?;
         }
         let hooks = roster.take_registrations(domain_hooks);

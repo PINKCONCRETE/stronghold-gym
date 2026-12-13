@@ -183,6 +183,7 @@ def test_counterfactual_states(engine: LiveBridgeEngine) -> None:
     for y, x in tiles:
         assert x is not None and y is not None
         tile = known.terrain(9 * y + x)
+        assert tile is not None
         assert tile["buildable"] in {"ALL", "MELEE"} or tile.get("device") == "waterPlatform"
 
 

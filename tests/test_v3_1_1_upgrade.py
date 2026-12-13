@@ -230,9 +230,11 @@ def test_release_fingerprints() -> None:
         console.log(JSON.stringify(Object.fromEntries(VERSIONS.map(({id}) =>
             [id, buildContentSet({registry, version:id}).cs]))));
     """
-    assert json.loads(subprocess.check_output(
-        ["node", "--input-type=module", "-e", script], cwd=SP
-    )) == CONTENT_IDS
+    assert (
+        json.loads(subprocess.check_output(["node", "--input-type=module", "-e", script], cwd=SP))
+        == CONTENT_IDS
+    )
+
 
 @pytest.mark.parametrize("recorded", [None, "obsolete", CONTENT_IDS[LIVE]])
 def test_shard_rules_separate_from_layout(tmp_path: Path, recorded: str | None) -> None:

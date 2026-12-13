@@ -2,20 +2,20 @@
 //! No per-match data is loaded from an Oracle. Post-draft phases have separate rules.
 use crate::{
     data::REVISION,
-    rng::{derive_seed, Rng},
+    rng::{Rng, derive_seed},
     shop_pool::ShopPool,
     waves::{Schedule, WaveBook},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::OnceLock,
 };
-#[path = "opening_snapshot.rs"]
-mod snapshot;
 #[path = "opening_round.rs"]
 mod round;
+#[path = "opening_snapshot.rs"]
+mod snapshot;
 #[path = "opening_wire.rs"]
 mod wire;
 
@@ -60,9 +60,11 @@ impl OpeningBook {
         static PINNED: OnceLock<Result<OpeningBook, String>> = OnceLock::new();
         PINNED
             .get_or_init(|| {
-                let rules: StaticRules =
-                    serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/opening_catalog.json")))
-                        .map_err(|e| e.to_string())?;
+                let rules: StaticRules = serde_json::from_slice(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/opening_catalog.json"
+                )))
+                .map_err(|e| e.to_string())?;
                 if rules.revision != REVISION {
                     return Err("opening catalog revision mismatch".into());
                 }

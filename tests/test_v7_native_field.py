@@ -42,7 +42,9 @@ def field_binary() -> Path:
     )
 
 
-def test_archived_r13_native_prefix_and_strict_tick_gate(field_binary, tmp_path):
+def test_archived_r13_native_prefix_and_strict_tick_gate(
+    field_binary: Path, tmp_path: Path
+) -> None:
     result = subprocess.run(
         [
             sys.executable,
@@ -64,7 +66,7 @@ def test_archived_r13_native_prefix_and_strict_tick_gate(field_binary, tmp_path)
     assert buffs["entry"] == "buffs" and buffs["completed"]
 
 
-def test_buff_checkpoint_rejected_at_tick_entry(field_binary, tmp_path):
+def test_buff_checkpoint_rejected_at_tick_entry(field_binary: Path, tmp_path: Path) -> None:
     result = subprocess.run(
         [str(field_binary), "tick"],
         cwd=tmp_path,
@@ -79,7 +81,7 @@ def test_buff_checkpoint_rejected_at_tick_entry(field_binary, tmp_path):
 @pytest.mark.parametrize(
     "field", ["peak", "next", "alternate", "t1246", "t1252", "t1309", "t1326", "t1327", "stress"]
 )
-def test_real_complete_tick(field_binary, field, tmp_path):
+def test_real_complete_tick(field_binary: Path, field: str, tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
@@ -105,7 +107,7 @@ def test_real_complete_tick(field_binary, field, tmp_path):
             assert f"allyEnd[{token}]" in boundaries
 
 
-def test_live_continuation_and_one_frame_reproducer(field_binary, tmp_path):
+def test_live_continuation_and_one_frame_reproducer(field_binary: Path, tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
@@ -132,7 +134,7 @@ def test_live_continuation_and_one_frame_reproducer(field_binary, tmp_path):
         assert json.loads(one.stdout)["reason"] == longer["blocker"]
 
 
-def test_last_hundred_ticks_to_natural_settlement(field_binary, tmp_path):
+def test_last_hundred_ticks_to_natural_settlement(field_binary: Path, tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
@@ -157,7 +159,7 @@ def test_last_hundred_ticks_to_natural_settlement(field_binary, tmp_path):
     )
 
 
-def test_zero_chance_body_hit_still_consumes_the_drone_cold_draw(field_binary):
+def test_zero_chance_body_hit_still_consumes_the_drone_cold_draw(field_binary: Path) -> None:
     # The ordinary bolt hits 29 this frame, between independent drone attacks.
     with gzip.open(V71 / "peak/frames.jsonl.gz") as frames:
         state = json.loads(next(islice(frames, 1329 - 1201, None)))
@@ -174,7 +176,7 @@ def test_zero_chance_body_hit_still_consumes_the_drone_cold_draw(field_binary):
     assert frame["rng"] == (state["rng"] + 0x6D2B79F5) & 0xFFFFFFFF
 
 
-def test_unknown_tick_listener_stops_native_runtime(field_binary):
+def test_unknown_tick_listener_stops_native_runtime(field_binary: Path) -> None:
     checkpoint = json.loads(gzip.decompress((V71 / "peak/input.json.gz").read_bytes()))
     checkpoint["state"]["hooks"]["tick"].insert(
         0, {"owner": None, "once": False, "rule": {"kind": "unknown", "symbol": "unported"}}
@@ -186,7 +188,7 @@ def test_unknown_tick_listener_stops_native_runtime(field_binary):
     assert "unported" in json.loads(result.stdout)["reason"]
 
 
-def test_real_deaths_statuses_and_redeployments(field_binary):
+def test_real_deaths_statuses_and_redeployments(field_binary: Path) -> None:
     result = subprocess.run(
         [sys.executable, ROOT / "scripts/v7/check_lifecycle.py", "--bin", field_binary],
         capture_output=True,
@@ -201,7 +203,7 @@ def test_real_deaths_statuses_and_redeployments(field_binary):
 
 
 @pytest.mark.parametrize("name", ["r13-from-zero", "r13-unseen", "r13-variant", "r13-normal"])
-def test_prepared_native_battle_to_natural_settlement(field_binary, name):
+def test_prepared_native_battle_to_natural_settlement(field_binary: Path, name: str) -> None:
     case = ROOT / "research/v7/raw/v72" / name
     raw = gzip.decompress((case / "input.json.gz").read_bytes())
     before = json.loads(raw)["state"]
@@ -212,7 +214,7 @@ def test_prepared_native_battle_to_natural_settlement(field_binary, name):
     assert json.loads(result.stdout) == expected
 
 
-def test_boss_opening_through_leader_deployment(field_binary):
+def test_boss_opening_through_leader_deployment(field_binary: Path) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     case = json.loads(gzip.decompress((V71.parent / "v72/boss-opening.json.gz").read_bytes()))
@@ -228,8 +230,10 @@ def test_boss_opening_through_leader_deployment(field_binary):
         assert state_digest(row["state"]) == want["sha256"]
 
 
-@pytest.mark.parametrize("fixture", ["ordinary-tactician", "ordinary-deployment", "ordinary-first-tick"])
-def test_native_boss_deployments(field_binary, fixture):
+@pytest.mark.parametrize(
+    "fixture", ["ordinary-tactician", "ordinary-deployment", "ordinary-first-tick"]
+)
+def test_native_boss_deployments(field_binary: Path, fixture: str) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     case = V71.parent / "v73" / fixture
@@ -239,14 +243,14 @@ def test_native_boss_deployments(field_binary, fixture):
     assert run.returncode in (0, 2), run.stderr
     rows = run.stdout.splitlines()
     assert len(rows) >= len(expected)
-    for line, want in zip(rows[:len(expected)], expected, strict=True):
+    for line, want in zip(rows[: len(expected)], expected, strict=True):
         row = read_numbers(line)
         assert (row["at"], row.get("seq")) == (want["at"], want["seq"])
         assert state_digest(row["state"]) == want["sha256"]
 
 
 @pytest.mark.parametrize("case", ["ordinary-medics", "hidden-medics", "reserve-medics"])
-def test_map_medic_band_spawn_from_initial_state(field_binary, case):
+def test_map_medic_band_spawn_from_initial_state(field_binary: Path, case: str) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     data = V71.parent / "v73/map-medics"
@@ -255,14 +259,20 @@ def test_map_medic_band_spawn_from_initial_state(field_binary, case):
     run = subprocess.run([field_binary, "tick"], input=raw, capture_output=True)
     rows = run.stdout.splitlines()
     assert len(rows) >= len(expected["boundaries"])
-    for row, (stage, seq, digest) in zip(rows, expected["boundaries"]):
+    for row, (stage, seq, digest) in zip(rows, expected["boundaries"], strict=False):
         actual = read_numbers(row)
-        assert (actual["at"], actual.get("seq"), state_digest(actual["state"])) == (stage, seq, digest)
+        assert (actual["at"], actual.get("seq"), state_digest(actual["state"])) == (
+            stage,
+            seq,
+            digest,
+        )
         if stage == "start":
-            assert [[u["defId"], u["mapAggro"]] for u in actual["state"]["units"] if "mapAggro" in u] == expected["slots"]
+            assert [
+                [u["defId"], u["mapAggro"]] for u in actual["state"]["units"] if "mapAggro" in u
+            ] == expected["slots"]
 
 
-def test_opening_callbacks_and_pack_refresh(field_binary):
+def test_opening_callbacks_and_pack_refresh(field_binary: Path) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     data = V71.parent / "v73/opening-callbacks"
@@ -271,19 +281,27 @@ def test_opening_callbacks_and_pack_refresh(field_binary):
     run = subprocess.run([field_binary, "tick"], input=payload, capture_output=True)
     lines = run.stdout.splitlines()
     assert len(lines) >= len(expected), run.stderr
-    for line, (stage, seq, digest) in zip(lines, expected):
+    for line, (stage, seq, digest) in zip(lines, expected, strict=False):
         row = read_numbers(line)
         assert (row["at"], row.get("seq"), state_digest(row["state"])) == (stage, seq, digest)
 
     case = json.loads(gzip.decompress((data / "pack-refresh.json.gz").read_bytes()))
-    run = subprocess.run([field_binary, "callback", str(case["seq"])],
-                         input=json.dumps(case["input"]).encode(), capture_output=True, check=True)
+    run = subprocess.run(
+        [field_binary, "callback", str(case["seq"])],
+        input=json.dumps(case["input"]).encode(),
+        capture_output=True,
+        check=True,
+    )
     row = read_numbers(run.stdout)
-    assert (row["at"], row["seq"], state_digest(row["state"])) == ("return", case["seq"], case["expectedDigest"])
+    assert (row["at"], row["seq"], state_digest(row["state"])) == (
+        "return",
+        case["seq"],
+        case["expectedDigest"],
+    )
 
 
 @pytest.mark.parametrize("name", ["ordinary-gun", "gun-mirror", "gun-charge-yak"])
-def test_native_gun_opening_and_mechanics(field_binary, name):
+def test_native_gun_opening_and_mechanics(field_binary: Path, name: str) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     data = V71.parent / "v73/gun-rules"
@@ -297,40 +315,50 @@ def test_native_gun_opening_and_mechanics(field_binary, name):
         assert len(lines) >= len(hashes), run.stderr
     else:
         assert run.returncode == 0 and len(lines) == len(hashes), (run.stderr or run.stdout)[-400:]
-    for n, (line, expected) in enumerate(zip(lines, hashes), 1):
+    for n, (line, expected) in enumerate(zip(lines, hashes, strict=False), 1):
         row = read_numbers(line)
         if opening:
             assert [row["at"], row.get("seq"), state_digest(row["state"])] == expected
         else:
-            assert (row["at"], row["state"]["tick"], state_digest(row["state"])) == ("frame", n, expected)
+            assert (row["at"], row["state"]["tick"], state_digest(row["state"])) == (
+                "frame",
+                n,
+                expected,
+            )
 
 
 @pytest.mark.parametrize("scenario", ["lord-attack", "guarded-hit", "blaze-training"])
-def test_attack_profile_and_hit_registration(field_binary, scenario):
+def test_attack_profile_and_hit_registration(field_binary: Path, scenario: str) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     data = V71.parent / "v73" / scenario
     payload = gzip.decompress((data / "input.json.gz").read_bytes())
     hashes = json.loads(gzip.decompress((data / "frame-sha256.json.gz").read_bytes()))
-    run = subprocess.run([field_binary, "run", str(len(hashes))], input=payload, capture_output=True)
+    run = subprocess.run(
+        [field_binary, "run", str(len(hashes))], input=payload, capture_output=True
+    )
     assert run.returncode == 0, (run.stderr or run.stdout)[-500:]
     for line, digest in zip(run.stdout.splitlines(), hashes, strict=True):
         assert state_digest(read_numbers(line)["state"]) == digest
 
 
-def test_ordinary_coupled_opening(field_binary):
+def test_ordinary_coupled_opening(field_binary: Path) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     case = V71.parent / "v73/ordinary-coupled"
     hashes = json.loads((case / "sweep-sha256.json").read_bytes())
     payload = gzip.decompress((case / "input.json.gz").read_bytes())
-    result = subprocess.run([field_binary, "boss-run", str(len(hashes))], input=payload, capture_output=True, check=True)
-    for tick, (line, expected) in enumerate(zip(result.stdout.splitlines(), hashes, strict=True), 1):
+    result = subprocess.run(
+        [field_binary, "boss-run", str(len(hashes))], input=payload, capture_output=True, check=True
+    )
+    for tick, (line, expected) in enumerate(
+        zip(result.stdout.splitlines(), hashes, strict=True), 1
+    ):
         row = read_numbers(line)
         assert (row["at"], row["tick"], state_digest(row)) == ("sweep", tick, expected)
 
 
-def test_native_ordinary_boss_opening_and_continuation(field_binary):
+def test_native_ordinary_boss_opening_and_continuation(field_binary: Path) -> None:
     from scripts.v7.archive_rollout import read_numbers, state_digest
 
     case = V71.parent / "v73/ordinary-opening"
@@ -345,6 +373,7 @@ def test_native_ordinary_boss_opening_and_continuation(field_binary):
     with subprocess.Popen(
         [field_binary, "run", str(len(hashes))], stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as run:
+        assert run.stdin is not None and run.stdout is not None
         run.stdin.write(payload)
         run.stdin.close()
         for tick, (line, digest) in enumerate(zip(run.stdout, hashes, strict=True), 1):
@@ -354,7 +383,7 @@ def test_native_ordinary_boss_opening_and_continuation(field_binary):
         assert run.wait() == 0
 
 
-def test_extradition_on_due_callback_boundary(field_binary):
+def test_extradition_on_due_callback_boundary(field_binary: Path) -> None:
     from scripts.v7.check_field import first_difference
 
     case = json.loads(gzip.decompress((V71.parent / "v72/boss-extradition.json.gz").read_bytes()))

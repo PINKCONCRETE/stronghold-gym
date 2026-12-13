@@ -258,16 +258,18 @@ class LiveBridgeEngine:
     def _log_decision(self, event: str, state: StrongholdState, action: Action | None) -> None:
         _LOG.info(
             "%s",
-            json.dumps({
-                "event": event,
-                "policy_version": self.policy_version,
-                "surrogate_version": self.surrogate_version,
-                "policy_fallback": (self.policy is None) if event == "select_action" else None,
-                "surrogate_fallback": self.surrogate is None,
-                "ocr_missing_fields": state.ocr_missing_fields,
-                "missing_wire_fields": missing_wire_fields(state),
-                "action": asdict(action) if action else None,
-            }),
+            json.dumps(
+                {
+                    "event": event,
+                    "policy_version": self.policy_version,
+                    "surrogate_version": self.surrogate_version,
+                    "policy_fallback": (self.policy is None) if event == "select_action" else None,
+                    "surrogate_fallback": self.surrogate is None,
+                    "ocr_missing_fields": state.ocr_missing_fields,
+                    "missing_wire_fields": missing_wire_fields(state),
+                    "action": asdict(action) if action else None,
+                }
+            ),
         )
 
     def health(self) -> dict[str, Any]:

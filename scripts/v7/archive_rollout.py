@@ -6,27 +6,28 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 
-def js_integer(text):
+def js_integer(text: str) -> float:
     value = float(text)
     if len(text) > 15 and int(value) != int(text):
         raise ValueError(f"integer outside the exact binary64 domain: {text}")
     return value
 
 
-def read_numbers(raw):
+def read_numbers(raw: bytes | str) -> Any:
     return json.loads(raw, parse_int=js_integer)
 
 
-def state_digest(state):
+def state_digest(state: object) -> str:
     # Sorting object keys retains array order. Binary64 shortest-roundtrip formatting
     # retains signed zero. JSON booleans, strings and numbers remain distinct.
     payload = json.dumps(state, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
-def result_wire(value):
+def result_wire(value: object) -> object:
     if isinstance(value, list):
         return [result_wire(item) for item in value]
     if isinstance(value, dict):
@@ -36,7 +37,7 @@ def result_wire(value):
     return value
 
 
-def archive(source, destination):
+def archive(source: Path, destination: Path) -> None:
     start = json.loads(gzip.decompress((source / "input.json.gz").read_bytes()))["state"]["tick"]
     manifest = json.loads((source / "manifest.json").read_bytes())
     records = []

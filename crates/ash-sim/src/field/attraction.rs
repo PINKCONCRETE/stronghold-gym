@@ -48,15 +48,14 @@ impl Field {
                     goal = Some(tile)
                 }
             }
-            if goal.is_some()
+            if let Some(goal) = goal
                 && self.enemy_status_with_value(
                     Some(i),
                     j,
                     "attract",
                     duration,
                     false,
-                    None,
-                    goal,
+                    super::statuses::StatusPayload::Attract(goal),
                 )?
             {
                 n += 1

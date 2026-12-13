@@ -20,6 +20,8 @@
 | Pydantic | https://github.com/pydantic/pydantic | MIT | 跨模块状态、IR 与配置 Schema 强校验 |
 | PyTorch | https://github.com/pytorch/pytorch | BSD-3-Clause | 策略网络与多卡 DDP 训练框架 |
 
+Rust 原生环境使用 PyO3、Rayon、Serde 及可选的 mimalloc。库地址和许可见 [第三方说明](THIRD_PARTY_NOTICES.md)，实际版本见 [Cargo.lock](Cargo.lock)。
+
 ## 3. 游戏静态数据源与社区机制考据源
 
 | 来源 | 地址 / 组织 | 版权说明 | 用途 |

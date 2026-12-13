@@ -4,31 +4,50 @@ use serde_json::{Value, json};
 // detmath.powi uses split products so all chain lengths round identically to the frozen engine.
 pub(super) fn chain_falloff(base: f64, mut n: u64) -> f64 {
     fn product((a, al): (f64, f64), (b, bl): (f64, f64)) -> (f64, f64) {
-        let split = |x:f64| { let t = 134217729.0*x; let hi=t-(t-x); (hi,x-hi) };
+        let split = |x: f64| {
+            let t = 134217729.0 * x;
+            let hi = t - (t - x);
+            (hi, x - hi)
+        };
         let (ah, ar) = split(a);
         let (bh, br) = split(b);
-        let p = a*b;
-        let e = ((ah*bh-p)+ah*br+ar*bh)+ar*br+(a*bl+al*b);
-        let s=p+e;
-        (s,e-(s-p))
+        let p = a * b;
+        let e = ((ah * bh - p) + ah * br + ar * bh) + ar * br + (a * bl + al * b);
+        let s = p + e;
+        (s, e - (s - p))
     }
-    if base == 0.0 {return if n%2==1{base}else{0.0};}
-    let mut power=(base,0.0);
-    let mut result=(1.0,0.0);
-    while n>0 {
-        if n%2==1 {result=product(result,power);}
-        n/=2;
-        if n>0 {power=product(power,power);}
+    if base == 0.0 {
+        return if n % 2 == 1 { base } else { 0.0 };
     }
-    result.0+result.1
+    let mut power = (base, 0.0);
+    let mut result = (1.0, 0.0);
+    while n > 0 {
+        if n % 2 == 1 {
+            result = product(result, power);
+        }
+        n /= 2;
+        if n > 0 {
+            power = product(power, power);
+        }
+    }
+    result.0 + result.1
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(tag="effect",rename_all="snake_case",deny_unknown_fields)]
+#[serde(tag = "effect", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum HealTalent {
-    Shield{scale:f64,boost:f64,duration:f64},
-    SkillBoost{ratio:f64,boost:f64},
-    Sp{amount:f64},
+    Shield {
+        scale: f64,
+        boost: f64,
+        duration: f64,
+    },
+    SkillBoost {
+        ratio: f64,
+        boost: f64,
+    },
+    Sp {
+        amount: f64,
+    },
 }
 
 /// Static checks shared by repeated target scans. Replacing the combat
@@ -194,7 +213,11 @@ impl Field {
         }
         let p = &self.units[i].extras.as_ref().unwrap()["combat"];
         let h = &p["heal"];
-        let chain_count = h["count"].as_f64().filter(|v|*v != 0.0).unwrap_or(3.0).max(1.0);
+        let chain_count = h["count"]
+            .as_f64()
+            .filter(|v| *v != 0.0)
+            .unwrap_or(3.0)
+            .max(1.0);
         let falloff = h["falloff"].as_f64().unwrap_or(0.25);
         let scale = p["atkScale"].as_f64().unwrap_or(1.0) * p["healScale"].as_f64().unwrap_or(1.0);
         let vis = p["projectile"].as_str().unwrap_or("none").to_owned();
@@ -225,30 +248,56 @@ impl Field {
                 for n in 0..self.allies.len() {
                     let k = self.lookup(self.allies[n])?;
                     let u = &mut self.units[k];
-                    if !u.active() || u.hidden || u.kind=="device" || seen.contains(&k)
-                        || (u.tile[0]-tile[0]).abs()>1 || (u.tile[1]-tile[1]).abs()>1 { continue; }
+                    if !u.active()
+                        || u.hidden
+                        || u.kind == "device"
+                        || seen.contains(&k)
+                        || (u.tile[0] - tile[0]).abs() > 1
+                        || (u.tile[1] - tile[1]).abs() > 1
+                    {
+                        continue;
+                    }
                     if k != i {
                         u.read_stats()?;
-                        if u.flag("isolated") || u.flag("noHeal") || u.extras.as_ref().unwrap()["combat"]["noHeal"]==true {continue;}
+                        if u.flag("isolated")
+                            || u.flag("noHeal")
+                            || u.extras.as_ref().unwrap()["combat"]["noHeal"] == true
+                        {
+                            continue;
+                        }
                     }
                     if let Some(old) = best {
                         self.units[k].read_stats()?;
                         self.units[old].read_stats()?;
-                        let a=&self.units[k];
-                        let b=&self.units[old];
-                        let ratio=a.hp/a.cached_max.ok_or("missing chain target max HP")?;
-                        let old_ratio=b.hp/b.cached_max.ok_or("missing chain target max HP")?;
-                        if ratio >= old_ratio-1e-12 && ((ratio-old_ratio).abs()>1e-12 || a.aggro_order()<=b.aggro_order()) {continue;}
+                        let a = &self.units[k];
+                        let b = &self.units[old];
+                        let ratio = a.hp / a.cached_max.ok_or("missing chain target max HP")?;
+                        let old_ratio = b.hp / b.cached_max.ok_or("missing chain target max HP")?;
+                        if ratio >= old_ratio - 1e-12
+                            && ((ratio - old_ratio).abs() > 1e-12
+                                || a.aggro_order() <= b.aggro_order())
+                        {
+                            continue;
+                        }
                     }
-                    best=Some(k);
+                    best = Some(k);
                 }
-                let Some(k)=best else {break;};
+                let Some(k) = best else {
+                    break;
+                };
                 seen.push(k);
-                self.event(json!(["atk",self.units[previous].id,self.units[k].id,"chainHeal"]));
-                if self.record_events { observe("allyTarget",Some(self.units[previous].id.into()),self)?; }
+                self.event(json!([
+                    "atk",
+                    self.units[previous].id,
+                    self.units[k].id,
+                    "chainHeal"
+                ]));
+                if self.record_events {
+                    observe("allyTarget", Some(self.units[previous].id.into()), self)?;
+                }
                 self.units[k].read_stats()?;
-                self.apply_direct_heal(i,k,amount*chain_falloff(1.0-falloff,bounce))?;
-                previous=k;
+                self.apply_direct_heal(i, k, amount * chain_falloff(1.0 - falloff, bounce))?;
+                previous = k;
             }
         }
         if medic && gauge > 500.0 && bonus > 1.0 {
@@ -259,65 +308,114 @@ impl Field {
         Ok(())
     }
     pub(super) fn apply_direct_heal(&mut self, i: usize, j: usize, amount: f64) -> Result<()> {
-        self.apply_heal_visibility(i,j,amount,false)
+        self.apply_heal_visibility(i, j, amount, false)
     }
 
-    pub(super) fn apply_heal_visibility(&mut self,i:usize,j:usize,amount:f64,silent:bool)->Result<()> {
+    pub(super) fn apply_heal_visibility(
+        &mut self,
+        i: usize,
+        j: usize,
+        amount: f64,
+        silent: bool,
+    ) -> Result<()> {
         let target = self.units[j].id;
         if !self.units[j].flag("healFree") && !self.units[j].boss_pool {
             let mut amt = amount
                 * self.units[i].mul("healingDealtMul")?
                 * self.units[j].mul("healingTakenMul")?;
             if amt > 0.0 {
-                let count=self.hooks.get("heal").map_or(0,Vec::len);
+                let count = self.hooks.get("heal").map_or(0, Vec::len);
                 for n in 0..count {
-                    let h=&self.hooks["heal"][n];
-                    if let Rule::HealTalent(talent)=h.rule {
-                        if h.once{return Err("one-shot heal talent".into());}
-                        if h.owner==Some(self.units[i].id){
+                    let h = &self.hooks["heal"][n];
+                    if let Rule::HealTalent(talent) = h.rule {
+                        if h.once {
+                            return Err("one-shot heal talent".into());
+                        }
+                        if h.owner == Some(self.units[i].id) {
                             match talent {
-                                HealTalent::Shield{scale,boost,duration}=>{
-                                    let skill=self.units[i].skill_active && self.units[i].skill.as_ref().is_some_and(|s|s["pending"]==true);
+                                HealTalent::Shield {
+                                    scale,
+                                    boost,
+                                    duration,
+                                } => {
+                                    let skill = self.units[i].skill_active
+                                        && self.units[i]
+                                            .skill
+                                            .as_ref()
+                                            .is_some_and(|s| s["pending"] == true);
                                     self.units[i].read_stats()?;
-                                    let shield=self.units[i].attack()?*scale*(if skill{boost}else{1.});
-                                    let key="papyrs:shield";
-                                    let prior=self.units[j].buffs.iter().any(|b|b.status.as_deref().unwrap_or(&b.key)==key);
-                                    self.replace(j,key,duration,Some(self.units[i].id),Value::Null)?;
-                                    let buff=self.units[j].buffs.iter_mut().find(|b|b.key==key).unwrap();
-                                    buff.visible=true;
-                                    let details=buff.details.as_mut().ok_or("missing heal shield details")?;
-                                    details["shield"]=json!(shield);details["tags"]=json!(["talent"]);
-                                    if !prior {self.event(json!(["status",target,key,1]));}
-                                }
-                                HealTalent::SkillBoost{ratio,boost}=>{
-                                    if self.units[i].skill_active && boost!=1. && ratio>0. {
-                                        let max=self.units[j].cached_max.ok_or("missing max HP for skill heal")?;
-                                        if self.units[j].hp/max < ratio-super::EPS {amt*=boost;}
+                                    let shield = self.units[i].attack()?
+                                        * scale
+                                        * (if skill { boost } else { 1. });
+                                    let key = "papyrs:shield";
+                                    let prior = self.units[j]
+                                        .buffs
+                                        .iter()
+                                        .any(|b| b.status.as_deref().unwrap_or(&b.key) == key);
+                                    self.replace(
+                                        j,
+                                        key,
+                                        duration,
+                                        Some(self.units[i].id),
+                                        Value::Null,
+                                    )?;
+                                    let buff = self.units[j]
+                                        .buffs
+                                        .iter_mut()
+                                        .find(|b| b.key == key)
+                                        .unwrap();
+                                    buff.visible = true;
+                                    let details = buff
+                                        .details
+                                        .as_mut()
+                                        .ok_or("missing heal shield details")?;
+                                    details["shield"] = json!(shield);
+                                    details["tags"] = json!(["talent"]);
+                                    if !prior {
+                                        self.event(json!(["status", target, key, 1]));
                                     }
                                 }
-                                HealTalent::Sp{amount}=>{
-                                    if self.units[j].kind!="device" && self.units[j].skill.as_ref().is_some_and(|s|s["noSkill"]!=true){
-                                        self.gain_sp(j,amount,"talent",false)?;
+                                HealTalent::SkillBoost { ratio, boost } => {
+                                    if self.units[i].skill_active && boost != 1. && ratio > 0. {
+                                        let max = self.units[j]
+                                            .cached_max
+                                            .ok_or("missing max HP for skill heal")?;
+                                        if self.units[j].hp / max < ratio - super::EPS {
+                                            amt *= boost;
+                                        }
+                                    }
+                                }
+                                HealTalent::Sp { amount } => {
+                                    if self.units[j].kind != "device"
+                                        && self.units[j]
+                                            .skill
+                                            .as_ref()
+                                            .is_some_and(|s| s["noSkill"] != true)
+                                    {
+                                        self.gain_sp(j, amount, "talent", false)?;
                                     }
                                 }
                             }
                         }
                         continue;
                     }
-                        if !h.once && h.owner.is_some() && h.owner != Some(self.units[i].id)
-                            && matches!(&h.rule,Rule::Unknown{symbol}|Rule::ExceptRegen{symbol} if matches!(symbol.as_str(),
+                    if !h.once
+                        && h.owner.is_some()
+                        && h.owner != Some(self.units[i].id)
+                        && matches!(&h.rule,Rule::Unknown{symbol}|Rule::ExceptRegen{symbol} if matches!(symbol.as_str(),
                                 "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7" |
                                 "b4eea2745549fc67a66e42cc46a8424b90cf305a3c204fe173f4806f8918ba91" |
                                 "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545" |
-                                "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e")) {
-                            continue;
-                        }
-                        if !matches!(&h.rule,Rule::ExceptRegen{symbol} if symbol=="c61026be3fe8a3c5266d21ca7c003d143abc20ecfac54a4dcc704dce800cf479")
-                            || h.once
-                            || self.units[j].buffs.iter().any(|b| b.key == "ab:bleed")
-                        {
-                            return Err(format!("heal hook on {target}"));
-                        }
+                                "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e"))
+                    {
+                        continue;
+                    }
+                    if !matches!(&h.rule,Rule::ExceptRegen{symbol} if symbol=="c61026be3fe8a3c5266d21ca7c003d143abc20ecfac54a4dcc704dce800cf479")
+                        || h.once
+                        || self.units[j].buffs.iter().any(|b| b.key == "ab:bleed")
+                    {
+                        return Err(format!("heal hook on {target}"));
+                    }
                 }
                 self.units[j].read_stats()?;
                 let a = &mut self.units[j];

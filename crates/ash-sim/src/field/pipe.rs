@@ -224,10 +224,17 @@ impl Field {
             self.event(json!(["fx","explode",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"r":1.6,"kind":"echoPulse"}]));
             for j in self.boss_targets(t, true, None, Some(1.6))? {
                 if power * scale > 0.0 && self.units[j].alive {
-                    self.hit_damage(t,j,"arts",power*scale,super::strike::HitOrigin::EnemyAbility,&mut |_,_,_| Ok(()))?;
+                    self.hit_damage(
+                        t,
+                        j,
+                        "arts",
+                        power * scale,
+                        super::strike::HitOrigin::EnemyAbility,
+                        &mut |_, _, _| Ok(()),
+                    )?;
                 }
                 if power * ep > 0.0 && self.units[j].alive {
-                    self.element_hit(t,j,"apoptosis",power*ep)?;
+                    self.element_hit(t, j, "apoptosis", power * ep)?;
                 }
             }
             let a = &mut self.units[t].enemy_ability;

@@ -1,7 +1,7 @@
 //! Prisoner charges are spent before damage. The first heavy prisoner to break free
 //! liberates the prisoners already on the field, in enemy insertion order.
-use super::{js_round, Field, Result};
-use serde_json::{json, Value};
+use super::{Field, Result, js_round};
+use serde_json::{Value, json};
 
 pub(super) const FACTORY: &str = "3b8aac20f12545fcc760b4f47e154788e8f2920ff652d3278f7a8594c9481c4c";
 pub(super) const BEFORE: &str = "12e6eaf3b73479734d7f7b18d18da5b05fd6e2f7dc98ff3c343a7d0b806f19f5";

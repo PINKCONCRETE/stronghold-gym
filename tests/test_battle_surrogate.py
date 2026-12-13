@@ -43,9 +43,7 @@ def test_surrogate_collect_train_and_predict_e2e(tmp_path: Path) -> None:
     assert col_summary.perturbed_samples > 0
     assert col_summary.sim_errors == 0
 
-    obs_raw = np.fromfile(data_dir / "obs_bin.u8", dtype=np.uint8).reshape(
-        -1, SURROGATE_BIN_BYTES
-    )
+    obs_raw = np.fromfile(data_dir / "obs_bin.u8", dtype=np.uint8).reshape(-1, SURROGATE_BIN_BYTES)
     targets = np.fromfile(data_dir / "targets.f32", dtype=np.float32).reshape(
         -1, SURROGATE_TARGET_DIM
     )

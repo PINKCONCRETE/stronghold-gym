@@ -203,8 +203,10 @@ class BattleSurrogateNet(nn.Module):
 
         t_id_emb = self.entity_emb(obs["tile_ids"])
         t_tok = self.tile_proj(torch.cat([obs["tile_tokens"], t_id_emb], dim=-1))
-        t_tok = t_tok + self.tile_pos_emb + self.type_emb(
-            torch.ones((1, 1), dtype=torch.long, device=device)
+        t_tok = (
+            t_tok
+            + self.tile_pos_emb
+            + self.type_emb(torch.ones((1, 1), dtype=torch.long, device=device))
         )
 
         u_id_emb = self.entity_emb(obs["board_ids"])
@@ -386,7 +388,9 @@ class SurrogateTrainSummary:
 
 
 def _load_surrogate_shards(
-    data_dirs: tuple[Path, ...], *, allow_legacy: bool = False,
+    data_dirs: tuple[Path, ...],
+    *,
+    allow_legacy: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.int32]]:
     obs_list: list[NDArray[np.uint8]] = []
     tgt_list: list[NDArray[np.float32]] = []
@@ -696,9 +700,7 @@ class BattleSurrogatePredictor:
             )
         else:
             self.device = device
-        self.bf16 = bool(
-            use_bf16 and self.device.type == "cuda" and torch.cuda.is_bf16_supported()
-        )
+        self.bf16 = bool(use_bf16 and self.device.type == "cuda" and torch.cuda.is_bf16_supported())
         self.model = load_surrogate_from_checkpoint(checkpoint_path, self.device)
         self.model.eval()
         for p in self.model.parameters():
@@ -826,9 +828,7 @@ def train_battle_surrogate(cfg: SurrogateTrainConfig) -> SurrogateTrainSummary:
             else:
                 prog = (epoch - 1) / max(1, cfg.epochs - 1)
                 cos = 0.5 * (1.0 + math.cos(math.pi * prog))
-                lr_now = cfg.learning_rate * (
-                    cfg.min_lr_ratio + (1.0 - cfg.min_lr_ratio) * cos
-                )
+                lr_now = cfg.learning_rate * (cfg.min_lr_ratio + (1.0 - cfg.min_lr_ratio) * cos)
             optimizer.param_groups[0]["lr"] = lr_now
 
             model.train()
@@ -1044,9 +1044,7 @@ class SurrogateInferenceServer:
         if device is None:
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
-        self.bf16 = bool(
-            use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported()
-        )
+        self.bf16 = bool(use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
         if model is not None:
             self.model = model.to(device)
         elif checkpoint_path is not None:
@@ -1065,9 +1063,7 @@ class SurrogateInferenceServer:
         self._stochastic_lp = stochastic_lp
         self._pessimism_beta = max(0.0, float(pessimism_beta))
         bins = np.arange(SURROGATE_LP_BINS, dtype=np.float32)
-        self._tilt_weights = np.exp(np.minimum(self._pessimism_beta * bins, 2.0)).astype(
-            np.float32
-        )
+        self._tilt_weights = np.exp(np.minimum(self._pessimism_beta * bins, 2.0)).astype(np.float32)
         self._coalesce_s = max(0.0, coalesce_ms / 1000.0)
         self._max_batch = max(1, max_batch)
         self._rng = np.random.default_rng(seed)

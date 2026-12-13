@@ -14,7 +14,10 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     let mode = args
         .next()
         .ok_or("usage: ash-field tick|buffs|redeploy|callback SEQ|battle|profile|run N|advance N < checkpoint.json (N may be terminal)")?;
-    if matches!(mode.as_str(), "boss-run" | "boss-battle" | "boss-snapshot" | "boss-audit-pool") {
+    if matches!(
+        mode.as_str(),
+        "boss-run" | "boss-battle" | "boss-snapshot" | "boss-audit-pool"
+    ) {
         use ash_sim::field::boss_group::BossGroup;
         let limit = if mode != "boss-battle" {
             match args
@@ -23,7 +26,9 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
                 .ok_or("expected a sweep count or terminal")?
             {
                 "terminal" => None,
-                text if mode == "boss-snapshot" || mode == "boss-audit-pool" => Some(text.parse::<u32>()?),
+                text if mode == "boss-snapshot" || mode == "boss-audit-pool" => {
+                    Some(text.parse::<u32>()?)
+                }
                 text => Some(text.parse::<std::num::NonZeroU32>()?.get()),
             }
         } else {
@@ -40,13 +45,18 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
                 writeln!(out).map_err(|e| e.to_string())
             })
         } else if mode == "boss-audit-pool" {
-            let n=limit.ok_or("pool audit requires a finite prefix")?;
-            group.run(Some(n), |_| Ok(())).and_then(|()|group.audit_pool_sweep(|field,at,seq,state|{
-                let mut row=json!({"at":at,"state":state});
-                if let Some(id)=seq{row["seq"]=json!(id);}
-                serde_json::to_writer(&mut out,&json!({"field":field,"boundary":row})).map_err(|e|e.to_string())?;
-                writeln!(out).map_err(|e|e.to_string())
-            }))
+            let n = limit.ok_or("pool audit requires a finite prefix")?;
+            group.run(Some(n), |_| Ok(())).and_then(|()| {
+                group.audit_pool_sweep(|field, at, seq, state| {
+                    let mut row = json!({"at":at,"state":state});
+                    if let Some(id) = seq {
+                        row["seq"] = json!(id);
+                    }
+                    serde_json::to_writer(&mut out, &json!({"field":field,"boundary":row}))
+                        .map_err(|e| e.to_string())?;
+                    writeln!(out).map_err(|e| e.to_string())
+                })
+            })
         } else if mode == "boss-snapshot" {
             group.run(limit, |_| Ok(())).and_then(|()| {
                 serde_json::to_writer(&mut out, &group.snapshot()).map_err(|e| e.to_string())
@@ -65,36 +75,44 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         return Ok(true);
     }
     if mode == "raw-bonds" {
-        if args.next().is_some(){return Err("unexpected raw bond argument".into());}
-        let mut bytes=Vec::new();
+        if args.next().is_some() {
+            return Err("unexpected raw bond argument".into());
+        }
+        let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes)?;
-        let state=ash_sim::raw_field::FieldCatalog::pinned()?.inspect_bonds(&bytes)?;
-        serde_json::to_writer(io::stdout().lock(),&state)?;
+        let state = ash_sim::raw_field::FieldCatalog::pinned()?.inspect_bonds(&bytes)?;
+        serde_json::to_writer(io::stdout().lock(), &state)?;
         return Ok(true);
     }
     if mode == "death-phase" {
         let victim = args.next().ok_or("missing victim")?.parse::<u32>()?;
-        let killer = args.next().map(|s|s.parse::<u32>()).transpose()?;
-        if args.next().is_some() { return Err("unexpected death phase argument".into()); }
+        let killer = args.next().map(|s| s.parse::<u32>()).transpose()?;
+        if args.next().is_some() {
+            return Err("unexpected death phase argument".into());
+        }
         let mut field = Field::load(io::stdin().lock(), "death-phase")?;
-        field.run_death_phase(victim,killer)?;
+        field.run_death_phase(victim, killer)?;
         serde_json::to_writer(io::stdout().lock(), &field)?;
         return Ok(true);
     }
     if mode == "skill-tick" {
         let id = args.next().ok_or("missing skill owner")?.parse::<u32>()?;
-        if args.next().is_some() { return Err("unexpected skill argument".into()); }
+        if args.next().is_some() {
+            return Err("unexpected skill argument".into());
+        }
         let mut field = Field::load(io::stdin().lock(), "skill-tick")?;
         field.skill_step(id)?;
         serde_json::to_writer(io::stdout().lock(), &field)?;
         return Ok(true);
     }
     if mode == "raw-register" {
-        let count=args.next().ok_or("expected kit count")?.parse::<usize>()?;
-        if args.next().is_some(){return Err("unexpected kit argument".into());}
-        let spec=serde_json::from_reader(io::stdin().lock())?;
-        let state=ash_sim::raw_field::FieldCatalog::pinned()?.register_prefix(&spec,count)?;
-        serde_json::to_writer(io::stdout().lock(),&state)?;
+        let count = args.next().ok_or("expected kit count")?.parse::<usize>()?;
+        if args.next().is_some() {
+            return Err("unexpected kit argument".into());
+        }
+        let spec = serde_json::from_reader(io::stdin().lock())?;
+        let state = ash_sim::raw_field::FieldCatalog::pinned()?.register_prefix(&spec, count)?;
+        serde_json::to_writer(io::stdout().lock(), &state)?;
         return Ok(true);
     }
     if mode == "raw-roster" {
@@ -104,7 +122,10 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         let input: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
         let catalog = ash_sim::raw_field::FieldCatalog::pinned()?;
         if let Some(batch) = input.as_array() {
-            let rows = batch.iter().map(|spec| catalog.allocate_rosters(spec)).collect::<Result<Vec<_>, _>>()?;
+            let rows = batch
+                .iter()
+                .map(|spec| catalog.allocate_rosters(spec))
+                .collect::<Result<Vec<_>, _>>()?;
             serde_json::to_writer(io::stdout().lock(), &rows)?;
         } else {
             serde_json::to_writer(io::stdout().lock(), &catalog.allocate_rosters(&input)?)?;
@@ -225,7 +246,9 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             .and_then(|_| print("redeploy", None, &state))
     } else if mode == "bossSync" {
         let mut state = state;
-        state.boss_sync().and_then(|_| print("bossSync", None, &state))
+        state
+            .boss_sync()
+            .and_then(|_| print("bossSync", None, &state))
     } else if mode == "audit-pool-tick" {
         state.audit_pool_tick(&mut print)
     } else if mode == "tick" {

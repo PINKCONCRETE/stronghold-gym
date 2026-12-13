@@ -326,11 +326,11 @@ impl Field {
             * u.enemy_ability["t"]["1.ep_damage_ratio"]
                 .as_f64()
                 .unwrap_or(0.0);
-        self.element_hit(i,j,"erosion",raw)
+        self.element_hit(i, j, "erosion", raw)
     }
 
-    pub(super) fn element_hit(&mut self,i:usize,j:usize,el:&str,raw:f64)->Result<()> {
-        let u=&mut self.units[i];
+    pub(super) fn element_hit(&mut self, i: usize, j: usize, el: &str, raw: f64) -> Result<()> {
+        let u = &mut self.units[i];
         let hit_sleep = u
             .attack_profile
             .as_ref()
@@ -338,8 +338,8 @@ impl Field {
             || u.extras.as_ref().unwrap()["enemyProfile"]["hitSleep"] == true;
         let flying =
             u.flag("levitate") || !u.flag("groundbind") && (u.act().fly || u.flag("float"));
-        let blocking=u.active() && !u.removed && !u.act().blocking.is_empty();
-        let source=u.id;
+        let blocking = u.active() && !u.removed && !u.act().blocking.is_empty();
+        let source = u.id;
         let t = &mut self.units[j];
         if raw <= 0. || !t.active() || t.hp <= 0. {
             return Ok(());
@@ -359,16 +359,29 @@ impl Field {
         {
             return Ok(());
         }
-        let mut factor=1.;
+        let mut factor = 1.;
         for h in self.hooks.get("elementHit").into_iter().flatten() {
-            if let Rule::BlockingElementScale{scale}=h.rule && !h.once{
-                if h.owner==Some(source) && blocking && scale>0. {factor*=scale;}
+            if let Rule::BlockingElementScale { scale } = h.rule
+                && !h.once
+            {
+                if h.owner == Some(source) && blocking && scale > 0. {
+                    factor *= scale;
+                }
                 continue;
             }
-            if matches!(&h.rule,Rule::Unknown{symbol} if !h.once && symbol=="96e47b486d4a45db81b277a1f8aa22c418ac7e7b312637b9af35d9720f5fbe74") {
-                if let Some(buff)=t.buffs.iter().find(|b|b.key=="agoat2:ash") && buff.source==h.owner {
-                    let cut=buff.data.as_ref().and_then(|d|d["epCut"].as_f64()).unwrap_or(0.);
-                    if cut>0. {factor*=(1.-cut).max(0.);}
+            if matches!(&h.rule,Rule::Unknown{symbol} if !h.once && symbol=="96e47b486d4a45db81b277a1f8aa22c418ac7e7b312637b9af35d9720f5fbe74")
+            {
+                if let Some(buff) = t.buffs.iter().find(|b| b.key == "agoat2:ash")
+                    && buff.source == h.owner
+                {
+                    let cut = buff
+                        .data
+                        .as_ref()
+                        .and_then(|d| d["epCut"].as_f64())
+                        .unwrap_or(0.);
+                    if cut > 0. {
+                        factor *= (1. - cut).max(0.);
+                    }
                 }
                 continue;
             }
@@ -376,7 +389,7 @@ impl Field {
             {
                 return Err(format!("elementHit: {:?}", h.rule));
             }
-            if el=="erosion" && t.leader {
+            if el == "erosion" && t.leader {
                 return Ok(());
             }
         }
@@ -397,11 +410,19 @@ impl Field {
         if !(amount > 0. && amount.is_finite()) {
             return Ok(());
         }
-        let fill = e["elem"][el]
-            .as_f64()
-            .ok_or("missing element gauge")?
-            + amount;
-        let max=if (t.kind=="enemy"||t.def_id.starts_with("enemy_")) && (t.leader || self.spawn_config.defs.get(&t.def_id).is_some_and(|d|d["rank"]=="BOSS")){2000.}else{1000.};
+        let fill = e["elem"][el].as_f64().ok_or("missing element gauge")? + amount;
+        let max = if (t.kind == "enemy" || t.def_id.starts_with("enemy_"))
+            && (t.leader
+                || self
+                    .spawn_config
+                    .defs
+                    .get(&t.def_id)
+                    .is_some_and(|d| d["rank"] == "BOSS"))
+        {
+            2000.
+        } else {
+            1000.
+        };
         e["elem"][el] = json!(fill.min(max));
         let id = t.id;
         self.event(json!(["dmg", id, super::js_round(amount), el]));
@@ -410,7 +431,14 @@ impl Field {
         if self.hooks.contains_key("modifierApplied") {
             return Err("element modifierApplied listeners".into());
         }
-        self.after_damage(i,j,amount,"element",super::strike::HitOrigin::Element,&mut |_,_,_|Ok(()))?;
+        self.after_damage(
+            i,
+            j,
+            amount,
+            "element",
+            super::strike::HitOrigin::Element,
+            &mut |_, _, _| Ok(()),
+        )?;
         if self.hooks.contains_key("elementApplied") {
             return Err("elementApplied listeners".into());
         }

@@ -199,7 +199,8 @@ impl Field {
                 .min(33)
         {
             self.schedule_once(
-                id, 0.3,
+                id,
+                0.3,
                 Rule::LemFire {
                     power,
                     deploy_seq,

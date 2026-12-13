@@ -5,6 +5,11 @@ use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(super) enum SummonSource {
+    Operator(u32),
+    Pursuit,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Lethania {
     pid: String,
@@ -38,29 +43,49 @@ impl Field {
         let count = self.hooks.get("death").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["death"][n];
-            if let Rule::IndomDeath {seats}=&hook.rule {
-                if hook.once || hook.owner.is_some(){return Err("invalid indomitable death listener".into());}
-                self.indom_death(victim,&seats.clone(),observe)?;
+            if let Rule::IndomDeath { seats } = &hook.rule {
+                if hook.once || hook.owner.is_some() {
+                    return Err("invalid indomitable death listener".into());
+                }
+                self.indom_death(victim, &seats.clone(), observe)?;
                 continue;
             }
             if let Rule::NearbyDeathHeal { grid, ratio } = &hook.rule {
-                if hook.once { return Err("one-shot nearby death heal".into()); }
-                if self.units[victim].side == "enemy" && self.units[victim].extras.as_ref().unwrap()["removedReason"] == "killed" {
-                    self.nearby_death_heal(hook.owner.ok_or("missing death heal owner")?,victim,grid.clone(),*ratio)?;
+                if hook.once {
+                    return Err("one-shot nearby death heal".into());
+                }
+                if self.units[victim].side == "enemy"
+                    && self.units[victim].extras.as_ref().unwrap()["removedReason"] == "killed"
+                {
+                    self.nearby_death_heal(
+                        hook.owner.ok_or("missing death heal owner")?,
+                        victim,
+                        grid.clone(),
+                        *ratio,
+                    )?;
                 }
                 continue;
             }
-            if !hook.once && matches!(&hook.rule, Rule::Unknown { symbol }
+            if !hook.once
+                && matches!(&hook.rule, Rule::Unknown { symbol }
                 if symbol == "840753512d5e24bb0b81f05dda0517755e39e2716d2b28e54c41e63920a5cce0")
             {
                 let i = self.lookup(hook.owner.ok_or("missing Touch death listener owner")?)?;
                 self.touch_ally_exit(i, victim)?;
                 continue;
             }
-            if !hook.once && self.inactive_death_hook(hook, victim)? { continue; }
+            if !hook.once && self.inactive_death_hook(hook, victim)? {
+                continue;
+            }
             if let Rule::InjuryAura(aura) = &hook.rule {
-                if hook.once {return Err("one-shot injury aura".into());}
-                self.sync_injury_aura(self.lookup(hook.owner.ok_or("missing aura owner")?)?,&aura.clone(),None)?;
+                if hook.once {
+                    return Err("one-shot injury aura".into());
+                }
+                self.sync_injury_aura(
+                    self.lookup(hook.owner.ok_or("missing aura owner")?)?,
+                    &aura.clone(),
+                    None,
+                )?;
                 continue;
             }
             if matches!(&hook.rule,Rule::Unknown{symbol} if symbol=="43f40c651e334d6478734f626f5d406212fc059c1b16466fad33bfaa5fa43cd7")
@@ -69,21 +94,41 @@ impl Field {
                     return Err("one-shot wanted cleanup".into());
                 }
                 self.wanted_death(victim)?;
-            } else if matches!(hook.rule,Rule::CombatGuard{guard:super::strike::CombatGuard::DeathWatch})
-                && self.units[victim].enemy_ability["list"].as_array().is_some_and(|list|list.iter().any(|a|!a["death"].is_null())) {
-                if hook.once || !self.lifecycle.as_ref().unwrap()["deathWatch"].as_array().is_some_and(Vec::is_empty) {return Err("death watch subscribers".into());}
-                let abilities=self.units[victim].enemy_ability["list"].as_array().unwrap().clone();
+            } else if matches!(
+                hook.rule,
+                Rule::CombatGuard {
+                    guard: super::strike::CombatGuard::DeathWatch
+                }
+            ) && self.units[victim].enemy_ability["list"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|a| !a["death"].is_null()))
+            {
+                if hook.once
+                    || !self.lifecycle.as_ref().unwrap()["deathWatch"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                {
+                    return Err("death watch subscribers".into());
+                }
+                let abilities = self.units[victim].enemy_ability["list"]
+                    .as_array()
+                    .unwrap()
+                    .clone();
                 for ability in abilities {
-                    if ability["death"].is_null() {continue;}
-                    if ability["sil"]==true {
+                    if ability["death"].is_null() {
+                        continue;
+                    }
+                    if ability["sil"] == true {
                         self.units[victim].read_stats()?;
-                        if self.units[victim].flag("silence"){continue;}
+                        if self.units[victim].flag("silence") {
+                            continue;
+                        }
                     }
                     match ability["death"]["$callback"].as_str() {
-                        Some(super::effects::DEATH_BOOM) => self.death_blast(victim,observe)?,
+                        Some(super::effects::DEATH_BOOM) => self.death_blast(victim, observe)?,
                         Some(super::splits::DEATH) => self.on_split_death(victim)?,
                         Some(super::reborn::REPLACE) => self.schedule_replacement(victim)?,
-                        Some(super::reborn::DEATH) => self.sync_reborn_blocker(victim,None)?,
+                        Some(super::reborn::DEATH) => self.sync_reborn_blocker(victim, None)?,
                         other => return Err(format!("unmapped enemy death ability {other:?}")),
                     }
                 }
@@ -212,7 +257,19 @@ impl Field {
         self.spawn_pursuer(spec, key, [r, c], layers, observe)
     }
 
-    pub(super) fn allocate_summon(&mut self,pid:&str,owner:Option<u32>,key:&str,[r,c]:[i32;2],dir:&str,def:&Value,pursuit:bool)->Result<usize>{
+    pub(super) fn allocate_summon(
+        &mut self,
+        pid: &str,
+        source: SummonSource,
+        key: &str,
+        [r, c]: [i32; 2],
+        dir: &str,
+        def: &Value,
+    ) -> Result<usize> {
+        let (owner, pursuit) = match source {
+            SummonSource::Operator(id) => (Some(id), false),
+            SummonSource::Pursuit => (None, true),
+        };
         let mut base = def["stats"].clone();
         base.as_object_mut().ok_or("missing token stats")?.extend(
             def["overrides"]
@@ -255,7 +312,9 @@ impl Field {
         self.units.push(u);
         self.index.insert(id, i);
         self.allies.push(id);
-        if pursuit{self.pursuing_tokens.push(i);}
+        if pursuit {
+            self.pursuing_tokens.push(i);
+        }
         if let Some(rosters) = self
             .lifecycle
             .as_mut()
@@ -270,10 +329,10 @@ impl Field {
         Ok(i)
     }
 
-    pub(super) fn install_inert_token(&mut self,i:usize,def:&Value)->Result<()>{
-        let id=self.units[i].id;
-        let skill=&def["skill"];
-        let damage=def["damage"].as_str().ok_or("missing token damage")?;
+    pub(super) fn install_inert_token(&mut self, i: usize, def: &Value) -> Result<()> {
+        let id = self.units[i].id;
+        let skill = &def["skill"];
+        let damage = def["damage"].as_str().ok_or("missing token damage")?;
         let profile = &def["profile"];
         let u = &mut self.units[i];
         u.extras.as_mut().unwrap()["combat"] = profile.clone();
@@ -289,9 +348,10 @@ impl Field {
             .iter()
             .filter_map(|&k| profile.get(k).cloned().map(|v| (k.into(), v)))
             .collect(),
-        ).into();
+        )
+        .into();
         u.attack_profile = Some(AttackProfile {
-            no_attack: profile["noAttack"]==true,
+            no_attack: profile["noAttack"] == true,
             dmg_type: Some(damage.to_owned()),
             ..Default::default()
         });
@@ -323,9 +383,16 @@ impl Field {
             .and_then(|defs| defs.get(key))
             .cloned()
             .ok_or_else(|| format!("missing summon definition {key}"))?;
-        let i=self.allocate_summon(&spec.pid,None,key,[r,c],&spec.dir,&def,true)?;
-        let id=self.units[i].id;
-        let pos=self.units[i].position;
+        let i = self.allocate_summon(
+            &spec.pid,
+            SummonSource::Pursuit,
+            key,
+            [r, c],
+            &spec.dir,
+            &def,
+        )?;
+        let id = self.units[i].id;
+        let pos = self.units[i].position;
         observe("tokenAllocated", Some(id.into()), self)?;
         if key == spec.chorus
             || def["abnormal"] != json!(["healFree"])
@@ -335,7 +402,7 @@ impl Field {
         {
             return Err(format!("token {id} ({key}) requires a different setup kit"));
         }
-        self.install_inert_token(i,&def)?;
+        self.install_inert_token(i, &def)?;
         // setupUnit installs noHeal first; the Lethania kit replaces it with healFree.
         for flags in [
             json!({"noHeal":true}),
@@ -467,26 +534,42 @@ impl Field {
             if h.once {
                 return Err("one-shot token deploy listener".into());
             }
-            if let Rule::IndomDeploy=h.rule {self.spend_free_deploy(i)?;continue;}
-            if let Rule::DeployBond(rule)=&h.rule {
-                self.deploy_bond(i,h.owner,false,rule)?;
+            if let Rule::IndomDeploy = h.rule {
+                self.spend_free_deploy(i)?;
+                continue;
+            }
+            if let Rule::DeployBond(rule) = &h.rule {
+                self.deploy_bond(i, h.owner, false, rule)?;
                 continue;
             }
             if let Rule::DeployTalent(rule) = &h.rule {
-                self.deploy_talent(self.lookup(h.owner.ok_or("missing deployment talent owner")?)?, i, rule)?;
+                self.deploy_talent(
+                    self.lookup(h.owner.ok_or("missing deployment talent owner")?)?,
+                    i,
+                    rule,
+                )?;
                 continue;
             }
             if let Rule::InjuryAura(aura) = &h.rule {
-                self.sync_injury_aura(self.lookup(h.owner.ok_or("missing aura owner")?)?,aura,None)?;
+                self.sync_injury_aura(
+                    self.lookup(h.owner.ok_or("missing aura owner")?)?,
+                    aura,
+                    None,
+                )?;
                 continue;
             }
             let u = &mut self.units[i];
             match &h.rule {
-                Rule::Stylist { .. } if !h.once && h.owner!=Some(id) => {},
-                Rule::Librator { .. } if !h.once && h.owner!=Some(id) => {},
+                Rule::Stylist { .. } if !h.once && h.owner != Some(id) => {}
+                Rule::Librator { .. } if !h.once && h.owner != Some(id) => {}
                 // Older imports store the styling-device closure before its parameters were exported.
-                Rule::Unknown { symbol } if !h.once && h.owner.is_some() && h.owner != Some(id)
-                    && symbol == "34e9976afdc65dc1133d80f06b8bdc4790794193fc3f81008b3706afb4f4adc8" => {}
+                Rule::Unknown { symbol }
+                    if !h.once
+                        && h.owner.is_some()
+                        && h.owner != Some(id)
+                        && symbol
+                            == "34e9976afdc65dc1133d80f06b8bdc4790794193fc3f81008b3706afb4f4adc8" =>
+                    {}
                 Rule::ConditionalStat(_) if h.owner != Some(id) && !h.once => {}
                 Rule::Wildfire { .. } if h.owner != Some(id) => {}
                 Rule::DeployFilter {
@@ -517,11 +600,10 @@ impl Field {
                     {
                         return Err(format!("token {id} deployment terrain at {k}"));
                     }
-                    let atk = super::subscribers::air_atk(
-                        u,
-                        t.cells.as_ref().and_then(|fs| fs.get(k)),
-                    );
-                    u.terrain_mem = json!({"terrain":0,"airAtk":atk,"airMul":1,"airPx":null}).into();
+                    let atk =
+                        super::subscribers::air_atk(u, t.cells.as_ref().and_then(|fs| fs.get(k)));
+                    u.terrain_mem =
+                        json!({"terrain":0,"airAtk":atk,"airMul":1,"airPx":null}).into();
                     if atk != 0.0 {
                         self.set_airflow_buff(i, Some(json!({"atkPct":atk})))?;
                     }

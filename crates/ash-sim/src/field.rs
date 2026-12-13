@@ -73,6 +73,7 @@ use spawn::{Spawn, SpawnConfig};
 type Result<T> = std::result::Result<T, String>;
 const EPS: f64 = 1e-9;
 type EntityId = u32;
+type FieldObserver<'a> = dyn FnMut(&str, Option<u64>, &Field) -> Result<()> + 'a;
 
 // Live fields normally allocate IDs starting at one, monotonically. Imported
 // checkpoints may contain gaps or large IDs; keep those in a sparse table.
@@ -136,55 +137,235 @@ fn js_round(v: f64) -> f64 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Rule {
     HealTalent(healing::HealTalent),
-    BlockingElementScale { scale: f64 },
+    BlockingElementScale {
+        scale: f64,
+    },
     SandAuraPulse(sand::SandPulse),
-    BlockingProtect { resistance: f64 },
-    RangerCount { radius: f64, minimum: f64, resistance: f64 },
-    WeightlessAura{key:String,ratio:f64},
-    SandScan{player:String},
-    SandCast{player:String,members:Vec<u32>},
-    SkillGarrison{grants:Vec<Value>},
+    BlockingProtect {
+        resistance: f64,
+    },
+    RangerCount {
+        radius: f64,
+        minimum: f64,
+        resistance: f64,
+    },
+    WeightlessAura {
+        key: String,
+        ratio: f64,
+    },
+    SandScan {
+        player: String,
+    },
+    SandCast {
+        player: String,
+        members: Vec<u32>,
+    },
+    SkillGarrison {
+        grants: Vec<Value>,
+    },
     KillTalent(death::KillTalent),
-    StoredChargeRegen{key:String,sp:f64},
-    ArcaneReveal{members:Vec<u32>},
-    TeamPulse{key:String,mods:Value,duration:f64,idle:bool},
-    LonePulse{key:String,mods:Value,duration:f64,grid:Vec<[i32;2]>},
-    RaidPoll{rows:Vec<raid::RaidMembers>},
-    YanBurstRecovery{layers:deploy_bonds::Layers,base:f64,per:f64,cap:f64},
-    BlockedPulse {burn:f64,arts:f64},
-    CityRest {count:f64,hp:f64,element:f64,interval:f64,shared:bool},
-    AshAura{hp:f64,resist:f64,active:f64},
-    LogosLexicon{prob:f64,scale:f64,sluggish:f64,elem:f64,emit:u32},
-    PianistStacks{skill:String,key:String,per:f64,cap:f64},
-    MinosPeak{sources:Vec<(EntityId,f64)>},
-    DeferredRider{target:EntityId,damage:String,amount:f64},
-    LieselBlast{minimum:f64},
-    AirborneAura{key:String,resist:f64,block:f64},
-    BurnTiles{interval:f64,duration:f64,slow:f64},
-    ProfessionAura{key:String,profession:String,mods:Value,strength:f64,interval:f64},
-    GridAura{key:String,grid:Value,professions:Vec<String>,skill:Option<String>,mods:Value,strength:f64,interval:f64},
-    BossMirror { source: EntityId, key: String, route: Value },
-    DeploymentTraining {deploy_seq:u32, attribute:String, value:f64},
-    AfterHit {effect:Value},
-    WeaknessDamage {members:Vec<EntityId>},
-    SoulRend {key:String,duration:f64,addition:f64,res:f64},
-    CommandShield { target: EntityId, key: String, probability: f64 },
-    GuardedHit{guard:String,effect:Value},
-    PackMarks {levels: BTreeMap<String, f64>},
-    MapMedics {holders: Vec<map_medics::BandHolder>, slots: Vec<map_medics::MapSlot>, defs: Value, elites: Vec<u32>},
-    EliteCommand { player: String, key: String, atk: f64, hp: f64 },
-    IndomDeath {seats: Vec<indom::Seat>},
-    IndomSwap {seats: Vec<indom::Seat>},
+    StoredChargeRegen {
+        key: String,
+        sp: f64,
+    },
+    ArcaneReveal {
+        members: Vec<u32>,
+    },
+    TeamPulse {
+        key: String,
+        mods: Value,
+        duration: f64,
+        idle: bool,
+    },
+    LonePulse {
+        key: String,
+        mods: Value,
+        duration: f64,
+        grid: Vec<[i32; 2]>,
+    },
+    RaidPoll {
+        rows: Vec<raid::RaidMembers>,
+    },
+    YanBurstRecovery {
+        layers: deploy_bonds::Layers,
+        base: f64,
+        per: f64,
+        cap: f64,
+    },
+    BlockedPulse {
+        burn: f64,
+        arts: f64,
+    },
+    CityRest {
+        count: f64,
+        hp: f64,
+        element: f64,
+        interval: f64,
+        shared: bool,
+    },
+    AshAura {
+        hp: f64,
+        resist: f64,
+        active: f64,
+    },
+    LogosLexicon {
+        prob: f64,
+        scale: f64,
+        sluggish: f64,
+        elem: f64,
+        emit: u32,
+    },
+    PianistStacks {
+        skill: String,
+        key: String,
+        per: f64,
+        cap: f64,
+    },
+    MinosPeak {
+        sources: Vec<(EntityId, f64)>,
+    },
+    DeferredRider {
+        target: EntityId,
+        damage: String,
+        amount: f64,
+    },
+    LieselBlast {
+        minimum: f64,
+    },
+    AirborneAura {
+        key: String,
+        resist: f64,
+        block: f64,
+    },
+    BurnTiles {
+        interval: f64,
+        duration: f64,
+        slow: f64,
+    },
+    ProfessionAura {
+        key: String,
+        profession: String,
+        mods: Value,
+        strength: f64,
+        interval: f64,
+    },
+    GridAura {
+        key: String,
+        grid: Value,
+        professions: Vec<String>,
+        skill: Option<String>,
+        mods: Value,
+        strength: f64,
+        interval: f64,
+    },
+    BossMirror {
+        source: EntityId,
+        key: String,
+        route: Value,
+    },
+    DeploymentTraining {
+        deploy_seq: u32,
+        attribute: String,
+        value: f64,
+    },
+    AfterHit {
+        effect: Value,
+    },
+    WeaknessDamage {
+        members: Vec<EntityId>,
+    },
+    SoulRend {
+        key: String,
+        duration: f64,
+        addition: f64,
+        res: f64,
+    },
+    CommandShield {
+        target: EntityId,
+        key: String,
+        probability: f64,
+    },
+    GuardedHit {
+        guard: String,
+        effect: Value,
+    },
+    PackMarks {
+        levels: BTreeMap<String, f64>,
+    },
+    MapMedics {
+        holders: Vec<map_medics::BandHolder>,
+        slots: Vec<map_medics::MapSlot>,
+        defs: Value,
+        elites: Vec<u32>,
+    },
+    EliteCommand {
+        player: String,
+        key: String,
+        atk: f64,
+        hp: f64,
+    },
+    IndomDeath {
+        seats: Vec<indom::Seat>,
+    },
+    IndomSwap {
+        seats: Vec<indom::Seat>,
+    },
     IndomDeploy,
-    DeathReplacement {parent: EntityId, key: String, count: usize, pos: [f64;2], route: Value},
-    StreetDodge {deploy_seq: u32, key: String, prob: f64, dec: f64, steps: u32, limit: u32},
-    Valor { ratio: f64, scale: f64, protect: f64, hold: f64 },
-    SargonSpeed {members:Vec<u32>,player:String,no_stack:bool,rate:f64,base:f64,aspd:f64,cap:usize},
-    SkillAudience { members: Vec<u32>, symbol: String },
-    WolfGrowth { deploy_seq:u32, capacity:u32, per_block:f64 },
-    AmmoTalent { delay:f64, add:f64, other:f64 },
-    LemShell { power:f64,x:f64,y:f64 },
-    LemFire { power:f64,deploy_seq:u32,next:usize,locks:Value },
+    DeathReplacement {
+        parent: EntityId,
+        key: String,
+        count: usize,
+        pos: [f64; 2],
+        route: Value,
+    },
+    StreetDodge {
+        deploy_seq: u32,
+        key: String,
+        prob: f64,
+        dec: f64,
+        steps: u32,
+        limit: u32,
+    },
+    Valor {
+        ratio: f64,
+        scale: f64,
+        protect: f64,
+        hold: f64,
+    },
+    SargonSpeed {
+        members: Vec<u32>,
+        player: String,
+        no_stack: bool,
+        rate: f64,
+        base: f64,
+        aspd: f64,
+        cap: usize,
+    },
+    SkillAudience {
+        members: Vec<u32>,
+        symbol: String,
+    },
+    WolfGrowth {
+        deploy_seq: u32,
+        capacity: u32,
+        per_block: f64,
+    },
+    AmmoTalent {
+        delay: f64,
+        add: f64,
+        other: f64,
+    },
+    LemShell {
+        power: f64,
+        x: f64,
+        y: f64,
+    },
+    LemFire {
+        power: f64,
+        deploy_seq: u32,
+        next: usize,
+        locks: Value,
+    },
     LayerListener {
         scope: String,
         targets: Vec<String>,
@@ -273,13 +454,28 @@ enum Rule {
     ExceptRegen {
         symbol: String,
     },
-    Wildfire { sp: [f64;2], aspd: [f64;2], max_rule: bool },
+    Wildfire {
+        sp: [f64; 2],
+        aspd: [f64; 2],
+        max_rule: bool,
+    },
     PassiveAnimationEnd,
-    Librator { initial:f64 },
-    LibratorTick { maximum:f64, period:f64 },
+    Librator {
+        initial: f64,
+    },
+    LibratorTick {
+        maximum: f64,
+        period: f64,
+    },
     ConditionalStat(coverage::ConditionalStat),
-    NearbyDeathHeal { grid: Value, ratio: f64 },
-    Stylist { stock: u32, token: Option<Value> },
+    NearbyDeathHeal {
+        grid: Value,
+        ratio: f64,
+    },
+    Stylist {
+        stock: u32,
+        token: Option<Value>,
+    },
     DeployTalent(coverage::DeployTalent),
     DeployBond(deploy_bonds::DeployBond),
     InjuryAura(coverage::InjuryAura),
@@ -310,7 +506,7 @@ struct Buff {
     status: Option<String>,
     interval: f64,
     acc: f64,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tick_owner: Option<EntityId>,
     on_tick: Option<String>,
     on_expire: Option<String>,
@@ -432,8 +628,12 @@ impl Unit {
 
     #[inline(always)]
     fn add(&self, key: &str) -> f64 {
-        if self.buffs.is_empty() { return 0.0; }
-        if let Some(n) = self.buffs.modifiers().additive(key) { return n; }
+        if self.buffs.is_empty() {
+            return 0.0;
+        }
+        if let Some(n) = self.buffs.modifiers().additive(key) {
+            return n;
+        }
         self.uncached_add(key)
     }
 
@@ -446,8 +646,12 @@ impl Unit {
 
     #[inline(always)]
     fn mul(&self, key: &str) -> Result<f64> {
-        if self.buffs.is_empty() { return Ok(1.0); }
-        if let Some(result) = self.buffs.modifiers().multiplier(key, self.id) { return result; }
+        if self.buffs.is_empty() {
+            return Ok(1.0);
+        }
+        if let Some(result) = self.buffs.modifiers().multiplier(key, self.id) {
+            return result;
+        }
         self.uncached_mul(key)
     }
 
@@ -806,7 +1010,8 @@ impl Field {
         for id in &s.allies {
             let i = s.lookup(*id)?;
             let ally = &s.units[i];
-            if ally.kind == "token" && (!ally.removed || ally.active())
+            if ally.kind == "token"
+                && (!ally.removed || ally.active())
                 && ally.action.as_ref().is_some_and(|a| a.pursuit)
             {
                 s.pursuing_tokens.push(i);
@@ -892,7 +1097,7 @@ impl Field {
         source: Option<EntityId>,
         mods: Value,
     ) -> Result<()> {
-        let b=self.make_field_buff(key,duration,source,mods)?;
+        let b = self.make_field_buff(key, duration, source, mods)?;
         let u = &mut self.units[i];
         if let Some(slot) = u.buffs.iter_mut().find(|b| b.key == key) {
             *slot = b;
@@ -1003,20 +1208,58 @@ impl Field {
 
     fn dispatch_timer(&mut self, timer: usize) -> Result<()> {
         let t = &self.timers[timer];
-        if let Rule::DeathReplacement{parent,key,count,pos,route}=&t.rule {
-            return self.split_children_at(self.lookup(*parent)?, &key.clone(), *count,Some(*pos),route.clone());
+        if let Rule::DeathReplacement {
+            parent,
+            key,
+            count,
+            pos,
+            route,
+        } = &t.rule
+        {
+            return self.split_children_at(
+                self.lookup(*parent)?,
+                &key.clone(),
+                *count,
+                Some(*pos),
+                route.clone(),
+            );
         }
-        if let Rule::DeploymentTraining{deploy_seq,ref attribute,value}=t.rule {
-            let owner=self.lookup(t.owner.ok_or("missing training recipient")?)?;
-            if self.units[owner].active() && self.units[owner].deploy_seq==deploy_seq {
-                let id=self.units[owner].id;
+        if let Rule::DeploymentTraining {
+            deploy_seq,
+            ref attribute,
+            value,
+        } = t.rule
+        {
+            let owner = self.lookup(t.owner.ok_or("missing training recipient")?)?;
+            if self.units[owner].active() && self.units[owner].deploy_seq == deploy_seq {
+                let id = self.units[owner].id;
                 return match attribute.as_str() {
-                    "resist" => self.enemy_status_with_value(Some(owner),owner,"resist",f64::INFINITY,false,Some(value),None).map(|_|()),
+                    "resist" => self
+                        .enemy_status_with_value(
+                            Some(owner),
+                            owner,
+                            "resist",
+                            f64::INFINITY,
+                            false,
+                            statuses::StatusPayload::Strength(value),
+                        )
+                        .map(|_| ()),
                     "atk" | "aspd" => {
-                        let key=format!("talent:huang:{attribute}");
-                        let mods=if attribute=="atk"{json!({"atkPct":value})}else{json!({"aspd":value})};
-                        self.indefinite_buff(owner,&key,mods,false)?;
-                        self.units[owner].buffs.iter_mut().find(|b|b.key==key).unwrap().details.as_mut().unwrap()["tags"]=json!(["talent"]);
+                        let key = format!("talent:huang:{attribute}");
+                        let mods = if attribute == "atk" {
+                            json!({"atkPct":value})
+                        } else {
+                            json!({"aspd":value})
+                        };
+                        self.indefinite_buff(owner, &key, mods, false)?;
+                        self.units[owner]
+                            .buffs
+                            .iter_mut()
+                            .find(|b| b.key == key)
+                            .unwrap()
+                            .details
+                            .as_mut()
+                            .unwrap()["tags"] = json!(["talent"]);
                         Ok(())
                     }
                     other => Err(format!("unknown deployment training on {id}: {other}")),
@@ -1030,161 +1273,326 @@ impl Field {
         if let Rule::BlockingProtect { resistance } = t.rule {
             let i = self.lookup(t.owner.ok_or("missing blocking protection owner")?)?;
             let u = &self.units[i];
-            if resistance > 0.0 && u.active() && !u.removed && !u.hidden && !u.act().blocking.is_empty() {
+            if resistance > 0.0
+                && u.active()
+                && !u.removed
+                && !u.hidden
+                && !u.act().blocking.is_empty()
+            {
                 self.hold_protect(i, resistance, 0.2)?;
             }
             return Ok(());
         }
-        if let Rule::RangerCount { radius, minimum, resistance } = t.rule {
+        if let Rule::RangerCount {
+            radius,
+            minimum,
+            resistance,
+        } = t.rule
+        {
             let owner = self.lookup(t.owner.ok_or("missing ranger observer")?)?;
             return self.ranger_count(owner, radius, minimum, resistance);
         }
-        if let Rule::StoredChargeRegen{ref key,sp}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing charged SP recovery owner")?)?;
-            let key=key.clone();
-            let u=&self.units[i];
-            if !u.active(){return Ok(());}
-            let charged=u.skill.as_ref().is_some_and(|sk|sk["charges"].as_f64().is_some_and(|n|n>=1.0)
-                && (sk["active"]!=true || sk["kind"]=="passive"));
+        if let Rule::StoredChargeRegen { ref key, sp } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing charged SP recovery owner")?)?;
+            let key = key.clone();
+            let u = &self.units[i];
+            if !u.active() {
+                return Ok(());
+            }
+            let charged = u.skill.as_ref().is_some_and(|sk| {
+                sk["charges"].as_f64().is_some_and(|n| n >= 1.0)
+                    && (sk["active"] != true || sk["kind"] == "passive")
+            });
             if charged {
-                let mods=json!({"spRecoveryFlat":sp});
-                if !u.buffs.iter().any(|b|b.key==key && b.mods==mods){self.indefinite_buff(i,&key,mods,false)?;}
+                let mods = json!({"spRecoveryFlat":sp});
+                if !u.buffs.iter().any(|b| b.key == key && b.mods == mods) {
+                    self.indefinite_buff(i, &key, mods, false)?;
+                }
             } else {
-                self.remove_layer_buff(i,&key)?;
+                self.remove_layer_buff(i, &key)?;
             }
             return Ok(());
         }
-        if let Rule::ArcaneReveal{ref members}=t.rule {
+        if let Rule::ArcaneReveal { ref members } = t.rule {
             return self.arcane_reveal(&members.clone());
         }
-        if let Rule::TeamPulse{ref key,ref mods,duration,idle}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing team aura source")?)?;
-            if !self.units[i].active() || self.units[i].removed || (idle && self.units[i].skill.as_ref().is_some_and(|sk|sk["active"]==true)) {return Ok(());}
-            return self.team_pulse(i,&key.clone(),duration,mods.clone());
+        if let Rule::TeamPulse {
+            ref key,
+            ref mods,
+            duration,
+            idle,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing team aura source")?)?;
+            if !self.units[i].active()
+                || self.units[i].removed
+                || (idle
+                    && self.units[i]
+                        .skill
+                        .as_ref()
+                        .is_some_and(|sk| sk["active"] == true))
+            {
+                return Ok(());
+            }
+            return self.team_pulse(i, &key.clone(), duration, mods.clone());
         }
-        if let Rule::LonePulse{ref key,ref mods,duration,ref grid}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing lone aura source")?)?;
-            let u=&self.units[i];
-            if !u.active() || u.removed || u.hidden {return Ok(());}
-            let cells:Vec<_>=grid.iter().filter_map(|[dr,dc]|{
-                let r=u.tile[0]+dr; let c=u.tile[1]+dc;
-                ((0..19).contains(&r)&&(0..21).contains(&c)).then_some(r*21+c)
-            }).collect();
+        if let Rule::LonePulse {
+            ref key,
+            ref mods,
+            duration,
+            ref grid,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing lone aura source")?)?;
+            let u = &self.units[i];
+            if !u.active() || u.removed || u.hidden {
+                return Ok(());
+            }
+            let cells: Vec<_> = grid
+                .iter()
+                .filter_map(|[dr, dc]| {
+                    let r = u.tile[0] + dr;
+                    let c = u.tile[1] + dc;
+                    ((0..19).contains(&r) && (0..21).contains(&c)).then_some(r * 21 + c)
+                })
+                .collect();
             for id in &self.enemies {
-                let e=&self.units[self.lookup(*id)?];
-                if e.alive && !e.hidden && e.body_overlaps(&self.spawn_config.defs,&cells)? {return Ok(());}
+                let e = &self.units[self.lookup(*id)?];
+                if e.alive && !e.hidden && e.body_overlaps(&self.spawn_config.defs, &cells)? {
+                    return Ok(());
+                }
             }
             return self.refresh_plain(i, &key.clone(), duration, None, &mods.clone());
         }
-        if let Rule::DeferredRider{target, ref damage, amount} = t.rule {
+        if let Rule::DeferredRider {
+            target,
+            ref damage,
+            amount,
+        } = t.rule
+        {
             let i = self.lookup(t.owner.ok_or("missing deferred rider owner")?)?;
             let j = self.lookup(target)?;
             if self.units[j].alive && !self.units[j].removed {
-                let ty = match damage.as_str() { "arts" => "arts", "true" => "true", _ => return Err("invalid deferred rider damage".into()) };
-                return self.hit_damage(i, j, ty, amount, strike::HitOrigin::Addition, &mut |_,_,_| Ok(()));
+                let ty = match damage.as_str() {
+                    "arts" => "arts",
+                    "true" => "true",
+                    _ => return Err("invalid deferred rider damage".into()),
+                };
+                return self.hit_damage(
+                    i,
+                    j,
+                    ty,
+                    amount,
+                    strike::HitOrigin::Addition,
+                    &mut |_, _, _| Ok(()),
+                );
             }
             return Ok(());
         }
-        if let Rule::RaidPoll{ref rows}=t.rule {
+        if let Rule::RaidPoll { ref rows } = t.rule {
             return self.raid_poll(&rows.clone());
         }
-        if let Rule::YanBurstRecovery{ref layers,base,per,cap}=t.rule {
-            let mut rate=base+per*self.deploy_bond_layers(layers,"yanShip")?;
-            if cap!=0.0 {rate=rate.min(cap);}
-            if rate>0.0 {
+        if let Rule::YanBurstRecovery {
+            ref layers,
+            base,
+            per,
+            cap,
+        } = t.rule
+        {
+            let mut rate = base + per * self.deploy_bond_layers(layers, "yanShip")?;
+            if cap != 0.0 {
+                rate = rate.min(cap);
+            }
+            if rate > 0.0 {
                 for id in &self.enemies {
-                    let e=&mut self.units[self.index[id]];
-                    if !e.alive{continue;}
+                    let e = &mut self.units[self.index[id]];
+                    if !e.alive {
+                        continue;
+                    }
                     for b in e.buffs.iter_mut() {
-                        if b.flags["burstLock"]==true {
-                            if let Some(left)=&mut b.time_left{*left-=0.5*rate;}
+                        if b.flags["burstLock"] == true
+                            && let Some(left) = &mut b.time_left
+                        {
+                            *left -= 0.5 * rate;
                         }
                     }
                 }
             }
             return Ok(());
         }
-        if let Rule::BlockedPulse{burn,arts}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing blocked pulse owner")?)?;
-            return self.blocked_pulse(i,burn,arts);
+        if let Rule::BlockedPulse { burn, arts } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing blocked pulse owner")?)?;
+            return self.blocked_pulse(i, burn, arts);
         }
-        if let Rule::CityRest{count,hp,element,interval,shared}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing city aura owner")?)?;
-            return self.city_rest(i,count,hp,element,interval,shared);
+        if let Rule::CityRest {
+            count,
+            hp,
+            element,
+            interval,
+            shared,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing city aura owner")?)?;
+            return self.city_rest(i, count, hp, element, interval, shared);
         }
-        if let Rule::AshAura{hp,resist,active}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing ash aura caster")?)?;
-            return self.ash_aura(i,hp,resist,active);
+        if let Rule::AshAura { hp, resist, active } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing ash aura caster")?)?;
+            return self.ash_aura(i, hp, resist, active);
         }
-        if let Rule::AirborneAura{ref key,resist,block}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing airborne aura source")?)?;
-            return self.airborne_aura(i,&key.clone(),resist,block);
+        if let Rule::AirborneAura {
+            ref key,
+            resist,
+            block,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing airborne aura source")?)?;
+            return self.airborne_aura(i, &key.clone(), resist, block);
         }
-        if let Rule::BurnTiles{interval,duration,slow}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing burn tile source")?)?;
-            return self.burn_tiles(i,interval,duration,slow);
+        if let Rule::BurnTiles {
+            interval,
+            duration,
+            slow,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing burn tile source")?)?;
+            return self.burn_tiles(i, interval, duration, slow);
         }
-        if let Rule::ProfessionAura{ref key,ref profession,ref mods,strength,interval}=t.rule {
-            let owner=self.lookup(t.owner.ok_or("missing profession aura source")?)?;
-            return self.allied_aura(owner,&key.clone(),std::slice::from_ref(&profession.clone()),None,None,&mods.clone(),strength,interval);
+        if let Rule::ProfessionAura {
+            ref key,
+            ref profession,
+            ref mods,
+            strength,
+            interval,
+        } = t.rule
+        {
+            let owner = self.lookup(t.owner.ok_or("missing profession aura source")?)?;
+            return self.allied_aura(
+                owner,
+                coverage::AlliedAura {
+                    key: &key.clone(),
+                    professions: std::slice::from_ref(&profession.clone()),
+                    grid: None,
+                    skill: None,
+                    mods: &mods.clone(),
+                    strength,
+                    interval,
+                },
+            );
         }
-        if let Rule::GridAura{ref key,ref grid,ref professions,ref skill,ref mods,strength,interval}=t.rule {
-            let owner=self.lookup(t.owner.ok_or("missing aura owner")?)?;
-            return self.allied_aura(owner,&key.clone(),&professions.clone(),Some(&grid.clone()),skill.clone().as_deref(),&mods.clone(),strength,interval);
+        if let Rule::GridAura {
+            ref key,
+            ref grid,
+            ref professions,
+            ref skill,
+            ref mods,
+            strength,
+            interval,
+        } = t.rule
+        {
+            let owner = self.lookup(t.owner.ok_or("missing aura owner")?)?;
+            return self.allied_aura(
+                owner,
+                coverage::AlliedAura {
+                    key: &key.clone(),
+                    professions: &professions.clone(),
+                    grid: Some(&grid.clone()),
+                    skill: skill.clone().as_deref(),
+                    mods: &mods.clone(),
+                    strength,
+                    interval,
+                },
+            );
         }
-        if let Rule::BossMirror { source, ref key, ref route } = t.rule {
+        if let Rule::BossMirror {
+            source,
+            ref key,
+            ref route,
+        } = t.rule
+        {
             return self.spawn_boss_mirror(source, key.clone(), route.clone());
         }
-        if matches!(t.rule,Rule::PackMarks{..}) {
+        if matches!(t.rule, Rule::PackMarks { .. }) {
             return self.refresh_pack_marks(timer);
         }
-        if let Rule::StreetDodge{deploy_seq,ref key,prob,dec,steps,limit}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing street dodge owner")?)?;
-            if !self.units[i].alive || self.units[i].deploy_seq!=deploy_seq {
-                self.timers[timer].cancelled=true;
+        if let Rule::StreetDodge {
+            deploy_seq,
+            ref key,
+            prob,
+            dec,
+            steps,
+            limit,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing street dodge owner")?)?;
+            if !self.units[i].alive || self.units[i].deploy_seq != deploy_seq {
+                self.timers[timer].cancelled = true;
                 return Ok(());
             }
-            let key=key.clone();
-            let next=(prob-dec).abs();
-            self.apply_street_dodge(i,&key,next)?;
-            if let Rule::StreetDodge{prob,steps:n,..}=&mut self.timers[timer].rule {
-                *prob=next;
-                *n=steps+1;
+            let key = key.clone();
+            let next = (prob - dec).abs();
+            self.apply_street_dodge(i, &key, next)?;
+            if let Rule::StreetDodge { prob, steps: n, .. } = &mut self.timers[timer].rule {
+                *prob = next;
+                *n = steps + 1;
             }
-            if steps+1>=limit{self.timers[timer].cancelled=true;}
-            return Ok(());
-        }
-        if let Rule::Valor{ratio,scale,protect,hold}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing valor owner")?)?;
-            return self.update_valor(i,ratio,scale,protect,hold);
-        }
-        if let Rule::WolfGrowth{deploy_seq,capacity,per_block}=t.rule {
-            let i=self.lookup(t.owner.ok_or("missing wolf timer owner")?)?;
-            if !self.units[i].alive || self.units[i].deploy_seq!=deploy_seq {
-                self.timers[timer].cancelled=true;
-            }else {
-                let n=self.units[i].extras.as_ref().unwrap()["memory"]["shadows"].as_u64().unwrap_or(0);
-                if n<u64::from(capacity){self.wolf_shadows(i,n+1,per_block,true)?;}
+            if steps + 1 >= limit {
+                self.timers[timer].cancelled = true;
             }
             return Ok(());
         }
-        if matches!(t.rule,Rule::PassiveAnimationEnd){
-            let id=t.owner.ok_or("passive timer without owner")?;
-            if self.units[self.lookup(id)?].alive {self.event(json!(["skill",id,0]));}
-            return Ok(());
+        if let Rule::Valor {
+            ratio,
+            scale,
+            protect,
+            hold,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing valor owner")?)?;
+            return self.update_valor(i, ratio, scale, protect, hold);
         }
-        if let Rule::LibratorTick { maximum,period } = t.rule {
-            let i=self.lookup(t.owner.ok_or("missing librator timer owner")?)?;
-            if self.units[i].active() && !self.units[i].skill_active{
-                let extra=self.units[i].extras.as_mut().ok_or("missing librator stats")?;
-                let ramp=extra["trait"]["ramp"].as_f64().ok_or("missing librator ramp")?;
-                let next=(ramp+maximum/period).min(maximum);
-                extra["trait"]["ramp"]=json!(next);
-                self.indefinite_buff(i,"trait:libratorRamp",json!({"atkPct":next}),false)?;
+        if let Rule::WolfGrowth {
+            deploy_seq,
+            capacity,
+            per_block,
+        } = t.rule
+        {
+            let i = self.lookup(t.owner.ok_or("missing wolf timer owner")?)?;
+            if !self.units[i].alive || self.units[i].deploy_seq != deploy_seq {
+                self.timers[timer].cancelled = true;
+            } else {
+                let n = self.units[i].extras.as_ref().unwrap()["memory"]["shadows"]
+                    .as_u64()
+                    .unwrap_or(0);
+                if n < u64::from(capacity) {
+                    self.wolf_shadows(i, n + 1, per_block, true)?;
+                }
             }
             return Ok(());
         }
-        if matches!(t.rule,Rule::LemShell{..}|Rule::LemFire{..}) {
+        if matches!(t.rule, Rule::PassiveAnimationEnd) {
+            let id = t.owner.ok_or("passive timer without owner")?;
+            if self.units[self.lookup(id)?].alive {
+                self.event(json!(["skill", id, 0]));
+            }
+            return Ok(());
+        }
+        if let Rule::LibratorTick { maximum, period } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing librator timer owner")?)?;
+            if self.units[i].active() && !self.units[i].skill_active {
+                let extra = self.units[i]
+                    .extras
+                    .as_mut()
+                    .ok_or("missing librator stats")?;
+                let ramp = extra["trait"]["ramp"]
+                    .as_f64()
+                    .ok_or("missing librator ramp")?;
+                let next = (ramp + maximum / period).min(maximum);
+                extra["trait"]["ramp"] = json!(next);
+                self.indefinite_buff(i, "trait:libratorRamp", json!({"atkPct":next}), false)?;
+            }
+            return Ok(());
+        }
+        if matches!(t.rule, Rule::LemShell { .. } | Rule::LemFire { .. }) {
             return self.bombard_timer(timer);
         }
         if let Rule::LayerRefresh { scope, key } = &t.rule {
@@ -1210,7 +1618,9 @@ impl Field {
             if symbol == "36d92ccc053010a8d958a2fca5c3c781d78c83f6bea0cdebe463507440c60303" {
                 return self.wanted_timer();
             }
-            if symbol == demetr::TIMER {return self.demetr_caps();}
+            if symbol == demetr::TIMER {
+                return self.demetr_caps();
+            }
             return Err(format!("unmapped callback {symbol}"));
         }
         if matches!(t.rule, Rule::ColdWind { .. })
@@ -1342,8 +1752,11 @@ impl Field {
         Ok(())
     }
 
-    pub fn audit_pool_tick(mut self,observe:impl FnMut(&str,Option<u64>,&Self)->Result<()>)->Result<()>{
-        self.audit_pool_hit=true;
+    pub fn audit_pool_tick(
+        mut self,
+        observe: impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
+        self.audit_pool_hit = true;
         self.advance_in_place(observe)
     }
 
@@ -1385,7 +1798,11 @@ impl Field {
         self.advance_to_settlement()?;
         let terminal = std::time::Instant::now();
         let receipt = self.terminal_receipt()?;
-        Ok((receipt, terminal.duration_since(start).as_nanos() as u64, terminal.elapsed().as_nanos() as u64))
+        Ok((
+            receipt,
+            terminal.duration_since(start).as_nanos() as u64,
+            terminal.elapsed().as_nanos() as u64,
+        ))
     }
 
     fn terminal_receipt(self) -> Result<Vec<u8>> {
@@ -1645,10 +2062,10 @@ impl Field {
                 Some(value) => value.as_str(),
                 None => profile.can_attack.as_deref(),
             };
-            if let Some(symbol) = predicate {
-                if !u.can_attack_using(symbol)? {
-                    continue;
-                }
+            if let Some(symbol) = predicate
+                && !u.can_attack_using(symbol)?
+            {
+                continue;
             }
             if self.format < 5 {
                 return Err(format!("attackCommit entity {id}: missing targeting state"));
@@ -1708,7 +2125,9 @@ impl Field {
                     | "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7"
                     | "b4eea2745549fc67a66e42cc46a8424b90cf305a3c204fe173f4806f8918ba91"
                     | "0548fe1ca5873ec1644a147f980fdb5d9231eff83942c45e7e0d4d8d2a2de190"));
-                if !matches!(h.rule, Rule::ExceptRegen { .. } | Rule::HealTalent(_)) && !inactive_on_regen {
+                if !matches!(h.rule, Rule::ExceptRegen { .. } | Rule::HealTalent(_))
+                    && !inactive_on_regen
+                {
                     return Err(format!("hooks.heal owner={:?} {:?}", h.owner, h.rule));
                 }
             }
@@ -1740,25 +2159,38 @@ impl Field {
         Ok(self)
     }
 
-    fn advance_buff_expiry(&mut self,i:usize,j:usize)->Result<bool>{
-        let u=&mut self.units[i];
-        if !u.buffs.elapse(j, self.dt) { return Ok(false); }
-        let b=u.buffs.remove(j);
+    fn advance_buff_expiry(&mut self, i: usize, j: usize) -> Result<bool> {
+        let u = &mut self.units[i];
+        if !u.buffs.elapse(j, self.dt) {
+            return Ok(false);
+        }
+        let b = u.buffs.remove(j);
         u.invalidate_stats();
-        let key=b.status.as_ref().unwrap_or(&b.key);
-        let visible=(b.visible || b.status.is_some()) &&
-            !u.buffs.iter().any(|b|b.status.as_ref().unwrap_or(&b.key)==key);
-        let id=u.id;
-        if visible{self.event(json!(["status",id,key,0]));}
-        if b.on_expire.as_deref()==Some(demetr::EXPIRY) {
+        let key = b.status.as_ref().unwrap_or(&b.key);
+        let visible = (b.visible || b.status.is_some())
+            && !u
+                .buffs
+                .iter()
+                .any(|b| b.status.as_ref().unwrap_or(&b.key) == key);
+        let id = u.id;
+        if visible {
+            self.event(json!(["status", id, key, 0]));
+        }
+        if b.on_expire.as_deref() == Some(demetr::EXPIRY) {
             self.demetr_recount(i)?;
             return Ok(true);
         }
-        if b.on_expire.as_deref()==Some(deploy_bonds::SIRACUSA_END){
-            self.units[i].extras.as_mut().ok_or("missing Siracusa memory")?["memory"]["siraStealthEnd"]=json!(self.time);
+        if b.on_expire.as_deref() == Some(deploy_bonds::SIRACUSA_END) {
+            self.units[i]
+                .extras
+                .as_mut()
+                .ok_or("missing Siracusa memory")?["memory"]["siraStealthEnd"] = json!(self.time);
             return Ok(true);
         }
-        if let Some(symbol)=b.on_expire && !(symbol==statuses::VALUED_EXPIRE && b.data.as_ref().is_some_and(|d|d["tail"].is_null())){
+        if let Some(symbol) = b.on_expire
+            && !(symbol == statuses::VALUED_EXPIRE
+                && b.data.as_ref().is_some_and(|d| d["tail"].is_null()))
+        {
             return Err(format!("units[{id}].buffs[{key}].onExpire {symbol}"));
         }
         Ok(true)
@@ -1768,49 +2200,87 @@ impl Field {
             if !self.units[i].alive || self.units[i].removed {
                 continue;
             }
-            if self.units[i].buffs.iter().any(|b|b.on_tick.is_some()){
+            if self.units[i].buffs.iter().any(|b| b.on_tick.is_some()) {
                 // A callback can kill the unit, remove an earlier buff, or add a new
                 // one. Only objects present at the beginning of this unit's pass run.
-                let seqs:Vec<_>=self.units[i].buffs.iter().map(|b|b.seq).collect();
+                let seqs: Vec<_> = self.units[i].buffs.iter().map(|b| b.seq).collect();
                 for seq in seqs {
-                    if !self.units[i].alive{break;}
-                    let Some(j)=self.units[i].buffs.iter().position(|b|b.seq==seq)else{continue};
-                    let b=&mut self.units[i].buffs[j];
-                    if let Some(symbol)=&b.on_tick{
-                        let count=if b.interval>0.0{
-                            b.acc+=self.dt;
-                            let mut count=0;
-                            while b.acc>=b.interval-EPS && count<8 {
-                                b.acc-=b.interval;count+=1;
+                    if !self.units[i].alive {
+                        break;
+                    }
+                    let Some(j) = self.units[i].buffs.iter().position(|b| b.seq == seq) else {
+                        continue;
+                    };
+                    let b = &mut self.units[i].buffs[j];
+                    if let Some(symbol) = &b.on_tick {
+                        let count = if b.interval > 0.0 {
+                            b.acc += self.dt;
+                            let mut count = 0;
+                            while b.acc >= b.interval - EPS && count < 8 {
+                                b.acc -= b.interval;
+                                count += 1;
                             }
                             count
-                        }else{1};
-                        if count>0{
-                            if matches!(symbol.as_str(),varkis::DECAY|varkis::LIVE_DECAY) {
-                                self.decay_barrier(i,seq)?;
-                            } else if symbol==statuses::RESIST_DECAY {
-                                for _ in 0..count {self.resist_decay(i)?;}
-                            } else if symbol==hit_rules::DRIZZLE {
-                                let id=b.source.ok_or("missing drizzle caster")?;
-                                let caster=self.lookup(id)?;
-                                let damage=self.hooks.get("damaged").and_then(|hooks|hooks.iter().find_map(|h|{
-                                    if h.owner==Some(id) && let Rule::AfterHit{effect}=&h.rule && effect["name"]=="texas_drizzle"{effect["damage"].as_f64()}else{None}
-                                })).ok_or("missing registered drizzle damage")?;
-                                for _ in 0..count{self.hit_damage(caster,i,"arts",damage,strike::HitOrigin::Periodic,&mut |_,_,_|Ok(()))?;}
-                            } else if symbol==bosses::SURGE_TICK {
-                                let owner=b.tick_owner.ok_or("surge callback lacks original caster")?;
-                                for _ in 0..count {self.surge_tick(owner,i)?;}
-                            } else {return Err(format!("unmapped periodic buff {symbol}"));}
+                        } else {
+                            1
+                        };
+                        if count > 0 {
+                            if matches!(symbol.as_str(), varkis::DECAY | varkis::LIVE_DECAY) {
+                                self.decay_barrier(i, seq)?;
+                            } else if symbol == statuses::RESIST_DECAY {
+                                for _ in 0..count {
+                                    self.resist_decay(i)?;
+                                }
+                            } else if symbol == hit_rules::DRIZZLE {
+                                let id = b.source.ok_or("missing drizzle caster")?;
+                                let caster = self.lookup(id)?;
+                                let damage = self
+                                    .hooks
+                                    .get("damaged")
+                                    .and_then(|hooks| {
+                                        hooks.iter().find_map(|h| {
+                                            if h.owner == Some(id)
+                                                && let Rule::AfterHit { effect } = &h.rule
+                                                && effect["name"] == "texas_drizzle"
+                                            {
+                                                effect["damage"].as_f64()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                    })
+                                    .ok_or("missing registered drizzle damage")?;
+                                for _ in 0..count {
+                                    self.hit_damage(
+                                        caster,
+                                        i,
+                                        "arts",
+                                        damage,
+                                        strike::HitOrigin::Periodic,
+                                        &mut |_, _, _| Ok(()),
+                                    )?;
+                                }
+                            } else if symbol == bosses::SURGE_TICK {
+                                let owner =
+                                    b.tick_owner.ok_or("surge callback lacks original caster")?;
+                                for _ in 0..count {
+                                    self.surge_tick(owner, i)?;
+                                }
+                            } else {
+                                return Err(format!("unmapped periodic buff {symbol}"));
+                            }
                         }
                     }
-                    if let Some(j)=self.units[i].buffs.iter().position(|b|b.seq==seq){
-                        self.advance_buff_expiry(i,j)?;
+                    if let Some(j) = self.units[i].buffs.iter().position(|b| b.seq == seq) {
+                        self.advance_buff_expiry(i, j)?;
                     }
                 }
-            }else{
-                let mut j=0;
-                while j<self.units[i].buffs.len(){
-                    if !self.advance_buff_expiry(i,j)?{j+=1;}
+            } else {
+                let mut j = 0;
+                while j < self.units[i].buffs.len() {
+                    if !self.advance_buff_expiry(i, j)? {
+                        j += 1;
+                    }
                 }
             }
             self.regenerate(i)?;

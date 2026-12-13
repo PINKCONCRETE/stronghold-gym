@@ -204,17 +204,24 @@ impl FieldCatalog {
         let mut pending: Vec<_> = rows.defs.keys().cloned().collect();
         while let Some(key) = pending.pop() {
             let def = &rows.defs[&key]["ability"];
-            let field=match def["factory"].as_str() {
+            let field = match def["factory"].as_str() {
                 Some(crate::field::DEATH_SPAWN_FACTORY) => "DeadSpawn.enemy_key",
                 Some(crate::field::REPLACEMENT_FACTORY) => "deathrattle.enemy_key",
-                _=>continue,
+                _ => continue,
             };
-            let child = spec["enemyOverrides"][&key]["talents"]["bbStr"].get(field)
+            let child = spec["enemyOverrides"][&key]["talents"]["bbStr"]
+                .get(field)
                 .unwrap_or(&def["strings"][field]);
-            if let Some(child) = child.as_str().filter(|s|!s.is_empty() && !rows.defs.contains_key(*s)) {
-                let def = self.enemies.get(child).ok_or_else(||format!("missing split child definition {child}"))?;
+            if let Some(child) = child
+                .as_str()
+                .filter(|s| !s.is_empty() && !rows.defs.contains_key(*s))
+            {
+                let def = self
+                    .enemies
+                    .get(child)
+                    .ok_or_else(|| format!("missing split child definition {child}"))?;
                 pending.push(child.to_owned());
-                rows.defs.insert(child.to_owned(),def.clone());
+                rows.defs.insert(child.to_owned(), def.clone());
             }
         }
         // Stable order preserves the original sequence for ties across waves.

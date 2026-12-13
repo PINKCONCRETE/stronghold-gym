@@ -50,7 +50,12 @@ pub fn collider_tiles([x, y]: [f64; 2]) -> [i16; 5] {
 #[target_feature(enable = "avx2")]
 unsafe fn collider_pairs(xy: &[[f64; 2]], rows: &mut [[i16; 5]]) {
     use std::arch::x86_64::*;
-    for (pair, out) in xy.chunks_exact(2).zip(rows.chunks_exact_mut(2)) {
+    for (pair, out) in xy
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rows.as_chunks_mut::<2>().0)
+    {
         let v = unsafe { _mm256_loadu_pd(pair[0].as_ptr()) };
         let tiles = _mm256_round_pd::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
         let diff = _mm256_andnot_pd(_mm256_set1_pd(-0.0), _mm256_sub_pd(v, tiles));

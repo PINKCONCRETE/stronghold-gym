@@ -1,10 +1,12 @@
 import json
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
+from numpy.typing import NDArray
 
 from ash_core import tactical_schema as tac
 from ash_core.config import DEFAULT_GAME_VERSION
@@ -114,7 +116,9 @@ def test_preset_sizes() -> None:
     ]
 
 
-def test_worker_reuse_and_ready_order_preserve_complete_trajectories(monkeypatch) -> None:
+def test_worker_reuse_and_ready_order_preserve_complete_trajectories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     mode = evaluation_mode(DEFAULT_GAME_VERSION)
     torch.manual_seed(123)
     torch.set_num_threads(1)
@@ -123,7 +127,9 @@ def test_worker_reuse_and_ready_order_preserve_complete_trajectories(monkeypatch
     # when BLAS dispatches a different kernel for a ready batch of one.
     forward = actor.forward
 
-    def single_row_inference(obs, **kwargs):
+    def single_row_inference(
+        obs: dict[str, torch.Tensor], **kwargs: Any
+    ) -> tuple[torch.Tensor, ...]:
         rows = [
             forward({key: value[i : i + 1] for key, value in obs.items()}, **kwargs)
             for i in range(len(obs["global_vec"]))
@@ -132,7 +138,8 @@ def test_worker_reuse_and_ready_order_preserve_complete_trajectories(monkeypatch
 
     monkeypatch.setattr(actor, "forward", single_row_inference)
     seats = tuple(range(4))
-    args = (actor, mode, [73, 74], seats, [None, None])
+    opponents: list[StrongholdTacticalPolicy | None] = [None, None]
+    args = (actor, mode, [73, 74], seats, opponents)
     expected = play_batch(*args, deterministic=True, collect=True, record_actions=True)
     with closing(CompetitiveWorkers(2)) as workers:
         for ready_first, limit in ((False, 2), (True, 2), (True, 1)):
@@ -248,7 +255,9 @@ def test_full_match_resume(tmp_path: Path) -> None:
         main([*args, "--resume", "--seed", "17"])
 
 
-def test_disconnect_restarts_complete_batch(tmp_path, monkeypatch):
+def test_disconnect_restarts_complete_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     torch.set_num_threads(1)
     args = [
         "--model",
@@ -273,7 +282,9 @@ def test_disconnect_restarts_complete_batch(tmp_path, monkeypatch):
     main([*args, "--run-dir", str(tmp_path / "clean")])
     calls = 0
 
-    def interrupted(env, *action):
+    def interrupted(
+        env: StrongholdTacticalEnv, *action: int
+    ) -> tuple[NDArray[np.uint8], int, float, bool, dict[str, Any]]:
         nonlocal calls
         calls += 1
         result = original(env, *action)

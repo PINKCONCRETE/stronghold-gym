@@ -178,13 +178,17 @@ impl Field {
                         .get("factory")
                         .ok_or_else(|| format!("missing enemy kit metadata for {key}"))?;
                     if !factory.is_null() {
-                        u.enemy_ability = build_ability(key, &u.base, ability, overrides, factory)?.into();
+                        u.enemy_ability =
+                            build_ability(key, &u.base, ability, overrides, factory)?.into();
                         if factory == super::deepsea::SWIM {
-                            u.extras.as_mut().ok_or("missing swimmer memory")?["memory"]["immuneDrown"]=json!(true);
+                            u.extras.as_mut().ok_or("missing swimmer memory")?["memory"]["immuneDrown"] =
+                                json!(true);
                         }
                         if factory == super::splits::TIMES_FACTORY {
-                            let arts_only = ability["timesArtsOnly"].as_bool().ok_or("missing kitTimes artsOnly registration")?;
-                            self.install_times(i,arts_only)?;
+                            let arts_only = ability["timesArtsOnly"]
+                                .as_bool()
+                                .ok_or("missing kitTimes artsOnly registration")?;
+                            self.install_times(i, arts_only)?;
                             continue;
                         }
                         if factory == super::reborn::CREATION {
@@ -208,17 +212,22 @@ impl Field {
                     }
                 }
                 Rule::BossKit if ability["bossFactory"] == false => {}
-                Rule::BossKit if super::pipe::instrument(key) && ability["bossFactory"]==true => {
-                    let header=ability_header(key,&u.base,ability,overrides,json!([]))?;
-                    self.install_instrument(i,header)?;
+                Rule::BossKit if super::pipe::instrument(key) && ability["bossFactory"] == true => {
+                    let header = ability_header(key, &u.base, ability, overrides, json!([]))?;
+                    self.install_instrument(i, header)?;
                 }
-                Rule::BossKit if key==super::echo::ECHO && ability["bossFactory"]==true => {
-                    let exempt=ability["supplyExempt"].as_bool().ok_or("missing season echo HP policy")?;
-                    let header=ability_header(key,&u.base,ability,overrides,json!([]))?;
-                    self.install_echo(i,header,exempt)?;
+                Rule::BossKit if key == super::echo::ECHO && ability["bossFactory"] == true => {
+                    let exempt = ability["supplyExempt"]
+                        .as_bool()
+                        .ok_or("missing season echo HP policy")?;
+                    let header = ability_header(key, &u.base, ability, overrides, json!([]))?;
+                    self.install_echo(i, header, exempt)?;
                 }
                 Rule::BossKit if key == super::gun::GUN && ability["bossFactory"] == true => {
-                    let rules = ability.get("gun").ok_or("gun needs raw ASPD and template routes")?.clone();
+                    let rules = ability
+                        .get("gun")
+                        .ok_or("gun needs raw ASPD and template routes")?
+                        .clone();
                     let ab = ability_header(key, &u.base, ability, overrides, json!([]))?;
                     self.install_gun(i, ab, &rules)?;
                 }
@@ -257,13 +266,21 @@ impl Field {
         for (h_index, h) in list.iter().enumerate() {
             match &h.rule {
                 Rule::IndomDeploy if !h.once => self.spend_free_deploy(i)?,
-                Rule::DeployBond(rule) if !h.once => self.deploy_bond(i,h.owner,false,rule)?,
-                Rule::DeployTalent(rule) if !h.once => self.deploy_talent(self.lookup(h.owner.ok_or("missing deployment talent owner")?)?, i, rule)?,
-                Rule::Stylist { .. } if !h.once && h.owner!=Some(id) => {},
-                Rule::Librator { .. } if !h.once && h.owner!=Some(id) => {},
+                Rule::DeployBond(rule) if !h.once => self.deploy_bond(i, h.owner, false, rule)?,
+                Rule::DeployTalent(rule) if !h.once => self.deploy_talent(
+                    self.lookup(h.owner.ok_or("missing deployment talent owner")?)?,
+                    i,
+                    rule,
+                )?,
+                Rule::Stylist { .. } if !h.once && h.owner != Some(id) => {}
+                Rule::Librator { .. } if !h.once && h.owner != Some(id) => {}
                 Rule::ConditionalStat(_) if h.owner != Some(id) && !h.once => {}
                 Rule::Wildfire { .. } if h.owner != Some(id) => {}
-                Rule::InjuryAura(aura) if !h.once => self.sync_injury_aura(self.lookup(h.owner.ok_or("missing aura owner")?)?, aura, None)?,
+                Rule::InjuryAura(aura) if !h.once => self.sync_injury_aura(
+                    self.lookup(h.owner.ok_or("missing aura owner")?)?,
+                    aura,
+                    None,
+                )?,
                 Rule::DeployFilter {
                     filter: DeployFilter::Owner,
                     ..
@@ -291,13 +308,13 @@ impl Field {
                     }
                     u.terrain_mem = json!({"terrain":0,"airAtk":0,"airMul":1,"airPx":null}).into();
                     if t.flow {
-                        u.terrain_mem.moved(u.position[0],u.position[1]);
+                        u.terrain_mem.moved(u.position[0], u.position[1]);
                     }
                 }
                 rule => return Err(format!("deploy[{h_index}] on entity {id}: {rule:?}")),
             }
         }
-        let list=self.hooks.get_mut("deploy").unwrap();
+        let list = self.hooks.get_mut("deploy").unwrap();
         list.retain(|h| !h.once);
         if list.is_empty() {
             self.hooks.remove("deploy");
@@ -306,35 +323,69 @@ impl Field {
     }
 
     pub(super) fn split_children(&mut self, i: usize, key: &str, count: usize) -> Result<()> {
-        self.split_children_at(i,key,count,None,super::splits::remaining_route(&self.units[i])?)
+        self.split_children_at(
+            i,
+            key,
+            count,
+            None,
+            super::splits::remaining_route(&self.units[i])?,
+        )
     }
-    pub(super) fn split_children_at(&mut self,i:usize,key:&str,count:usize,pos:Option<[f64;2]>,route:Value)->Result<()>{
-        let parent=&self.units[i];
-        let [x,y]=parent.position;
-        let id=parent.id;
-        let route=serde_json::from_value(route).map_err(|e|e.to_string())?;
-        let owner=parent.owner.clone();
-        let source=parent.spawn_meta["sourcePlayerId"].as_str().map(str::to_owned);
-        let mut mods=parent.spawn_meta["mods"].clone();
+    pub(super) fn split_children_at(
+        &mut self,
+        i: usize,
+        key: &str,
+        count: usize,
+        pos: Option<[f64; 2]>,
+        route: Value,
+    ) -> Result<()> {
+        let parent = &self.units[i];
+        let [x, y] = parent.position;
+        let id = parent.id;
+        let route = serde_json::from_value(route).map_err(|e| e.to_string())?;
+        let owner = parent.owner.clone();
+        let source = parent.spawn_meta["sourcePlayerId"]
+            .as_str()
+            .map(str::to_owned);
+        let mut mods = parent.spawn_meta["mods"].clone();
         if !mods["bountyId"].is_null() || !mods["bountyCoins"].is_null() {
-            let mods=mods.as_object_mut().ok_or("invalid split modifiers")?;
+            let mods = mods.as_object_mut().ok_or("invalid split modifiers")?;
             mods.remove("bountyId");
             mods.remove("bountyCoins");
         }
-        let unite=self.lifecycle.as_ref().is_some_and(|l|l["kind"]=="unite");
+        let unite = self
+            .lifecycle
+            .as_ref()
+            .is_some_and(|l| l["kind"] == "unite");
         for n in 0..count {
-            let offset=(n as f64-(count as f64-1.0)/2.0)*0.2;
-            let child=self.spawn(Spawn{at:self.time,key:key.into(),route_index:0,explicit_route:Some(Route::clone(&route)),
-                mods:mods.clone(),pos:Some(pos.unwrap_or([y,x+offset])),source:source.clone(),owner:owner.clone(),bounty:Value::Null,
-                tag:None,count:None,in_total:false,precounted:None})?;
+            let offset = (n as f64 - (count as f64 - 1.0) / 2.0) * 0.2;
+            let child = self.spawn(Spawn {
+                at: self.time,
+                key: key.into(),
+                route_index: 0,
+                explicit_route: Some(Route::clone(&route)),
+                mods: mods.clone(),
+                pos: Some(pos.unwrap_or([y, x + offset])),
+                source: source.clone(),
+                owner: owner.clone(),
+                bounty: Value::Null,
+                tag: None,
+                count: None,
+                in_total: false,
+                precounted: None,
+            })?;
             if unite {
-                let j=self.lookup(child)?;
-                self.units[j].spawn_meta["uniteRuntime"]=json!(true);
+                let j = self.lookup(child)?;
+                self.units[j].spawn_meta["uniteRuntime"] = json!(true);
             }
-            if self.hooks.contains_key("deploy") {self.deploy_enemy(child)?;}
-            if self.hooks.contains_key("enemySpawn") {self.install_enemy(child)?;}
+            if self.hooks.contains_key("deploy") {
+                self.deploy_enemy(child)?;
+            }
+            if self.hooks.contains_key("enemySpawn") {
+                self.install_enemy(child)?;
+            }
         }
-        if count>0 {
+        if count > 0 {
             self.event(json!(["fx","summon",js_round(x*100.)/100.,js_round(y*100.)/100.,{"id":id,"key":key,"n":count}]));
         }
         Ok(())
@@ -448,10 +499,10 @@ impl Field {
                     Value::Null | Value::String(_) => None,
                     _ => return Err(format!("unsupported {name} override {value}")),
                 };
-                if let Some(n) = n.filter(|n| n.is_finite()) {
-                    if name != "aspd" || n != 0.0 {
-                        def[name] = json!(n.max(floor));
-                    }
+                if let Some(n) = n.filter(|n| n.is_finite())
+                    && (name != "aspd" || n != 0.0)
+                {
+                    def[name] = json!(n.max(floor));
                 }
             }
             overridden = def;
@@ -679,13 +730,19 @@ fn build_ability(
     factory: &Value,
 ) -> Result<Value> {
     let handlers = match factory.as_str() {
-        Some(super::splits::DEATH_SPAWN_FACTORY) => json!([{"death":{"$callback":super::splits::DEATH}}]),
-        Some(super::reborn::REPLACEMENT_FACTORY) => json!([{"death":{"$callback":super::reborn::REPLACE}}]),
+        Some(super::splits::DEATH_SPAWN_FACTORY) => {
+            json!([{"death":{"$callback":super::splits::DEATH}}])
+        }
+        Some(super::reborn::REPLACEMENT_FACTORY) => {
+            json!([{"death":{"$callback":super::reborn::REPLACE}}])
+        }
         Some(super::reborn::CREATION) => super::reborn::handlers(),
         Some(super::splits::TIMES_FACTORY) => super::splits::times_handlers(),
         Some(super::prisoners::FACTORY) => super::prisoners::handlers(),
         Some(super::deepsea::SWIM) => super::deepsea::handlers(),
-        Some("ec99c80f86c0fe51e1e41790ac8af684934d48601e8d5a743a4f701466285416") => json!([{"sil":true,"death":{"$callback":super::effects::DEATH_BOOM}}]),
+        Some("ec99c80f86c0fe51e1e41790ac8af684934d48601e8d5a743a4f701466285416") => {
+            json!([{"sil":true,"death":{"$callback":super::effects::DEATH_BOOM}}])
+        }
         Some("e9390776390a4def0e812f5ae00581c0de5c67ff5cb5be842869247512787dcd") => {
             json!([{"spawn":{"$callback":"3f4fd5a16d4c2d58ab5bf9195933ab67eba97d877d763fddfa9665c02976c183"}}])
         }

@@ -1,15 +1,24 @@
 use super::{Field, Result, js_round, strike::HitOrigin};
 use serde_json::json;
 
+pub(super) struct Lexicon {
+    pub chance: f64,
+    pub scale: f64,
+    pub sluggish: f64,
+    pub elem: f64,
+    pub emit: u32,
+}
 impl Field {
     pub(super) fn lexicon(
         &mut self,
         i: usize,
-        chance: f64,
-        scale: f64,
-        sluggish: f64,
-        elem: f64,
-        emit: u32,
+        Lexicon {
+            chance,
+            scale,
+            sluggish,
+            elem,
+            emit,
+        }: Lexicon,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
         if chance <= 0.0 || scale <= 0.0 {

@@ -29,7 +29,7 @@ impl Field {
         slots: &[MapSlot],
         defs: &Value,
         elites: &[u32],
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let mut spawns = Vec::new();
         for seat in holders {
@@ -109,7 +109,7 @@ impl Field {
         slot: &MapSlot,
         def: &Value,
         aggro: i64,
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<u32> {
         let [r, c] = slot.pos;
         let source = json!({"players":[{"playerId":pid,"units":[{"kind":"token","tokenId":key,"row":r,"col":c,"dir":slot.dir,"abs":true}]}]});

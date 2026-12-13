@@ -27,6 +27,9 @@ fn main() {
             .arg(out.join(format!("{name}_catalog.json")))
             .status()
             .expect("Node.js 22+ is required to compile the native catalogs");
-        assert!(status.success(), "Cannot compile the {name} catalog. Verify the submodule and run npm ci --prefix third_party/stronghold-protocol --omit=dev --ignore-scripts.");
+        assert!(
+            status.success(),
+            "Cannot compile the {name} catalog. Verify the submodule and run npm ci --prefix third_party/stronghold-protocol --omit=dev --ignore-scripts."
+        );
     }
 }

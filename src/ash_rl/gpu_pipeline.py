@@ -542,11 +542,11 @@ class OverlappedRolloutCollector:
             act_arr = np.asarray(flat_act_list, dtype=np.int64)
             lp_arr = np.asarray(flat_lp_list, dtype=np.float32)
             if self._use_cuda:
-                b_actions = torch.from_numpy(act_arr).pin_memory().to(
-                    self._device, non_blocking=True
+                b_actions = (
+                    torch.from_numpy(act_arr).pin_memory().to(self._device, non_blocking=True)
                 )
-                b_logprobs = torch.from_numpy(lp_arr).pin_memory().to(
-                    self._device, non_blocking=True
+                b_logprobs = (
+                    torch.from_numpy(lp_arr).pin_memory().to(self._device, non_blocking=True)
                 )
             else:
                 b_actions = torch.from_numpy(act_arr).to(self._device)

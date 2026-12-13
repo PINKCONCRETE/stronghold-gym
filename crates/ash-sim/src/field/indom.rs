@@ -29,7 +29,7 @@ impl Field {
         &mut self,
         i: usize,
         seats: &[Seat],
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let u = &self.units[i];
         let e = u.extras.as_ref().ok_or("missing death memory")?;

@@ -118,7 +118,9 @@ def test_training_team_score_and_seat_contributions() -> None:
         "seat_boss_shares": {f"seat_{s}": s / 6 for s in range(4)},
         "seat_is_mvp": {f"seat_{s}": s == 3 for s in range(4)},
     }
-    stats = {c: defaultdict(list) for c in ("all", "ultimate", "endgame")}
+    stats: dict[str, dict[str, list[float]]] = {
+        c: defaultdict(list) for c in ("all", "ultimate", "endgame")
+    }
     scores: list[float] = []
     _record_match_stats(stats, scores, spec, final)
     _record_match_stats(stats, scores, spec, final | {"surrogate_battles": 1})
@@ -243,6 +245,7 @@ def test_gate_requires_bound_manifest_before_promotion(
     paths[0].with_suffix(".manifest.json").write_text(json.dumps(changed))
     assert main(args) == 1
     assert "fingerprint" in json.loads(capsys.readouterr().out)["manifest_errors"]["candidate"]
+
 
 def test_previous_release_checkpoint_rejected_before_rollout(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

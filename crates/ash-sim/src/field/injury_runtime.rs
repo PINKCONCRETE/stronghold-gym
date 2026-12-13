@@ -47,10 +47,9 @@ impl Field {
         &mut self,
         source: Option<usize>,
         target: usize,
-        ty: &str,
+        super::strike::DamageKind { ty, origin }: super::strike::DamageKind<'_>,
         key: &str,
         mut amount: f64,
-        origin: HitOrigin,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<f64> {
         let buffs = &self.units[target].buffs;
@@ -122,13 +121,15 @@ impl Field {
                         && d["observeInjury"].is_null()
                         && d["damageReduction"].is_null();
                     if empty {
-                        let barrier=b.on_remove.as_deref()==Some(super::varkis::REMOVE);
+                        let barrier = b.on_remove.as_deref() == Some(super::varkis::REMOVE);
                         if b.on_remove.is_some() && !barrier {
                             return Err(format!("shield removal callback {}", b.key));
                         }
                         let removed = self.units[target].buffs.remove(idx);
                         self.units[target].invalidate_stats();
-                        if barrier {self.barrier_fx(target,"varkisShieldEnd");}
+                        if barrier {
+                            self.barrier_fx(target, "varkisShieldEnd");
+                        }
                         if removed.visible || removed.status.is_some() {
                             let key = removed.status.unwrap_or(removed.key);
                             if !self.units[target]
@@ -215,7 +216,9 @@ impl Field {
                     return Ok(());
                 }
                 match origin {
-                    HitOrigin::Normal | HitOrigin::SkillAttack | HitOrigin::Splash => (target, HitOrigin::Mark(i == o)),
+                    HitOrigin::Normal | HitOrigin::SkillAttack | HitOrigin::Splash => {
+                        (target, HitOrigin::Mark(i == o))
+                    }
                     HitOrigin::Reflection => (target, HitOrigin::Mark(false)),
                     HitOrigin::Addition | HitOrigin::Mark(_) => return Ok(()),
                     _ => return Err("missing attack type for Mlynar mark".into()),
@@ -239,7 +242,10 @@ impl Field {
         }
         let target = self.units[j].id;
         let add = match origin {
-            HitOrigin::Normal | HitOrigin::SkillAttack | HitOrigin::Splash | HitOrigin::Mark(true) => true,
+            HitOrigin::Normal
+            | HitOrigin::SkillAttack
+            | HitOrigin::Splash
+            | HitOrigin::Mark(true) => true,
             HitOrigin::Reflection | HitOrigin::Mark(false) => false,
             HitOrigin::Addition | HitOrigin::Element => return Ok(()),
             _ => return Err("missing Mlynar carried-damage origin".into()),

@@ -6,7 +6,7 @@
 
 ## 构建
 
-常规构建使用稳定 Rust 和系统分配器，无需本机指令集或 CUDA。已有 uv 和 Cargo 缓存时可给安装脚本加 `--offline`，程序会在当前虚拟环境重装扩展并检查接口。
+从[快速开始](../../README.md#快速开始)获取子模块并安装依赖。Cargo 通过 Node 从锁定的子模块生成两张索引表，写入本机目标目录。常规构建使用稳定 Rust 和系统分配器，无需本机指令集或 CUDA。已有 uv 和 Cargo 缓存时可给安装脚本加 `--offline`，程序会在当前虚拟环境重装扩展并检查接口。
 
 ```sh
 uv run --no-sync python scripts/v7/install_native.py
@@ -32,6 +32,15 @@ uv run --no-sync python scripts/v7/install_native.py --pgo runs/v75-local/pgo
 ```powershell
 $py = ".\.venv\Scripts\python.exe"
 & $py scripts/v7/prepare_windows_pgo.py --output target/v75-llvm --cache runs/v75 --download
+```
+
+在 Windows 上运行整个工作区的 Rust 测试时，PyO3 测试程序需要在当前会话中找到 Python DLL。
+
+```powershell
+$pythonHome = & $py -c "import sys; print(sys.base_prefix)"
+$env:PATH = "$pythonHome;$env:PATH"
+$env:PYO3_PYTHON = (Resolve-Path $py).Path
+cargo test --workspace --locked
 ```
 
 本机没有独立的 MinGW C 编译器，因此选用项目内的 Zig 0.14.1 编译 mimalloc。已有可用的目标 C 工具链可以跳过这段。变量只设置在当前 PowerShell 会话中。

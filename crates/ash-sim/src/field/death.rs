@@ -30,96 +30,181 @@ pub(super) fn inactive_sourceless_kill(rule: &Rule, victim: &Unit) -> bool {
     }
 }
 
-#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)]
-#[serde(tag="effect",rename_all="snake_case",deny_unknown_fields)]
-pub(super) enum KillTalent{
-    OwnerStack{atk:f64,cap:f64},
-    SkillDp{skill:String,extra:f64},
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "effect", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum KillTalent {
+    OwnerStack { atk: f64, cap: f64 },
+    SkillDp { skill: String, extra: f64 },
 }
 
 impl Field {
-    pub(super) fn apply_kill_talent(&mut self,o:usize,k:usize,j:usize,talent:&KillTalent)->Result<()> {
-        let owner=self.units[o].id;
-        match talent{
-            KillTalent::SkillDp{skill,extra}=>{
-                if k==o && self.units[o].skill_active && self.units[o].skill.as_ref().is_some_and(|s|s["id"]==skill.as_str()){
-                    self.add_owner_dp(o,*extra);
+    pub(super) fn apply_kill_talent(
+        &mut self,
+        o: usize,
+        k: usize,
+        j: usize,
+        talent: &KillTalent,
+    ) -> Result<()> {
+        let owner = self.units[o].id;
+        match talent {
+            KillTalent::SkillDp { skill, extra } => {
+                if k == o
+                    && self.units[o].skill_active
+                    && self.units[o]
+                        .skill
+                        .as_ref()
+                        .is_some_and(|s| s["id"] == skill.as_str())
+                {
+                    self.add_owner_dp(o, *extra);
                 }
             }
-            KillTalent::OwnerStack{atk,cap}=>{
-                let u=&self.units[k];
-                if self.units[j].side!="enemy" || (k!=o && (u.kind!="token" || u.extras.as_ref().unwrap()["ownerUnit"]!=owner))
-                    || !self.units[o].active() || self.units[o].removed{return Ok(());}
-                let mut b=self.make_field_buff("dusk:realm",f64::INFINITY,None,json!({"atkPct":atk}))?;
-                b.duration=None;b.time_left=None;
-                let d=b.details.as_mut().ok_or("missing Dusk talent metadata")?;d["maxStacks"]=json!(cap);d["refresh"]=json!("stack");
-                if let Some(old)=self.units[o].buffs.iter_mut().find(|b|b.key=="dusk:realm"){
-                    let d=old.details.as_mut().ok_or("missing existing Dusk stack metadata")?;
-                    let max=cap.max(d["maxStacks"].as_f64().unwrap_or(1.));
-                    old.stacks=(old.stacks+1.).min(max);d["maxStacks"]=json!(max);
-                    old.time_left=None;old.duration=None;old.mods=b.mods;
-                }else{self.units[o].buffs.push(b);}
+            KillTalent::OwnerStack { atk, cap } => {
+                let u = &self.units[k];
+                if self.units[j].side != "enemy"
+                    || (k != o
+                        && (u.kind != "token" || u.extras.as_ref().unwrap()["ownerUnit"] != owner))
+                    || !self.units[o].active()
+                    || self.units[o].removed
+                {
+                    return Ok(());
+                }
+                let mut b =
+                    self.make_field_buff("dusk:realm", f64::INFINITY, None, json!({"atkPct":atk}))?;
+                b.duration = None;
+                b.time_left = None;
+                let d = b.details.as_mut().ok_or("missing Dusk talent metadata")?;
+                d["maxStacks"] = json!(cap);
+                d["refresh"] = json!("stack");
+                if let Some(old) = self.units[o]
+                    .buffs
+                    .iter_mut()
+                    .find(|b| b.key == "dusk:realm")
+                {
+                    let d = old
+                        .details
+                        .as_mut()
+                        .ok_or("missing existing Dusk stack metadata")?;
+                    let max = cap.max(d["maxStacks"].as_f64().unwrap_or(1.));
+                    old.stacks = (old.stacks + 1.).min(max);
+                    d["maxStacks"] = json!(max);
+                    old.time_left = None;
+                    old.duration = None;
+                    old.mods = b.mods;
+                } else {
+                    self.units[o].buffs.push(b);
+                }
                 self.units[o].invalidate_stats();
             }
         }
         Ok(())
     }
 
-
-    pub(super) fn fatal_intervention(&mut self,source:usize,target:usize)->Result<()> {
-        let mut prevented=false;
-        let count=self.hooks.get("fatal").map_or(0,Vec::len);
-        for n in 0..count{
-            let h=&self.hooks["fatal"][n];
-            if !h.once && let Rule::Unknown{symbol}=&h.rule {
-                match symbol.as_str(){
-                    "59fc828e7e0415c5aaac8ce81eef8c03d0a8ac8207c23ef662ba69420b57d30f" if h.owner.is_some()=>{
-                        let id=self.units[target].id;
-                        if prevented || h.owner!=Some(id){continue;}
-                        let n=self.units[target].extras.as_ref().unwrap()["memory"]["shadows"].as_u64().unwrap_or(0);
-                        if n<=1{continue;}
-                        let per_block=self.hooks.get("deploy").into_iter().flatten().find_map(|d|match &d.rule{
-                            Rule::DeployFilter{descriptor:Some(v),..} if d.owner==Some(id)=>v["wolf"]["per_block"].as_f64(),
-                            _=>None,
-                        }).ok_or("missing wolf shadow block factor")?;
-                        prevented=true;
-                        self.wolf_shadows(target,n-1,per_block,false)?;
+    pub(super) fn fatal_intervention(&mut self, source: usize, target: usize) -> Result<()> {
+        let mut prevented = false;
+        let count = self.hooks.get("fatal").map_or(0, Vec::len);
+        for n in 0..count {
+            let h = &self.hooks["fatal"][n];
+            if !h.once
+                && let Rule::Unknown { symbol } = &h.rule
+            {
+                match symbol.as_str() {
+                    "59fc828e7e0415c5aaac8ce81eef8c03d0a8ac8207c23ef662ba69420b57d30f"
+                        if h.owner.is_some() =>
+                    {
+                        let id = self.units[target].id;
+                        if prevented || h.owner != Some(id) {
+                            continue;
+                        }
+                        let n = self.units[target].extras.as_ref().unwrap()["memory"]["shadows"]
+                            .as_u64()
+                            .unwrap_or(0);
+                        if n <= 1 {
+                            continue;
+                        }
+                        let per_block = self
+                            .hooks
+                            .get("deploy")
+                            .into_iter()
+                            .flatten()
+                            .find_map(|d| match &d.rule {
+                                Rule::DeployFilter {
+                                    descriptor: Some(v),
+                                    ..
+                                } if d.owner == Some(id) => v["wolf"]["per_block"].as_f64(),
+                                _ => None,
+                            })
+                            .ok_or("missing wolf shadow block factor")?;
+                        prevented = true;
+                        self.wolf_shadows(target, n - 1, per_block, false)?;
                         self.units[target].read_stats()?;
-                        self.units[target].hp=self.units[target].cached_max.ok_or("missing max HP on shadow loss")?;
-                        let [x,y]=self.units[target].position;
+                        self.units[target].hp = self.units[target]
+                            .cached_max
+                            .ok_or("missing max HP on shadow loss")?;
+                        let [x, y] = self.units[target].position;
                         self.event(json!(["fx","wolfShadowLost",js_round(x*100.)/100.,js_round(y*100.)/100.,{"id":id,"n":n-1}]));
                         continue;
                     }
-                    "042e4d928289c6fbb1c1c289c74265feff3eac170274fdee113de9fb68732909" if h.owner.is_some()=>{
-                        let t=&self.units[target];
-                        if prevented || h.owner!=Some(t.id){continue;}
-                        let mem=&t.extras.as_ref().unwrap()["memory"];
-                        let st=&mem["demetrS3"];
-                        if st.is_object() && t.skill_active && t.skill.as_ref().is_some_and(|sk|sk["id"]=="skchr_demetr_3"){
-                            if st["undead"]!=true{return Err("Demetr S3 first fatal hit: undying/retreat scheduling".into());}
-                            prevented=true;
-                        }else if mem["demetrGraceUntil"].as_f64().is_some_and(|end|self.time<end-super::EPS){prevented=true;}
-                        continue;
-                    }
-                    "878fd501452d0ba081c9ac2a6d13b844199a555cc0988425970d51effca3bfea" if h.owner.is_some()=>{
-                        if h.owner==Some(self.units[target].id) && !prevented{
-                            let st=&self.units[target].extras.as_ref().unwrap()["memory"]["huangDefib"];
-                            prevented=st["undeadA"]==true || st["undeadB"]==true;
+                    "042e4d928289c6fbb1c1c289c74265feff3eac170274fdee113de9fb68732909"
+                        if h.owner.is_some() =>
+                    {
+                        let t = &self.units[target];
+                        if prevented || h.owner != Some(t.id) {
+                            continue;
+                        }
+                        let mem = &t.extras.as_ref().unwrap()["memory"];
+                        let st = &mem["demetrS3"];
+                        if st.is_object()
+                            && t.skill_active
+                            && t.skill
+                                .as_ref()
+                                .is_some_and(|sk| sk["id"] == "skchr_demetr_3")
+                        {
+                            if st["undead"] != true {
+                                return Err(
+                                    "Demetr S3 first fatal hit: undying/retreat scheduling".into(),
+                                );
+                            }
+                            prevented = true;
+                        } else if mem["demetrGraceUntil"]
+                            .as_f64()
+                            .is_some_and(|end| self.time < end - super::EPS)
+                        {
+                            prevented = true;
                         }
                         continue;
                     }
-                    "85db497d9ed2d0bd6e7d0aa0c53a750604687a5818e12dd9b48b2e6c9976c2df" if h.owner.is_some()=>{
-                        if h.owner!=Some(self.units[target].id) || prevented || self.units[target].extras.as_ref().unwrap()["memory"]["downed"]==true{continue;}
+                    "878fd501452d0ba081c9ac2a6d13b844199a555cc0988425970d51effca3bfea"
+                        if h.owner.is_some() =>
+                    {
+                        if h.owner == Some(self.units[target].id) && !prevented {
+                            let st = &self.units[target].extras.as_ref().unwrap()["memory"]["huangDefib"];
+                            prevented = st["undeadA"] == true || st["undeadB"] == true;
+                        }
+                        continue;
+                    }
+                    "85db497d9ed2d0bd6e7d0aa0c53a750604687a5818e12dd9b48b2e6c9976c2df"
+                        if h.owner.is_some() =>
+                    {
+                        if h.owner != Some(self.units[target].id)
+                            || prevented
+                            || self.units[target].extras.as_ref().unwrap()["memory"]["downed"]
+                                == true
+                        {
+                            continue;
+                        }
                         return Err("active downed transition on fatal injury".into());
                     }
-                    _=>{}
+                    _ => {}
                 }
             }
-            self.strike_hook_slice("fatal",source,target,n..n+1)?;
+            self.strike_hook_slice("fatal", source, target, n..n + 1)?;
         }
-        if prevented && self.units[target].alive && self.units[target].hp<1.{
+        if prevented && self.units[target].alive && self.units[target].hp < 1. {
             self.units[target].read_stats()?;
-            self.units[target].hp=self.units[target].cached_max.ok_or("missing fatal recovery max HP")?.min(1.);
+            self.units[target].hp = self.units[target]
+                .cached_max
+                .ok_or("missing fatal recovery max HP")?
+                .min(1.);
         }
         Ok(())
     }
@@ -170,8 +255,12 @@ impl Field {
     pub(super) fn touch_ally_exit(&mut self, medic: usize, victim: usize) -> Result<()> {
         let m = &self.units[medic];
         let t = &self.units[victim];
-        if !m.active() || m.skill.is_none() || medic == victim || t.kind != "op"
-            || t.owner != m.owner || !m.range.contains(&(t.tile[0] * 21 + t.tile[1]))
+        if !m.active()
+            || m.skill.is_none()
+            || medic == victim
+            || t.kind != "op"
+            || t.owner != m.owner
+            || !m.range.contains(&(t.tile[0] * 21 + t.tile[1]))
         {
             return Ok(());
         }
@@ -181,17 +270,29 @@ impl Field {
             Some(_) => return Ok(()),
             None => return Err("missing death reason for Touch talent".into()),
         }
-        let sp = self.hooks.get("battleStart").into_iter().flatten().find_map(|h| {
-            let Rule::MapMedics { defs, .. } = &h.rule else { return None };
-            defs[&m.def_id]["talents"].as_array()?.iter().find_map(|t| {
-                if !t["description"].as_str()?.contains("被击倒") {return None;}
-                t["bb"]["sp"].as_f64().filter(|v| *v > 0.)
+        let sp = self
+            .hooks
+            .get("battleStart")
+            .into_iter()
+            .flatten()
+            .find_map(|h| {
+                let Rule::MapMedics { defs, .. } = &h.rule else {
+                    return None;
+                };
+                defs[&m.def_id]["talents"].as_array()?.iter().find_map(|t| {
+                    if !t["description"].as_str()?.contains("被击倒") {
+                        return None;
+                    }
+                    t["bb"]["sp"].as_f64().filter(|v| *v > 0.)
+                })
             })
-        }).ok_or("missing registered Touch exit SP")?;
+            .ok_or("missing registered Touch exit SP")?;
         let [x, y] = m.position;
         let id = m.id;
         self.gain_sp(medic, sp, "talent", false)?;
-        self.event(json!(["fx","spGain",js_round(x*100.)/100.,js_round(y*100.)/100.,{"id":id,"n":sp}]));
+        self.event(
+            json!(["fx","spGain",js_round(x*100.)/100.,js_round(y*100.)/100.,{"id":id,"n":sp}]),
+        );
         Ok(())
     }
 

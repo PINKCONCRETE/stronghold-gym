@@ -7,17 +7,24 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any
 
-from archive_rollout import read_numbers, state_digest
-from check_field import first_difference, runtime_env, verify_guard
+if TYPE_CHECKING or __package__:
+    from .archive_rollout import read_numbers, state_digest
+    from .check_field import first_difference, run_isolated, runtime_env, verify_guard
+else:
+    from archive_rollout import read_numbers, state_digest
+    from check_field import first_difference, run_isolated, runtime_env, verify_guard
 
 
-def numbers(raw):
+def numbers(raw: bytes) -> Any:
     # Keep integer IDs valid on restore and preserve signed binary64 zero in state comparisons.
     return json.loads(raw, parse_int=lambda token: -0.0 if token == "-0" else int(token))
 
 
-def check(directory, binary, sweeps, output, isolated, *, tail=False):
+def check(
+    directory: Path, binary: Path, sweeps: int, output: Path, isolated: bool, *, tail: bool = False
+) -> dict[str, Any]:
     with gzip.open(directory / ("tail-input.json.gz" if tail else "input.json.gz"), "rb") as fh:
         raw = fh.read()
     checkpoint = numbers(raw)
@@ -33,19 +40,17 @@ def check(directory, binary, sweeps, output, isolated, *, tail=False):
         raise ValueError("Each requested sweep needs a full frame or a frozen full-state digest")
     if len(checkpoint["fields"]) < 2:
         raise ValueError("A coupled capture requires multiple fields")
-    out = {
+    out: dict[str, Any] = {
         "start": start,
         "verifiedSweeps": 0,
         "requestedSweeps": sweeps,
         "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
     }
     if isolated:
-        from windows_isolation import run_isolated
-
         out["isolation"] = verify_guard(binary.parent / "examples/field_isolation_probe.exe")
     with tempfile.TemporaryDirectory() as cwd:
 
-        def run(args, stream):
+        def run(args: list[str], stream: IO[bytes]) -> subprocess.CompletedProcess[bytes]:
             if isolated:
                 return run_isolated(binary, args, raw, cwd, runtime_env(cwd), stdout_sink=stream)
             return subprocess.run(

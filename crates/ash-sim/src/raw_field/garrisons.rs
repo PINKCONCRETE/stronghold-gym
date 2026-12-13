@@ -106,7 +106,12 @@ impl FieldCatalog {
                 }
                 USE_SKILL => {
                     let grants = list.iter().map(|r|json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]})).collect::<Vec<_>>();
-                    global(hooks,"skillStart",0,json!({"kind":"skill_garrison","grants":grants}));
+                    global(
+                        hooks,
+                        "skillStart",
+                        0,
+                        json!({"kind":"skill_garrison","grants":grants}),
+                    );
                 }
                 DEPLOY => {
                     let rows=list.iter().map(|r|json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]})).collect::<Vec<_>>();

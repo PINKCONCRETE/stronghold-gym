@@ -93,29 +93,57 @@ impl Field {
         }
         let ab = &mut unit.enemy_ability;
         let gold = ab["form"] == "gold";
-        let ratio = ab["t"][if gold { "4.ep_damage_ratio_passion" } else { "4.ep_damage_ratio_depassion" }]
-            .as_f64().unwrap_or(0.);
+        let ratio = ab["t"][if gold {
+            "4.ep_damage_ratio_passion"
+        } else {
+            "4.ep_damage_ratio_depassion"
+        }]
+        .as_f64()
+        .unwrap_or(0.);
         let a = &mut ab["list"][1];
-        a["left"] = json!(a["cd"].as_f64().ok_or("missing Ensemble cooldown")?.max(1. / 30.));
+        a["left"] = json!(
+            a["cd"]
+                .as_f64()
+                .ok_or("missing Ensemble cooldown")?
+                .max(1. / 30.)
+        );
         a["casts"] = json!(a["casts"].as_u64().unwrap_or(0) + 1);
         let slot = a["sk"]["slot"].as_i64();
-        let display = js_round(a["sk"]["bb"]["duration"].as_f64().unwrap_or(0.).max(0.) * 100.) / 100.;
-        let (id, [x, y]) = (unit.id, unit.position.map(|p| js_round(p*100.) / 100.));
+        let display =
+            js_round(a["sk"]["bb"]["duration"].as_f64().unwrap_or(0.).max(0.) * 100.) / 100.;
+        let (id, [x, y]) = (unit.id, unit.position.map(|p| js_round(p * 100.) / 100.));
         unit.extras.as_mut().unwrap()["enemySkillAnimUntil"] = json!(self.time + 0.5);
         if let Some(slot) = slot {
-            self.event(if display > 0. { json!(["cast",id,slot,display]) } else { json!(["cast",id,slot]) });
+            self.event(if display > 0. {
+                json!(["cast", id, slot, display])
+            } else {
+                json!(["cast", id, slot])
+            });
         }
-        let (radius, name) = if gold { (0.8,"ensembleGold") } else { (1.6,"ensembleDark") };
+        let (radius, name) = if gold {
+            (0.8, "ensembleGold")
+        } else {
+            (1.6, "ensembleDark")
+        };
         self.event(json!(["fx","explode",x,y,{"r":radius,"kind":name}]));
         for j in self.boss_targets(i, true, None, Some(radius))? {
             self.units[i].read_stats()?;
             let power = self.units[i].attack()?;
             if power > 0. && self.units[j].alive {
-                self.hit_damage(i,j,"arts",power,super::strike::HitOrigin::EnemyAbility,&mut |_,_,_| Ok(()))?;
+                self.hit_damage(
+                    i,
+                    j,
+                    "arts",
+                    power,
+                    super::strike::HitOrigin::EnemyAbility,
+                    &mut |_, _, _| Ok(()),
+                )?;
             }
             self.units[i].read_stats()?;
             let ep = self.units[i].attack()? * ratio;
-            if ep > 0. && self.units[j].alive { self.element_hit(i,j,"apoptosis",ep)?; }
+            if ep > 0. && self.units[j].alive {
+                self.element_hit(i, j, "apoptosis", ep)?;
+            }
         }
         Ok(())
     }

@@ -216,13 +216,23 @@ impl Field {
         }
         Ok(())
     }
-    pub(super) fn ranger_count(&mut self, i: usize, radius: f64, minimum: f64, resistance: f64) -> Result<()> {
-        if !self.units[i].active() || self.units[i].removed { return Ok(()); }
+    pub(super) fn ranger_count(
+        &mut self,
+        i: usize,
+        radius: f64,
+        minimum: f64,
+        resistance: f64,
+    ) -> Result<()> {
+        if !self.units[i].active() || self.units[i].removed {
+            return Ok(());
+        }
         let center = self.units[i].position;
         let mut count = 0;
         for id in &self.enemies {
             let e = &mut self.units[self.index[id]];
-            if !e.alive || e.hidden { continue; }
+            if !e.alive || e.hidden {
+                continue;
+            }
             let inside = if e.has_body_rect {
                 BodyRect::from_unit(e, &self.spawn_config.defs)?.distance(center) <= radius + EPS
             } else {
@@ -232,7 +242,9 @@ impl Field {
             };
             if inside {
                 e.read_stats()?;
-                if !e.flag("untargetable") && !e.stealthed() { count += 1; }
+                if !e.flag("untargetable") && !e.stealthed() {
+                    count += 1;
+                }
             }
         }
         self.units[i].extras.as_mut().unwrap()["memory"]["mlyNear"] = json!(count);

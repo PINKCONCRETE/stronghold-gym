@@ -79,8 +79,18 @@ impl Field {
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":id,"n":estimate.ceil()}]));
             return Ok(());
         }
-        let amount=self.ordered_hp_injury(None,j,"arts","artsTakenMul",expected,super::strike::HitOrigin::Unclassified,&mut |_,_,_|Ok(()))?;
-        let t=&mut self.units[j];
+        let amount = self.ordered_hp_injury(
+            None,
+            j,
+            super::strike::DamageKind {
+                ty: "arts",
+                origin: super::strike::HitOrigin::Unclassified,
+            },
+            "artsTakenMul",
+            expected,
+            &mut |_, _, _| Ok(()),
+        )?;
+        let t = &mut self.units[j];
         let hp_amount = if amount > 0.0 && (t.flag("hitCount") || t.flag("hitCountArts")) {
             1.0
         } else {
@@ -122,10 +132,10 @@ impl Field {
                     filter: DamageFilter::RequiresAttack,
                     ..
                 }
-                | Rule::PianistStacks{..}
+                | Rule::PianistStacks { .. }
                 | Rule::DamagedCold { .. } => {}
                 Rule::AfterHit { effect } => match effect["name"].as_str() {
-                    Some("yan_rider" | "kaz_rider" | "defibrillate")=>{},
+                    Some("yan_rider" | "kaz_rider" | "defibrillate") => {}
                     Some("arcane_res") => self.apply_arcane_res(j, &effect.clone())?,
                     Some(
                         "vigil_bonus" | "wolf_bonus" | "outgoing" | "demetr_idle" | "bond_outgoing"
@@ -133,7 +143,7 @@ impl Field {
                     ) => {}
                     _ => return Err(format!("sourceless damaged[{n}]: {effect}")),
                 },
-                Rule::Unknown{symbol} if symbol==super::injury_runtime::TRACK_HIT=>{},
+                Rule::Unknown { symbol } if symbol == super::injury_runtime::TRACK_HIT => {}
                 other => return Err(format!("sourceless damaged[{n}]: {other:?}")),
             }
         }

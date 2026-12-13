@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 #[path = "opening_settle.rs"]
 mod settle;
 
-fn pp<'a>(receipts: &'a Value, i: usize) -> Result<&'a Value, String> {
+fn pp(receipts: &Value, i: usize) -> Result<&Value, String> {
     receipts[i]["result"]["perPlayer"]
         .get(format!("p_{i}"))
         .filter(|v| v.is_object())
@@ -12,8 +12,8 @@ fn pp<'a>(receipts: &'a Value, i: usize) -> Result<&'a Value, String> {
 }
 
 fn finish_seat(ps: &mut Value, result: &Value, book: &OpeningBook) {
-    reconcile_chests(ps,result);
-    finish_layers(ps,result,book);
+    reconcile_chests(ps, result);
+    finish_layers(ps, result, book);
 }
 
 fn reconcile_chests(ps: &mut Value, result: &Value) {
@@ -31,12 +31,11 @@ fn finish_layers(ps: &mut Value, result: &Value, book: &OpeningBook) {
     let mut temporary = Map::new();
     if let Some(gains) = result["tempLayerGains"].as_object() {
         for (id, v) in gains {
-            if let Some(n) = v.as_f64().filter(|n| *n >= 1.0) {
-                if book.rules.features.bond_ids().any(|b| b == id)
-                    && !book.rules.features.no_stack(id)
-                {
-                    temporary.insert(id.clone(), json!(n.floor().min(10000.) as u64));
-                }
+            if let Some(n) = v.as_f64().filter(|n| *n >= 1.0)
+                && book.rules.features.bond_ids().any(|b| b == id)
+                && !book.rules.features.no_stack(id)
+            {
+                temporary.insert(id.clone(), json!(n.floor().min(10000.) as u64));
             }
         }
     }
@@ -156,11 +155,11 @@ fn carry(player: &mut Value, ps: &Value, result: &Value, book: &OpeningBook) -> 
     }
     if let Some(gains) = ps["pendingLayerGains"].as_object() {
         for (id, gain) in gains {
-            if !book.rules.features.no_stack(id) {
-                if let Some(b) = player["bonds"].get_mut(id) {
-                    let stored = number(b, "layers");
-                    b["layers"] = json!(stored + layer_gain(stored, gain));
-                }
+            if !book.rules.features.no_stack(id)
+                && let Some(b) = player["bonds"].get_mut(id)
+            {
+                let stored = number(b, "layers");
+                b["layers"] = json!(stored + layer_gain(stored, gain));
             }
         }
     }

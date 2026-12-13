@@ -151,9 +151,7 @@ def unpack_surrogate_binary_batch(
         "bond_tokens": t_f32[:, o_bond_f:o_wave_f].view(
             bsz, SURROGATE_NUM_BONDS, SURROGATE_BOND_FEAT_DIM
         ),
-        "wave_tokens": t_f32[:, o_wave_f:].view(
-            bsz, SURROGATE_NUM_WAVES, SURROGATE_WAVE_FEAT_DIM
-        ),
+        "wave_tokens": t_f32[:, o_wave_f:].view(bsz, SURROGATE_NUM_WAVES, SURROGATE_WAVE_FEAT_DIM),
         "global_ids": t_ids[:, :o_tile_i],
         "tile_ids": t_ids[:, o_tile_i:o_unit_i],
         "board_ids": t_ids[:, o_unit_i:o_item_i],

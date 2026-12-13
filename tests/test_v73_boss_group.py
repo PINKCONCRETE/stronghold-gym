@@ -2,6 +2,7 @@ import gzip
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -11,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 OPENING = ROOT / "research/v7/raw/v73/ordinary-opening"
 
 
-def read_gz(path):
+def read_gz(path: Path) -> Any:
     return json.loads(gzip.decompress(path.read_bytes()))
 
 
-def group():
+def group() -> dict[str, Any]:
     config = json.loads((OPENING / "match-clock.json").read_bytes())["config"]
     return {
         "config": config,
@@ -24,14 +25,15 @@ def group():
     }
 
 
-def run(binary, args, value):
+def run(binary: Path, args: list[str], value: object) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run([binary, *args], input=json.dumps(value).encode(), capture_output=True)
 
 
-def test_joint_digest_failure_keeps_the_previous_live_sweep(field_binary, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from archive_rollout import read_numbers, state_digest
-    from check_coupled_fields import check
+def test_joint_digest_failure_keeps_the_previous_live_sweep(
+    field_binary: Path, tmp_path: Path
+) -> None:
+    from scripts.v7.archive_rollout import read_numbers, state_digest
+    from scripts.v7.check_coupled_fields import check
 
     source = OPENING.parent / "ordinary-coupled"
     (tmp_path / "input.json.gz").write_bytes((source / "input.json.gz").read_bytes())
@@ -46,7 +48,7 @@ def test_joint_digest_failure_keeps_the_previous_live_sweep(field_binary, tmp_pa
     assert state_digest(read_numbers(replay.stdout)) == digests[1]
 
 
-def test_boss_snapshot_resumes_team_clock_and_rng(field_binary):
+def test_boss_snapshot_resumes_team_clock_and_rng(field_binary: Path) -> None:
     start = group()
     # Shortened overtime is an alternative match policy exercising the same LP hooks.
     start["config"].update(teamLp=3, combatTimeScale=1, overtimeAfterReal=0)
@@ -66,7 +68,7 @@ def test_boss_snapshot_resumes_team_clock_and_rng(field_binary):
     assert json.loads(original.stdout)["ticks"] == 90
 
 
-def test_reject_different_sequence_boundaries(field_binary):
+def test_reject_different_sequence_boundaries(field_binary: Path) -> None:
     start = group()
     second = read_gz(OPENING / "input.json.gz")
     second["state"]["nextBuffSeq"] += 1
@@ -75,7 +77,7 @@ def test_reject_different_sequence_boundaries(field_binary):
     assert p.returncode and b"same pool boundary" in p.stderr
 
 
-def test_pool_resolves_ordinary_match():
+def test_pool_resolves_ordinary_match() -> None:
     native = pytest.importorskip("ash_battle_batch")
     data = read_gz(ROOT / "research/v7/raw/v72/boss-ordinary.json.gz")[0]
     field = data["fields"][0]
@@ -90,9 +92,8 @@ def test_pool_resolves_ordinary_match():
 
 
 @pytest.mark.parametrize("field", ["b1", "b2"])
-def test_zero_shared_pool_dispatches_local_deaths(field_binary, field, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from check_field import first_difference
+def test_zero_shared_pool_dispatches_local_deaths(field_binary: Path, field: str) -> None:
+    from scripts.v7.check_field import first_difference
 
     base = ROOT / "research/v7/raw/v73/pool-depletion"
     start = read_gz(base / f"{field}-input.json.gz")
@@ -106,7 +107,9 @@ def test_zero_shared_pool_dispatches_local_deaths(field_binary, field, monkeypat
 
 
 @pytest.mark.parametrize(("name", "index"), [("ordinary", 0), ("hidden", 1)])
-def test_match_handoff_and_rewards_from_final_checkpoint(field_binary, name, index):
+def test_match_handoff_and_rewards_from_final_checkpoint(
+    field_binary: Path, name: str, index: int
+) -> None:
     cases = ROOT / "research/v7/raw/v73/round-transition"
     state = read_gz(cases / f"{name}-terminal.json.gz")
     oracle = read_gz(ROOT / "research/v7/raw/v72/boss-hidden.json.gz")[index]
@@ -124,9 +127,8 @@ def test_match_handoff_and_rewards_from_final_checkpoint(field_binary, name, ind
 
 
 @pytest.mark.parametrize("phase", ["clock", "grant", "expiry"])
-def test_vigil_skill_tick_matches_frozen_hidden_field(field_binary, phase, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from check_field import first_difference
+def test_vigil_skill_tick_matches_frozen_hidden_field(field_binary: Path, phase: str) -> None:
+    from scripts.v7.check_field import first_difference
 
     base = ROOT / "research/v7/raw/v73/vigil-skill"
     initial = read_gz(base / f"vigil-{phase}-before.json.gz")
@@ -136,9 +138,8 @@ def test_vigil_skill_tick_matches_frozen_hidden_field(field_binary, phase, monke
     assert first_difference(expected["state"], json.loads(actual.stdout)) is None
 
 
-def test_final_coupled_sweep_carries_surviving_seats_into_hidden_round(field_binary, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from check_field import first_difference
+def test_final_coupled_sweep_carries_surviving_seats_into_hidden_round(field_binary: Path) -> None:
+    from scripts.v7.check_field import first_difference
 
     root = ROOT / "research/v7/raw/v73/round-transition"
     start = read_gz(root / "ordinary-last/tail-input.json.gz")
@@ -153,9 +154,8 @@ def test_final_coupled_sweep_carries_surviving_seats_into_hidden_round(field_bin
 
 
 @pytest.mark.parametrize("phase", ["slow", "expiry"])
-def test_projectile_speed_skill_from_live_boss(field_binary, monkeypatch, phase):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from check_field import first_difference
+def test_projectile_speed_skill_from_live_boss(field_binary: Path, phase: str) -> None:
+    from scripts.v7.check_field import first_difference
 
     root = ROOT / "research/v7/raw/v73/projectile-slow"
     initial = read_gz(root / f"shot-{phase}-before.json.gz")
@@ -166,9 +166,8 @@ def test_projectile_speed_skill_from_live_boss(field_binary, monkeypatch, phase)
 
 
 @pytest.mark.parametrize("phase", ["rearm", "stale", "hit"])
-def test_sand_pulse_from_live_boss(field_binary, monkeypatch, phase):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts/v7"))
-    from check_field import first_difference
+def test_sand_pulse_from_live_boss(field_binary: Path, phase: str) -> None:
+    from scripts.v7.check_field import first_difference
 
     root = ROOT / "research/v7/raw/v73/sand-pulses"
     before = read_gz(root / f"sand-{phase}-before.json.gz")

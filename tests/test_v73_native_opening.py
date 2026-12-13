@@ -11,7 +11,7 @@ native = pytest.importorskip("ash_battle_batch")
 ARCHIVE = Path(__file__).resolve().parents[1] / "research/v7/raw/v73/match-opening.json.gz"
 
 
-def test_seeded_openings_match_until_every_strategy_is_claimed():
+def test_seeded_openings_match_until_every_strategy_is_claimed() -> None:
     cases = json.loads(gzip.decompress(ARCHIVE.read_bytes()))["cases"]
     assert len({case["mode"] for case in cases}) == 26
     for case in cases:
@@ -68,7 +68,7 @@ def test_seeded_openings_match_until_every_strategy_is_claimed():
             match.pick(0, case["tape"][-1]["band"])
 
 
-def test_invalid_strategy_preserves_the_live_decision():
+def test_invalid_strategy_preserves_the_live_decision() -> None:
     match = native.NativeMatchOpening("mode_multi_abyss", 601, 4)
     before = match.observation()
     state = json.loads(before)
@@ -86,11 +86,13 @@ def test_invalid_strategy_preserves_the_live_decision():
         native.NativeMatchOpening("mode_single_5", 601, 4)
 
 
-def test_ready_drives_native_normal_fields_from_seed_and_actions(monkeypatch):
+def test_ready_drives_native_normal_fields_from_seed_and_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import socket
     import subprocess
 
-    def forbidden(*args, **kwargs):
+    def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("attempted a process or socket in the native match")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)
@@ -135,7 +137,9 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(monkeypatch):
             assert result == case["receipts"]
             assert json.loads(m.resolve_normal_fields()) == result
             if case["checkpoint"] and case["seed"] == 97330:
-                capture = json.loads(gzip.decompress(ARCHIVE.with_name("97330-settlement.json.gz").read_bytes()))
+                capture = json.loads(
+                    gzip.decompress(ARCHIVE.with_name("97330-settlement.json.gz").read_bytes())
+                )
                 reference = capture["cases"][0]
                 assert json.loads(m.resolve_post_combat()) == {
                     key: reference[key] for key in ("plan", "seatsAfter", "options", "uniteReceipt")
@@ -143,7 +147,7 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(monkeypatch):
                 assert json.loads(m.settle_round_one()) == reference["settlement"]
 
 
-def test_native_gym_draft_uses_no_worker_or_network(monkeypatch):
+def test_native_gym_draft_uses_no_worker_or_network(monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
     import subprocess
     from contextlib import closing
@@ -152,7 +156,7 @@ def test_native_gym_draft_uses_no_worker_or_network(monkeypatch):
     from ash_rl.tactical_eval import evaluation_mode
     from ash_sim.tactical_env import StrongholdTacticalEnv
 
-    def forbidden(*args, **kwargs):
+    def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("native opening attempted a process or socket")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden)

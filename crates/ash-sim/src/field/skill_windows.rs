@@ -98,8 +98,8 @@ impl Field {
         let rules = sk.get("startRules").cloned().ok_or("missing cast rules")?;
         let volley = rules["onStart"] == super::hunter::START
             && matches!(sk["kind"].as_str(), Some("charges" | "instant"));
-        if sk["startRules"]["onStart"]==super::bombard::START && sk["kind"]=="ammo" {
-            return self.begin_lock(i,&mut sk,observe);
+        if sk["startRules"]["onStart"] == super::bombard::START && sk["kind"] == "ammo" {
+            return self.begin_lock(i, &mut sk, observe);
         }
         if (!volley && sk["kind"] != "duration")
             || sk["rule"] != "DEFAULT"
@@ -139,7 +139,7 @@ impl Field {
         Ok(())
     }
 
-    fn apply_start_mods(&mut self,i:usize,sk:&SkillState,rules:&Value)->Result<()> {
+    fn apply_start_mods(&mut self, i: usize, sk: &SkillState, rules: &Value) -> Result<()> {
         let key = sk["_buffKey"].as_str().ok_or("missing skill buff key")?;
         if !rules["mods"].is_null() || !rules["flags"].is_null() {
             self.replace(i, key, f64::INFINITY, None, rules["mods"].clone())?;
@@ -156,26 +156,47 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn start_deployment_passive(&mut self,i:usize,sk:&mut SkillState)->Result<()> {
-        let rules=sk["startRules"].clone();
-        if !rules["onStart"].is_null(){return Err(format!("unmapped passive onStart {}",rules["onStart"]));}
-        let id=self.units[i].id;
-        sk["active"]=json!(true);
-        self.apply_start_mods(i,sk,&rules)?;
-        self.units[i].attack_profile.as_mut().ok_or("passive without combat profile")?.active=true;
-        if sk["hasAttack"]==true || rules["targeting"]==true {
-            if !rules["window"].is_object() {return Err("passive without attack/targeting descriptor".into());}
-            self.apply_window(i,sk,&rules["window"])?;
+    pub(super) fn start_deployment_passive(&mut self, i: usize, sk: &mut SkillState) -> Result<()> {
+        let rules = sk["startRules"].clone();
+        if !rules["onStart"].is_null() {
+            return Err(format!("unmapped passive onStart {}", rules["onStart"]));
         }
-        if sk["duration"].as_f64().ok_or("missing passive duration")?<=0.0 {
-            self.event(json!(["skill",id,1]));
-            let due=self.time+0.5;
-            sk["skillAnimUntil"]=json!(due);
-            let clock=&mut self.lifecycle.as_mut().ok_or("missing battle scheduler")?["schedulerSeq"];
-            let seq=clock.as_u64().and_then(|v|v.checked_add(1)).ok_or("invalid scheduler sequence")?;
-            *clock=json!(seq);
-            self.timers.push(super::Timer{seq,owner:Some(id),due,interval:0.0,count:None,cancelled:false,
-                holds_battle:None,members:None,rule:Rule::PassiveAnimationEnd});
+        let id = self.units[i].id;
+        sk["active"] = json!(true);
+        self.apply_start_mods(i, sk, &rules)?;
+        self.units[i]
+            .attack_profile
+            .as_mut()
+            .ok_or("passive without combat profile")?
+            .active = true;
+        if sk["hasAttack"] == true || rules["targeting"] == true {
+            if !rules["window"].is_object() {
+                return Err("passive without attack/targeting descriptor".into());
+            }
+            self.apply_window(i, sk, &rules["window"])?;
+        }
+        if sk["duration"].as_f64().ok_or("missing passive duration")? <= 0.0 {
+            self.event(json!(["skill", id, 1]));
+            let due = self.time + 0.5;
+            sk["skillAnimUntil"] = json!(due);
+            let clock =
+                &mut self.lifecycle.as_mut().ok_or("missing battle scheduler")?["schedulerSeq"];
+            let seq = clock
+                .as_u64()
+                .and_then(|v| v.checked_add(1))
+                .ok_or("invalid scheduler sequence")?;
+            *clock = json!(seq);
+            self.timers.push(super::Timer {
+                seq,
+                owner: Some(id),
+                due,
+                interval: 0.0,
+                count: None,
+                cancelled: false,
+                holds_battle: None,
+                members: None,
+                rule: Rule::PassiveAnimationEnd,
+            });
         }
         Ok(())
     }
@@ -189,7 +210,7 @@ impl Field {
         let u = &self.units[i];
         let id = u.id;
         let rules = sk["startRules"].clone();
-        let locks=sk["kind"]=="ammo" && rules["onStart"]==super::bombard::START;
+        let locks = sk["kind"] == "ammo" && rules["onStart"] == super::bombard::START;
         if (!locks && sk["kind"] != "duration") || sk["active"] == true {
             return Err("unsupported cast window".into());
         }
@@ -212,47 +233,65 @@ impl Field {
         sk["ammoLeft"] = json!(0);
         sk["ammoMax"] = json!(0);
         if locks {
-            let span=sk["duration"].as_f64().ok_or("missing ammo skill duration")?;
-            sk["timeLeft"]=if span>0.0{json!(span)}else{json!({"$number":"Infinity"})};
-            let ammo=sk["ammo"].as_f64().ok_or("missing ammo stock")?.max(1.0);
-            sk["ammoLeft"]=json!(ammo);sk["ammoMax"]=json!(ammo);
+            let span = sk["duration"]
+                .as_f64()
+                .ok_or("missing ammo skill duration")?;
+            sk["timeLeft"] = if span > 0.0 {
+                json!(span)
+            } else {
+                json!({"$number":"Infinity"})
+            };
+            let ammo = sk["ammo"].as_f64().ok_or("missing ammo stock")?.max(1.0);
+            sk["ammoLeft"] = json!(ammo);
+            sk["ammoMax"] = json!(ammo);
         }
-        self.apply_start_mods(i,sk,&rules)?;
+        self.apply_start_mods(i, sk, &rules)?;
         self.units[i].skill_active = true;
         self.units[i]
             .attack_profile
             .as_mut()
             .ok_or("missing attack profile")?
             .active = true;
-        let attack=&rules["window"]["attack"];
+        let attack = &rules["window"]["attack"];
         if rules["targeting"] == true || (attack.is_object() && attack["$undefined"] != true) {
             self.apply_window(i, sk, &rules["window"])?;
         }
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
-            Some(super::varkis::START) => self.set_varkis_decay(i,None)?,
+            Some(super::varkis::START) => self.set_varkis_decay(i, None)?,
             Some(super::vigil_dp::START) => {
                 let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
                 memory["vigilAcc"] = json!(0);
                 memory["vigilDp"] = json!(0);
             }
-            Some("ed318fb32c3974e1164608fc5873443850b8b27d0407a6922564cacee9ca297a") if sk["id"]=="skchr_texas2_1" => {
-                let u=&mut self.units[i];
-                let e=u.extras.as_mut().ok_or("missing Texas memory")?;
-                e["memory"]["texasCasting"]=json!(true);
-                let p=u.position;
+            Some("ed318fb32c3974e1164608fc5873443850b8b27d0407a6922564cacee9ca297a")
+                if sk["id"] == "skchr_texas2_1" =>
+            {
+                let u = &mut self.units[i];
+                let e = u.extras.as_mut().ok_or("missing Texas memory")?;
+                e["memory"]["texasCasting"] = json!(true);
+                let p = u.position;
                 self.event(json!(["fx","swordRain",super::js_round(p[0]*100.0)/100.0,super::js_round(p[1]*100.0)/100.0,{"id":id}]));
-                self.units[i].extras.as_mut().unwrap()["memory"]["texasCasting"]=json!(false);
+                self.units[i].extras.as_mut().unwrap()["memory"]["texasCasting"] = json!(false);
             }
             Some(super::bombard::START) if locks => {
-                let u=&mut self.units[i];
-                let e=u.extras.as_mut().unwrap();
-                e["memory"]["lemLocks"]=json!([]);
-                e["memory"]["lemAcc"]=json!(sk["bb"]["attack@aim_interval"].as_f64().unwrap_or(0.5).max(0.05));
-                e["combat"]["noAttack"]=json!(true);
-                e["combat"]["isSkill"]=json!(true);
-                u.attack_profile.as_mut().unwrap().overrides.insert("noAttack".to_owned(),json!(true));
+                let u = &mut self.units[i];
+                let e = u.extras.as_mut().unwrap();
+                e["memory"]["lemLocks"] = json!([]);
+                e["memory"]["lemAcc"] = json!(
+                    sk["bb"]["attack@aim_interval"]
+                        .as_f64()
+                        .unwrap_or(0.5)
+                        .max(0.05)
+                );
+                e["combat"]["noAttack"] = json!(true);
+                e["combat"]["isSkill"] = json!(true);
+                u.attack_profile
+                    .as_mut()
+                    .unwrap()
+                    .overrides
+                    .insert("noAttack".to_owned(), json!(true));
             }
             None if rules["onStart"].is_null() => {}
             Some("6bf92ec8e717448dc87deb4ce5a998ab80264fea13c9fef7122eac4afe971d05") => {
@@ -290,54 +329,104 @@ impl Field {
             _ => return Err(format!("unmapped skill onStart {}", rules["onStart"])),
         }
         for h in self.hooks.get("skillStart").cloned().unwrap_or_default() {
-            if let Rule::Librator{..}=h.rule {
-                if h.once{return Err("one-shot librator skill hook".into());}
-                if h.owner==Some(id){self.librator_stance(i,None)?;}
+            if let Rule::Librator { .. } = h.rule {
+                if h.once {
+                    return Err("one-shot librator skill hook".into());
+                }
+                if h.owner == Some(id) {
+                    self.librator_stance(i, None)?;
+                }
                 continue;
             }
-            if let Rule::DeployBond(rule @ super::deploy_bonds::DeployBond::KazWindow{..}) = &h.rule{
-                if h.once{return Err("one-shot Kazimierz skill window".into());}
-                self.deploy_bond(i,h.owner,false,rule)?;
+            if let Rule::DeployBond(rule @ super::deploy_bonds::DeployBond::KazWindow { .. }) =
+                &h.rule
+            {
+                if h.once {
+                    return Err("one-shot Kazimierz skill window".into());
+                }
+                self.deploy_bond(i, h.owner, false, rule)?;
                 continue;
             }
             if !h.once {
                 match &h.rule {
-                    Rule::SkillGarrison{grants}=>{
-                        for row in grants.iter().filter(|g|g["id"]==id){
-                            let spec=&row["strings"];
-                            if spec["garrison_type"]!="garrison_add_bond" || spec["bond_add_type"]!="by_count" || !spec["conditionkey"].is_null(){
-                                return Err(format!("unmapped skill garrison {}",row["gid"]));
+                    Rule::SkillGarrison { grants } => {
+                        for row in grants.iter().filter(|g| g["id"] == id) {
+                            let spec = &row["strings"];
+                            if spec["garrison_type"] != "garrison_add_bond"
+                                || spec["bond_add_type"] != "by_count"
+                                || !spec["conditionkey"].is_null()
+                            {
+                                return Err(format!("unmapped skill garrison {}", row["gid"]));
                             }
-                            self.grant_holder_layers(i,row,true)?;
+                            self.grant_holder_layers(i, row, true)?;
                         }
                         continue;
                     }
-                    Rule::SandCast{player,members}=>{
-                        if members.contains(&id){self.lay_sand(i,player)?;}
+                    Rule::SandCast { player, members } => {
+                        if members.contains(&id) {
+                            self.lay_sand(i, player)?;
+                        }
                         continue;
                     }
-                    Rule::SargonSpeed{members,player,no_stack,base,rate,aspd,cap}=>{
-                        if members.contains(&id){
-                            let p=self.players.iter().find(|p|p.id==*player).ok_or("missing Sargon player")?;
-                            let layers=if *no_stack{0.}else{
+                    Rule::SargonSpeed {
+                        members,
+                        player,
+                        no_stack,
+                        base,
+                        rate,
+                        aspd,
+                        cap,
+                    } => {
+                        if members.contains(&id) {
+                            let p = self
+                                .players
+                                .iter()
+                                .find(|p| p.id == *player)
+                                .ok_or("missing Sargon player")?;
+                            let layers = if *no_stack {
+                                0.
+                            } else {
                                 p.counters.as_ref().ok_or("missing Sargon counters")?["bonds"]["sargonShip"]["layers"].as_f64().unwrap_or(0.).max(0.)
                                     +self.lifecycle.as_ref().unwrap()["layerState"]["temporary"][player]["sargonShip"].as_f64().unwrap_or(0.)
                             };
-                            let duration=base+rate*layers;
-                            if duration>0.0 {
-                                let key="bond:sargon";
-                                for &id in members{
-                                    let j=self.lookup(id)?;
-                                    if !self.units[j].active() || self.units[j].removed{continue;}
-                                    let mut b=self.make_field_buff(key,duration,None,json!({"aspd":aspd}))?;
-                                    let d=b.details.as_mut().ok_or("missing independent buff details")?;
-                                    d["refresh"]=json!("independent");d["maxStacks"]=json!(cap);
-                                    let u=&mut self.units[j];
-                                    let mut prior=u.buffs.iter().enumerate().filter(|(_,b)|b.key==key);
-                                    if prior.clone().count()>=*cap{
-                                        let n=prior.by_ref().min_by_key(|(_,b)|b.seq).ok_or("invalid independent buff cap")?.0;
-                                        let old=&u.buffs[n];
-                                        if old.visible || old.on_remove.is_some() || old.status.is_some(){return Err("unsupported independent buff removal".into());}
+                            let duration = base + rate * layers;
+                            if duration > 0.0 {
+                                let key = "bond:sargon";
+                                for &id in members {
+                                    let j = self.lookup(id)?;
+                                    if !self.units[j].active() || self.units[j].removed {
+                                        continue;
+                                    }
+                                    let mut b = self.make_field_buff(
+                                        key,
+                                        duration,
+                                        None,
+                                        json!({"aspd":aspd}),
+                                    )?;
+                                    let d = b
+                                        .details
+                                        .as_mut()
+                                        .ok_or("missing independent buff details")?;
+                                    d["refresh"] = json!("independent");
+                                    d["maxStacks"] = json!(cap);
+                                    let u = &mut self.units[j];
+                                    let mut prior =
+                                        u.buffs.iter().enumerate().filter(|(_, b)| b.key == key);
+                                    if prior.clone().count() >= *cap {
+                                        let n = prior
+                                            .by_ref()
+                                            .min_by_key(|(_, b)| b.seq)
+                                            .ok_or("invalid independent buff cap")?
+                                            .0;
+                                        let old = &u.buffs[n];
+                                        if old.visible
+                                            || old.on_remove.is_some()
+                                            || old.status.is_some()
+                                        {
+                                            return Err(
+                                                "unsupported independent buff removal".into()
+                                            );
+                                        }
                                         u.buffs.remove(n);
                                     }
                                     u.buffs.push(b);
@@ -347,38 +436,80 @@ impl Field {
                         }
                         continue;
                     }
-                    Rule::SkillAudience {members,symbol} => {
-                        if members.contains(&id) {return Err(format!("skillStart subscriber {symbol} for member {id}"));}
+                    Rule::SkillAudience { members, symbol } => {
+                        if members.contains(&id) {
+                            return Err(format!("skillStart subscriber {symbol} for member {id}"));
+                        }
                         continue;
                     }
-                    Rule::Unknown {symbol}
-                        if h.owner!=Some(id) && matches!(symbol.as_str(),
-                            "e95de654114bc5841140414c2763939443efc1eb58d1f1ce6b2df2105726f371" |
-                            "7d27b0273c9d779d8d7ce68ce226adbae8facf04a174a941adbe1bd9ba1a3580") => continue,
-                    Rule::Unknown {symbol} if symbol=="2a655a57c8e9cf72c12490afffeffa58c7bb469b340b4859a72aa57609b6b233" &&
-                        (h.owner!=Some(id) || self.units[i].extras.as_ref().unwrap()["memory"]["texasRecastPending"]!=true) => continue,
-                    _=>{}
+                    Rule::Unknown { symbol }
+                        if h.owner != Some(id)
+                            && matches!(
+                                symbol.as_str(),
+                                "e95de654114bc5841140414c2763939443efc1eb58d1f1ce6b2df2105726f371"
+                                    | "7d27b0273c9d779d8d7ce68ce226adbae8facf04a174a941adbe1bd9ba1a3580"
+                            ) =>
+                    {
+                        continue;
+                    }
+                    Rule::Unknown { symbol }
+                        if symbol
+                            == "2a655a57c8e9cf72c12490afffeffa58c7bb469b340b4859a72aa57609b6b233"
+                            && (h.owner != Some(id)
+                                || self.units[i].extras.as_ref().unwrap()["memory"]["texasRecastPending"]
+                                    != true) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
                 }
             }
-            if let Rule::InjuryAura(aura)=&h.rule {
-                if h.once{return Err("one-shot skillStart injury aura".into());}
-                if h.owner==Some(id) {self.sync_injury_aura(i,aura,None)?;}
+            if let Rule::InjuryAura(aura) = &h.rule {
+                if h.once {
+                    return Err("one-shot skillStart injury aura".into());
+                }
+                if h.owner == Some(id) {
+                    self.sync_injury_aura(i, aura, None)?;
+                }
                 continue;
             }
-            if !h.once && let Rule::AmmoTalent{delay,add,other}=h.rule {
+            if !h.once
+                && let Rule::AmmoTalent { delay, add, other } = h.rule
+            {
                 if locks {
-                    let owner=self.lookup(h.owner.ok_or("missing ammo talent caster")?)?;
-                    let t=&self.units[owner];let u=&self.units[i];
-                    if t.active() && !t.hidden && !t.removed && t.deployed_at.is_some_and(|since| self.time-since>=delay-1e-6) {
-                        let n=if owner==i {add} else if u.kind=="op" && u.bonds.iter().any(|b|b=="lateranoShip"){other}else{0.0};
-                        if n>0.0 {let current=sk["ammoLeft"].as_f64().ok_or("invalid ammo")?+n;sk["ammoLeft"]=json!(current);sk["ammoMax"]=json!(current.max(sk["ammoMax"].as_f64().unwrap_or(0.0)));}
+                    let owner = self.lookup(h.owner.ok_or("missing ammo talent caster")?)?;
+                    let t = &self.units[owner];
+                    let u = &self.units[i];
+                    if t.active()
+                        && !t.hidden
+                        && !t.removed
+                        && t.deployed_at
+                            .is_some_and(|since| self.time - since >= delay - 1e-6)
+                    {
+                        let n = if owner == i {
+                            add
+                        } else if u.kind == "op" && u.bonds.iter().any(|b| b == "lateranoShip") {
+                            other
+                        } else {
+                            0.0
+                        };
+                        if n > 0.0 {
+                            let current = sk["ammoLeft"].as_f64().ok_or("invalid ammo")? + n;
+                            sk["ammoLeft"] = json!(current);
+                            sk["ammoMax"] =
+                                json!(current.max(sk["ammoMax"].as_f64().unwrap_or(0.0)));
+                        }
                     }
                 }
                 continue;
             }
-            if !h.once && matches!(&h.rule,Rule::Unknown{symbol}
+            if !h.once
+                && matches!(&h.rule,Rule::Unknown{symbol}
                 if (symbol=="e6a7433decc03f9979fba28ae432c85cac75c54e34bfd0a00863d0bd0f49ea60" && sk["kind"]!="ammo")
-                || (symbol=="6c2266b41a1a1f937a1c6fd53e0b05f5e87c3e9e4ba327c991885c7dad2526ee" && h.owner!=Some(id))) {continue;}
+                || (symbol=="6c2266b41a1a1f937a1c6fd53e0b05f5e87c3e9e4ba327c991885c7dad2526ee" && h.owner!=Some(id)))
+            {
+                continue;
+            }
             if !matches!(&h.rule,Rule::Unknown{symbol} if symbol=="f84943d176c45e634688aa326294888355b5c5fd39a3bf462e02814d4ffae7db" && !h.once)
             {
                 return Err(format!("skillStart listener {:?}", h.rule));
@@ -434,7 +565,8 @@ impl Field {
                     .map(|v| (k.to_owned(), v))
             })
             .collect(),
-        ).into();
+        )
+        .into();
         Ok(())
     }
     pub(super) fn end_duration(
@@ -478,17 +610,22 @@ impl Field {
         if rules["onEnd"] == super::projectile_slow::END {
             self.change_enemy_shots(i, None)?;
         }
-        if rules["onEnd"]==super::bombard::END {
+        if rules["onEnd"] == super::bombard::END {
             self.end_locks(i)?;
         }
         if rules["onEnd"] == super::varkis::END {
-            self.set_varkis_decay(i,Some(sk["bb"]["dynamic_dec_per_sec"].as_f64().unwrap_or(0.)))?;
+            self.set_varkis_decay(
+                i,
+                Some(sk["bb"]["dynamic_dec_per_sec"].as_f64().unwrap_or(0.)),
+            )?;
         }
-        let u=&mut self.units[i];
+        let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
             Some(super::varkis::END) => {}
-            Some("413ead5293194627f6627cda43552da2f03a02fbb3891624d1cb6278f01b3598") if sk["id"]=="skchr_texas2_1" && u.extras.as_ref().unwrap()["memory"]["rainTimer"].is_null()=>{},
-            Some(super::bombard::END | super::vigil_dp::END | super::projectile_slow::END)=>{},
+            Some("413ead5293194627f6627cda43552da2f03a02fbb3891624d1cb6278f01b3598")
+                if sk["id"] == "skchr_texas2_1"
+                    && u.extras.as_ref().unwrap()["memory"]["rainTimer"].is_null() => {}
+            Some(super::bombard::END | super::vigil_dp::END | super::projectile_slow::END) => {}
             None if rules["onEnd"].is_null() => {}
             Some("53a19ce6c9608c35bc699524fdc8e823c89e9fd2fb3a78008e5513e21495237f") => {}
             Some("185a2ae03c725ec1bfe1e82800e51ce2c5b2954ca56c932baf9300923ac670d5") => {}
@@ -544,9 +681,13 @@ impl Field {
             sk["_trigKeys"] = Value::Null;
         }
         for hook in self.hooks.get("skillEnd").cloned().unwrap_or_default() {
-            if let Rule::Librator{..}=hook.rule {
-                if hook.once{return Err("one-shot librator skill hook".into());}
-                if hook.owner==Some(id){self.librator_stance(i,Some(0.0))?;}
+            if let Rule::Librator { .. } = hook.rule {
+                if hook.once {
+                    return Err("one-shot librator skill hook".into());
+                }
+                if hook.owner == Some(id) {
+                    self.librator_stance(i, Some(0.0))?;
+                }
                 continue;
             }
             if hook.once {
@@ -554,7 +695,9 @@ impl Field {
             }
             match &hook.rule {
                 Rule::InjuryAura(aura) => {
-                    if hook.owner==Some(id) {self.sync_injury_aura(i,aura,None)?;}
+                    if hook.owner == Some(id) {
+                        self.sync_injury_aura(i, aura, None)?;
+                    }
                 }
                 Rule::Unknown { symbol }
                     if symbol
@@ -585,11 +728,16 @@ impl Field {
                     self.swift_skill_end(i)?;
                     *sk = self.units[i].skill.as_ref().unwrap().clone();
                 }
-                Rule::SandCast{player,members} if !hook.once=>{
-                    if members.contains(&id){self.scan_sand(player)?;}
+                Rule::SandCast { player, members } if !hook.once => {
+                    if members.contains(&id) {
+                        self.scan_sand(player)?;
+                    }
                 }
                 Rule::SkillAudience { members, .. } if !members.contains(&id) => {}
-                Rule::Unknown { symbol } if symbol == "63ee06092e750ac25940dd4e6dbef586d8cf042fc644b22f6f11504454884d37" => {
+                Rule::Unknown { symbol }
+                    if symbol
+                        == "63ee06092e750ac25940dd4e6dbef586d8cf042fc644b22f6f11504454884d37" =>
+                {
                     if hook.owner == Some(id) {
                         let u = &mut self.units[i];
                         if let Some(n) = u.buffs.iter().position(|b| b.key == "billro:keep") {

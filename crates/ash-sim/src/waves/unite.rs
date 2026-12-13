@@ -10,7 +10,10 @@ struct Host<'a> {
 
 impl WaveBook {
     pub(crate) fn max_helpers(&self) -> Result<usize, Error> {
-        self.config.unite["maxHelpers"].as_u64().map(|n| n as usize).ok_or_else(|| "missing unite helper limit".into())
+        self.config.unite["maxHelpers"]
+            .as_u64()
+            .map(|n| n as usize)
+            .ok_or_else(|| "missing unite helper limit".into())
     }
     /// Re-enter the leaks from independent normal fields, carrying attribution into the helper field.
     pub fn unite(&self, helpers: usize, leaked: &[Value]) -> Result<Value, Error> {

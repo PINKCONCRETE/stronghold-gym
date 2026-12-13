@@ -942,9 +942,7 @@ def train_masked_ppo(
                 if cfg.enable_multi_env:
                     next_phase = 2 if next_progress >= cfg.multi_env_phase2_frac else 1
                     next_slices = (
-                        DEFAULT_MULTI_ENV_PHASE2
-                        if next_phase == 2
-                        else DEFAULT_MULTI_ENV_PHASE1
+                        DEFAULT_MULTI_ENV_PHASE2 if next_phase == 2 else DEFAULT_MULTI_ENV_PHASE1
                     )
                     next_env_modes = allocate_multi_env_modes(
                         base_mode,

@@ -88,8 +88,10 @@ def unpack_obs_binary_batch(
         .reshape(bsz, _I32_COUNT)
         .astype(np.int64)
     )
-    masks = np.ascontiguousarray(raw_batch[:, _I8_BYTE_OFF:OBS_BIN_BYTES]).view(np.int8).reshape(
-        bsz, _I8_COUNT
+    masks = (
+        np.ascontiguousarray(raw_batch[:, _I8_BYTE_OFF:OBS_BIN_BYTES])
+        .view(np.int8)
+        .reshape(bsz, _I8_COUNT)
     )
 
     o_bond_f = GLOBAL_DIM

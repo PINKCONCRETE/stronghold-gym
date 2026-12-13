@@ -8,10 +8,12 @@ import socket
 import struct
 import subprocess
 import tempfile
+from importlib import import_module
 from pathlib import Path
+from typing import IO, Any
 
 
-def first_difference(want, got, path="$"):
+def first_difference(want: object, got: object, path: str = "$") -> dict[str, object] | None:
     if isinstance(want, dict) and isinstance(got, dict):
         for key in dict.fromkeys((*want, *got)):
             child = f"{path}.{key}"
@@ -38,11 +40,11 @@ def first_difference(want, got, path="$"):
     return None if same else {"path": path, "oracle": want, "native": got}
 
 
-def read(directory, name):
+def read(directory: Path, name: str) -> bytes:
     return gzip.decompress((directory / (name + ".json.gz")).read_bytes())
 
 
-def runtime_env(isolated):
+def runtime_env(isolated: str) -> dict[str, str]:
     keys = {
         "SYSTEMROOT",
         "WINDIR",
@@ -63,9 +65,28 @@ def runtime_env(isolated):
     return {**{k: v for k, v in os.environ.items() if k.upper() in keys}, "PATH": isolated}
 
 
-def verify_guard(probe):
-    from windows_isolation import run_isolated
+def run_isolated(
+    binary: Path,
+    entry: str | list[str],
+    raw: bytes,
+    cwd: str,
+    env: dict[str, str],
+    *,
+    stdout_sink: IO[bytes] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Load the Win32 implementation only for an explicit isolated run."""
+    module = (
+        import_module(".windows_isolation", __package__)
+        if __package__
+        else import_module("windows_isolation")
+    )
+    process: subprocess.CompletedProcess[bytes] = module.run_isolated(
+        binary, entry, raw, cwd, env, stdout_sink=stdout_sink
+    )
+    return process
 
+
+def verify_guard(probe: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as isolated, socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen(2)
@@ -85,18 +106,24 @@ def verify_guard(probe):
         raise RuntimeError(
             f"Windows isolation probe failed ({r.returncode}): {r.stdout!r} {r.stderr!r}"
         )
-    return json.loads(r.stdout)
+    receipt: dict[str, Any] = json.loads(r.stdout)
+    return receipt
 
 
-def check(directory, binary, entry, oracle, required=(), guard=False):
+def check(
+    directory: Path,
+    binary: Path,
+    entry: str,
+    oracle: list[dict[str, Any]],
+    required: tuple[str, ...] = (),
+    guard: bool = False,
+) -> dict[str, Any]:
     raw = read(directory, "input" if entry == "tick" else "buff-input")
     expected = oracle if entry == "tick" else [row for row in oracle if row["at"] == "buffs"]
     state = json.loads(raw)["state"]
     with tempfile.TemporaryDirectory() as isolated:
         env = runtime_env(isolated)
         if guard:
-            from windows_isolation import run_isolated
-
             result = run_isolated(binary, entry, raw, isolated, env)
         else:
             result = subprocess.run(
@@ -135,7 +162,7 @@ def check(directory, binary, entry, oracle, required=(), guard=False):
         raise ValueError("incomplete tick reported success")
     if not blocked and len(rows) != len(expected):
         raise ValueError("native completed without all expected boundaries")
-    receipt = {
+    receipt: dict[str, Any] = {
         "entry": entry,
         "checkedBoundaries": labels,
         "completed": blocked is None,
@@ -158,7 +185,7 @@ def check(directory, binary, entry, oracle, required=(), guard=False):
     return receipt
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="+")
     parser.add_argument(
@@ -197,7 +224,7 @@ def main():
             (53, 935823018, 990): "enter[1]",
         }.get(checkpoint)
         for entry in ("tick", "buffs"):
-            required = ()
+            required: tuple[str, ...] = ()
             if checkpoint == (57, 1117291150, 1200) and entry == "tick":
                 required = tuple(
                     f"{at}[{seq}]" for seq in (1, 3, 4, 9, 2) for at in ("enter", "return")

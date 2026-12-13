@@ -17,8 +17,10 @@ from ash_sim.tactical_env import AsyncTacticalVecEnv, StrongholdTacticalEnv, Tac
 pytest.importorskip("ash_battle_batch")
 
 
-def test_native_step_batch_preserves_environment_order_and_ready_queue(monkeypatch):
-    def forbid(*args, **kwargs):
+def test_native_step_batch_preserves_environment_order_and_ready_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def forbid(*args: object, **kwargs: object) -> None:
         raise AssertionError("the native batch attempted to start a process or connect")
 
     monkeypatch.setattr(subprocess, "Popen", forbid)
@@ -68,6 +70,6 @@ def test_native_step_batch_preserves_environment_order_and_ready_queue(monkeypat
                 assert (row.next_seat, row.reward, row.terminated) == (seat, reward, done)
                 assert row.info == {**info, "env_label": "native"}
                 np.testing.assert_array_equal(row.next_obs_u8, wire)
-            digest = hashlib.sha256(result[1].next_obs_u8).hexdigest()
+            digest = hashlib.sha256(result[1].next_obs_u8.tobytes()).hexdigest()
             assert digest == (tape["frames"][n + 1] if n < 3 else tape["firstPrep"])
         assert pool.pending_count == 0

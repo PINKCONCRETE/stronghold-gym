@@ -29,7 +29,7 @@ def pinned_competitive_mode(command_actions: bool = False) -> tuple[ModeConfig, 
     rules = rule_fingerprint(mode)
     encoding = encoding_hash()
     if rules != "1e710934f7574fa996f9d412178f8c30916812c8e130f7fa55a85d20047e664f":
-        raise ValueError("Competitive rules differ from the accepted 4d90293 Node referee")
+        raise ValueError("Competitive rules differ from the pinned f25db976 Node referee")
     if encoding != "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9":
         raise ValueError("Competitive observations or tactical action encoding changed")
     return mode, rules, encoding_hash(True) if command_actions else encoding

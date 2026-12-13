@@ -1,6 +1,6 @@
 use super::SkillState;
-use super::skill_state::Activation;
 use super::movement::countdown;
+use super::skill_state::Activation;
 use super::{EPS, Field, Result, js_round};
 use serde_json::{Value, json};
 
@@ -33,7 +33,8 @@ impl Field {
             return Ok(0.0);
         };
         let clock = sk.clock();
-        if clock.disabled || clock.passive || amount <= 0.0 || !init && clock.active && clock.timed {
+        if clock.disabled || clock.passive || amount <= 0.0 || !init && clock.active && clock.timed
+        {
             return Ok(0.0);
         }
         u.read_stats()?;
@@ -42,11 +43,18 @@ impl Field {
         }
         let flat = u.add("spCostFlat");
         let sk = u.skill.as_mut().unwrap();
-        let cost = (clock.base_cost.ok_or("missing numeric skill field baseSpCost")?
-            * clock.cost_scale.ok_or("missing numeric skill field _spCostMul")? + flat)
+        let cost = (clock
+            .base_cost
+            .ok_or("missing numeric skill field baseSpCost")?
+            * clock
+                .cost_scale
+                .ok_or("missing numeric skill field _spCostMul")?
+            + flat)
             .floor()
             .max(0.0);
-        let max = clock.max_charges.ok_or("missing numeric skill field maxCharges")?;
+        let max = clock
+            .max_charges
+            .ok_or("missing numeric skill field maxCharges")?;
         let mut charges = number(sk, "charges")?;
         let mut sp = number(sk, "sp")?;
         if charges >= max && sp >= cost {
@@ -113,7 +121,8 @@ impl Field {
             if !self.units[i].active() {
                 continue;
             }
-            self.step_ally_skill(i, observe).map_err(|e| format!("allySkill entity {id}: {e}"))?;
+            self.step_ally_skill(i, observe)
+                .map_err(|e| format!("allySkill entity {id}: {e}"))?;
             observe("allySkill", Some(id.into()), self)?;
             if self.units[i].alive && self.units[i].kind != "device" {
                 self.update_ally(i, observe)
@@ -197,13 +206,18 @@ impl Field {
             sk["charges"] = json!(charges);
         }
         if active {
-            if clock.on_tick && let Some(symbol) = sk["onTick"].as_str() {
+            if clock.on_tick
+                && let Some(symbol) = sk["onTick"].as_str()
+            {
                 match symbol {
-                    super::projectile_slow::TICK => self.change_enemy_shots(i, Some(sk["bb"]["projectile_move_scale"].as_f64().unwrap_or(1.0)))?,
+                    super::projectile_slow::TICK => self.change_enemy_shots(
+                        i,
+                        Some(sk["bb"]["projectile_move_scale"].as_f64().unwrap_or(1.0)),
+                    )?,
                     super::vigil_dp::TICK => self.vigil_dp_tick(i, sk)?,
-                    super::bombard::TICK=>{
-                        self.lock_tick(i,sk,observe)?;
-                        active=sk["active"]==true;
+                    super::bombard::TICK => {
+                        self.lock_tick(i, sk, observe)?;
+                        active = sk["active"] == true;
                     }
                     "f10b8a6b87d4323f9549b90a7026e8cef8cb4c1676bfd299fc9a10c7e0cc97fe" => {
                         self.hp_aura(i, sk)?
@@ -294,8 +308,13 @@ impl Field {
             Activation::Range => self.active_range(i, sk, observe),
             Activation::Full if after.duration => self.start_duration(i, sk, observe),
             Activation::External => Ok(()),
-            Activation::Attack if u.attack_profile.as_ref().is_some_and(|p|
-                !p.no_attack && (!p.no_attack_unless_skill || active)) => Ok(()),
+            Activation::Attack
+                if u.attack_profile
+                    .as_ref()
+                    .is_some_and(|p| !p.no_attack && (!p.no_attack_unless_skill || active)) =>
+            {
+                Ok(())
+            }
             _ => Err(format!("armed skill {} trigger {}", sk["id"], sk["rule"])),
         }
     }

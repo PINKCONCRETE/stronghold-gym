@@ -1,4 +1,5 @@
 import copy
+from typing import Any
 
 import pytest
 import torch
@@ -8,18 +9,20 @@ from ash_rl.ppo_graph import TrainingGraph, backward
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 @pytest.mark.parametrize("bf16", [False, True])
-def test_graph_reuses_updated_parameters_and_restores_its_grads_after_tail(bf16):
+def test_graph_reuses_updated_parameters_and_restores_its_grads_after_tail(bf16: bool) -> None:
     if bf16 and not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 unavailable")
 
     class Policy(torch.nn.Module):
-        def __init__(self):
+        def __init__(self) -> None:
             super().__init__()
             self.head = torch.nn.Linear(6, 4)
 
-        def forward(self, obs, actions):
+        def forward(
+            self, obs: dict[str, torch.Tensor], actions: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
             logits = self.head(obs["x"])
-            dist = torch.distributions.Categorical(logits=logits.float(), validate_args=False)
+            dist: Any = torch.distributions.Categorical(logits=logits.float(), validate_args=False)
             return actions, dist.log_prob(actions), dist.entropy(), logits[:, 0], logits[:, 1], 0, 0
 
     torch.manual_seed(81)

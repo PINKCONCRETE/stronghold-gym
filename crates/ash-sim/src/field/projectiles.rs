@@ -2,62 +2,126 @@ use super::flight::{NormalHit, number};
 use super::{Field, Result};
 use serde_json::{Value, json};
 
-pub(super) const LORD_DAMAGE:&str="bbe98f35f7a367b613f201b3c02067cdc2231a558e3991dd34e88b482e0a6900";
+pub(super) const LORD_DAMAGE: &str =
+    "bbe98f35f7a367b613f201b3c02067cdc2231a558e3991dd34e88b482e0a6900";
 impl Field {
-    pub(super) fn lord_damage_scale(&self,i:usize,j:usize)->Result<f64>{
-        let u=&self.units[i];let t=&self.units[j];
-        if t.act().blocked_by==Some(u.id){return Ok(1.0);}
-        let [r,c]=u.tile;
-        let (dr,dc)=match u.extras.as_ref().unwrap()["dir"].as_str(){Some("UP")=>(-1,0),Some("DOWN")=>(1,0),Some("LEFT")=>(0,-1),Some("RIGHT")=>(0,1),other=>return Err(format!("unknown lord facing {other:?}"))};
-        let keys=[[r,c],[r+dr,c+dc]].map(|[row,col]|if (0..19).contains(&row)&&(0..21).contains(&col){row*21+col}else{-1});
-        Ok(if t.body_overlaps(&self.spawn_config.defs,&keys)?{1.0}else{u.extras.as_ref().unwrap()["combat"]["rangedScale"].as_f64().unwrap_or(0.8)})
+    pub(super) fn lord_damage_scale(&self, i: usize, j: usize) -> Result<f64> {
+        let u = &self.units[i];
+        let t = &self.units[j];
+        if t.act().blocked_by == Some(u.id) {
+            return Ok(1.0);
+        }
+        let [r, c] = u.tile;
+        let (dr, dc) = match u.extras.as_ref().unwrap()["dir"].as_str() {
+            Some("UP") => (-1, 0),
+            Some("DOWN") => (1, 0),
+            Some("LEFT") => (0, -1),
+            Some("RIGHT") => (0, 1),
+            other => return Err(format!("unknown lord facing {other:?}")),
+        };
+        let keys = [[r, c], [r + dr, c + dc]].map(|[row, col]| {
+            if (0..19).contains(&row) && (0..21).contains(&col) {
+                row * 21 + col
+            } else {
+                -1
+            }
+        });
+        Ok(if t.body_overlaps(&self.spawn_config.defs, &keys)? {
+            1.0
+        } else {
+            u.extras.as_ref().unwrap()["combat"]["rangedScale"]
+                .as_f64()
+                .unwrap_or(0.8)
+        })
     }
 
-    fn chain_impact(&mut self,i:usize,target:usize,profile:&Value,raw:f64)->Result<()>{
-        let chain=profile["chain"].as_object().ok_or("invalid chain configuration")?;
-        let number=|k:&str,default:f64|chain.get(k).and_then(Value::as_f64).unwrap_or(default);
-        let count=number("count",3.0);
-        let count=if count==0.0{3.0}else{count.max(1.0)};
-        let radius=number("radius",1.7);
-        let radius=if radius==0.0{1.7}else{radius};
-        let slow=number("sluggish",0.0);
-        let mut previous=target;
-        let mut hit=vec![target];
-        let mut k=1;
-        while (k as f64)<count{
-            let [x,y]=self.units[previous].position;
-            let mut best=None;
-            let mut dist=f64::INFINITY;
-            for n in 0..self.enemies.len(){
-                let j=self.index[&self.enemies[n]];
-                let e=&mut self.units[j];
-                if !e.alive || e.hidden || hit.contains(&j){continue;}
-                let [px,py]=e.position;
-                let d2=(px-x)*(px-x)+(py-y)*(py-y);
+    fn chain_impact(&mut self, i: usize, target: usize, profile: &Value, raw: f64) -> Result<()> {
+        let chain = profile["chain"]
+            .as_object()
+            .ok_or("invalid chain configuration")?;
+        let number =
+            |k: &str, default: f64| chain.get(k).and_then(Value::as_f64).unwrap_or(default);
+        let count = number("count", 3.0);
+        let count = if count == 0.0 { 3.0 } else { count.max(1.0) };
+        let radius = number("radius", 1.7);
+        let radius = if radius == 0.0 { 1.7 } else { radius };
+        let slow = number("sluggish", 0.0);
+        let mut previous = target;
+        let mut hit = vec![target];
+        let mut k = 1;
+        while (k as f64) < count {
+            let [x, y] = self.units[previous].position;
+            let mut best = None;
+            let mut dist = f64::INFINITY;
+            for n in 0..self.enemies.len() {
+                let j = self.index[&self.enemies[n]];
+                let e = &mut self.units[j];
+                if !e.alive || e.hidden || hit.contains(&j) {
+                    continue;
+                }
+                let [px, py] = e.position;
+                let d2 = (px - x) * (px - x) + (py - y) * (py - y);
                 if e.has_body_rect {
-                    if super::selection::BodyRect::from_unit(e,&self.spawn_config.defs)?.distance([x,y])>radius+super::EPS{continue;}
-                }else if d2>radius*radius+super::EPS{continue;}
-                if !e.selectable(profile)?{continue;}
-                let d=d2.sqrt();
-                let seq=e.spawn_seq;
-                if d<dist-super::EPS || ((d-dist).abs()<=super::EPS && best.is_some_and(|b:usize|seq<self.units[b].spawn_seq)){
-                    best=Some(j);dist=d;
+                    if super::selection::BodyRect::from_unit(e, &self.spawn_config.defs)?
+                        .distance([x, y])
+                        > radius + super::EPS
+                    {
+                        continue;
+                    }
+                } else if d2 > radius * radius + super::EPS {
+                    continue;
+                }
+                if !e.selectable(profile)? {
+                    continue;
+                }
+                let d = d2.sqrt();
+                let seq = e.spawn_seq;
+                if d < dist - super::EPS
+                    || ((d - dist).abs() <= super::EPS
+                        && best.is_some_and(|b: usize| seq < self.units[b].spawn_seq))
+                {
+                    best = Some(j);
+                    dist = d;
                 }
             }
-            let Some(j)=best else{break;};
+            let Some(j) = best else {
+                break;
+            };
             hit.push(j);
-            self.event(json!(["atk",self.units[previous].id,self.units[j].id,"chain"]));
-            let damage=raw*super::healing::chain_falloff(1.0-number("falloff",0.15),k);
-            self.direct_hit(i,j,profile["dmgType"].as_str().ok_or("missing chain damage type")?,damage)?;
-            if slow>0.0 && self.units[j].alive{self.enemy_status(Some(i),j,"sluggish",slow,false)?;}
-            previous=j;k+=1;
+            self.event(json!([
+                "atk",
+                self.units[previous].id,
+                self.units[j].id,
+                "chain"
+            ]));
+            let damage = raw * super::healing::chain_falloff(1.0 - number("falloff", 0.15), k);
+            self.direct_hit(
+                i,
+                j,
+                profile["dmgType"]
+                    .as_str()
+                    .ok_or("missing chain damage type")?,
+                damage,
+            )?;
+            if slow > 0.0 && self.units[j].alive {
+                self.enemy_status(Some(i), j, "sluggish", slow, false)?;
+            }
+            previous = j;
+            k += 1;
         }
-        if slow>0.0 && self.units[target].alive{self.enemy_status(Some(i),target,"sluggish",slow,false)?;}
+        if slow > 0.0 && self.units[target].alive {
+            self.enemy_status(Some(i), target, "sluggish", slow, false)?;
+        }
         Ok(())
     }
 
     fn projectile_splash(
-        &mut self, source: usize, main: Option<usize>, center: [f64; 2], prof: &Value, raw: f64,
+        &mut self,
+        source: usize,
+        main: Option<usize>,
+        center: [f64; 2],
+        prof: &Value,
+        raw: f64,
     ) -> Result<()> {
         let radius = number(prof, "splashRadius")?;
         let r2 = radius * radius + 1e-9;
@@ -68,19 +132,35 @@ impl Field {
             let u = &mut self.units[j];
             let dx = u.position[0] - center[0];
             let dy = u.position[1] - center[1];
-            if !u.alive || u.hidden || dx * dx + dy * dy > r2 { continue; }
+            if !u.alive || u.hidden || dx * dx + dy * dy > r2 {
+                continue;
+            }
             u.read_stats()?;
             if !u.flag("untargetable") && !u.stealthed() {
                 victims.push(j);
             }
         }
         for j in victims {
-            if Some(j) == main { continue; }
+            if Some(j) == main {
+                continue;
+            }
             let u = &mut self.units[j];
             u.read_stats()?;
-            let fly = u.flag("levitate") || (!u.flag("groundbind") && (u.act().fly || u.flag("float")));
-            if u.flag("untargetable") || (fly && (prof["groundOnly"] == true || prof["canHitFly"] != true)) { continue; }
-            self.hit_damage(source,j,prof["dmgType"].as_str().unwrap(),raw*prof["splashScale"].as_f64().unwrap_or(1.),super::strike::HitOrigin::Splash,&mut |_,_,_|Ok(()))?;
+            let fly =
+                u.flag("levitate") || (!u.flag("groundbind") && (u.act().fly || u.flag("float")));
+            if u.flag("untargetable")
+                || (fly && (prof["groundOnly"] == true || prof["canHitFly"] != true))
+            {
+                continue;
+            }
+            self.hit_damage(
+                source,
+                j,
+                prof["dmgType"].as_str().unwrap(),
+                raw * prof["splashScale"].as_f64().unwrap_or(1.),
+                super::strike::HitOrigin::Splash,
+                &mut |_, _, _| Ok(()),
+            )?;
         }
         Ok(())
     }

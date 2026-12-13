@@ -16,8 +16,14 @@ pub(super) struct Layers {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum DeployBond {
-    KazWindow { player:String, duration:f64, core:bool },
-    GarrisonStart { rows:Vec<GarrisonStart> },
+    KazWindow {
+        player: String,
+        duration: f64,
+        core: bool,
+    },
+    GarrisonStart {
+        rows: Vec<GarrisonStart>,
+    },
     Siracusa {
         layers: Layers,
         members: Vec<u32>,
@@ -42,7 +48,13 @@ pub(super) enum DeployBond {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GarrisonStart {
-    id: u32, gid:String, bonds:Vec<String>, divide:f64, atk:f64, hp:f64, duration:f64
+    id: u32,
+    gid: String,
+    bonds: Vec<String>,
+    divide: f64,
+    atk: f64,
+    hp: f64,
+    duration: f64,
 }
 
 impl Unit {
@@ -51,13 +63,16 @@ impl Unit {
     }
     pub(super) fn has_deploy_bond(&self, id: &str) -> bool {
         match self.granted_bonds() {
-            Some(bonds) => bonds.iter().any(|b| b.as_str()==Some(id)),
-            None => self.bonds.iter().any(|b| b==id),
+            Some(bonds) => bonds.iter().any(|b| b.as_str() == Some(id)),
+            None => self.bonds.iter().any(|b| b == id),
         }
     }
     fn shares_deploy_bond(&self, other: &Unit) -> bool {
         match self.granted_bonds() {
-            Some(bonds) => bonds.iter().filter_map(Value::as_str).any(|b|other.has_deploy_bond(b)),
+            Some(bonds) => bonds
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|b| other.has_deploy_bond(b)),
             None => self.bonds.iter().any(|b| other.has_deploy_bond(b)),
         }
     }
@@ -95,32 +110,71 @@ impl Field {
     ) -> Result<()> {
         let id = self.units[target].id;
         match rule {
-            DeployBond::KazWindow {player,duration,core} if self.units[target].kind=="op" && self.units[target].owner.as_ref()==Some(player) => {
-                let t=&self.units[target];
-                let counters=self.players.iter().find(|p|p.id==*player).and_then(|p|p.counters.as_ref()).ok_or("missing Kazimierz player")?;
-                if *duration>0.0 && (t.has_deploy_bond("kazimierzShip") || (*core && t.has_deploy_bond("maniShip") && counters["bonds"]["maniShip"]["active"]==true)){
-                    self.lifecycle.as_mut().ok_or("missing battle state")?["kazWindows"][player][id.to_string()]=json!(self.time+duration);
+            DeployBond::KazWindow {
+                player,
+                duration,
+                core,
+            } if self.units[target].kind == "op"
+                && self.units[target].owner.as_ref() == Some(player) =>
+            {
+                let t = &self.units[target];
+                let counters = self
+                    .players
+                    .iter()
+                    .find(|p| p.id == *player)
+                    .and_then(|p| p.counters.as_ref())
+                    .ok_or("missing Kazimierz player")?;
+                if *duration > 0.0
+                    && (t.has_deploy_bond("kazimierzShip")
+                        || (*core
+                            && t.has_deploy_bond("maniShip")
+                            && counters["bonds"]["maniShip"]["active"] == true))
+                {
+                    self.lifecycle.as_mut().ok_or("missing battle state")?["kazWindows"][player]
+                        [id.to_string()] = json!(self.time + duration);
                 }
             }
-            DeployBond::GarrisonStart {rows} => {
-                for row in rows.iter().filter(|r| r.id==id){
-                    let player=self.units[target].owner.as_ref().ok_or("garrison has no owner")?;
-                    let counters=self.players.iter().find(|p|p.id==*player).and_then(|p|p.counters.as_ref()).ok_or("missing garrison bonds")?;
-                    let layers=&mut self.lifecycle.as_mut().ok_or("missing garrison state")?["layerState"];
-                    let mut sum=0.0;
-                    for bond in &row.bonds{
-                        if counters["bonds"][bond]["active"]==true && !layers["noStack"].as_array().is_some_and(|v|v.iter().any(|b|b==bond.as_str())){
-                            sum+=counters["bonds"][bond]["layers"].as_f64().unwrap_or(0.0).max(0.0)
-                                +layers["temporary"][player][bond].as_f64().unwrap_or(0.0);
+            DeployBond::GarrisonStart { rows } => {
+                for row in rows.iter().filter(|r| r.id == id) {
+                    let player = self.units[target]
+                        .owner
+                        .as_ref()
+                        .ok_or("garrison has no owner")?;
+                    let counters = self
+                        .players
+                        .iter()
+                        .find(|p| p.id == *player)
+                        .and_then(|p| p.counters.as_ref())
+                        .ok_or("missing garrison bonds")?;
+                    let layers =
+                        &mut self.lifecycle.as_mut().ok_or("missing garrison state")?["layerState"];
+                    let mut sum = 0.0;
+                    for bond in &row.bonds {
+                        if counters["bonds"][bond]["active"] == true
+                            && !layers["noStack"]
+                                .as_array()
+                                .is_some_and(|v| v.iter().any(|b| b == bond.as_str()))
+                        {
+                            sum += counters["bonds"][bond]["layers"]
+                                .as_f64()
+                                .unwrap_or(0.0)
+                                .max(0.0)
+                                + layers["temporary"][player][bond].as_f64().unwrap_or(0.0);
                         }
                     }
-                    let k=(sum/row.divide).floor();
-                    layers["steps"][format!("{id}|{}",row.gid)]=json!(k);
-                    let key=format!("gar:{}",row.gid);
-                    if k<=0.0 || row.duration<=0.0 {
-                        self.remove_layer_buff(target,&key)?;
-                    }else if self.units[target].alive{
-                        self.replace(target,&key,row.duration,None,json!({"atkFlat":row.atk*k,"hpFlat":row.hp*k}))?;
+                    let k = (sum / row.divide).floor();
+                    layers["steps"][format!("{id}|{}", row.gid)] = json!(k);
+                    let key = format!("gar:{}", row.gid);
+                    if k <= 0.0 || row.duration <= 0.0 {
+                        self.remove_layer_buff(target, &key)?;
+                    } else if self.units[target].alive {
+                        self.replace(
+                            target,
+                            &key,
+                            row.duration,
+                            None,
+                            json!({"atkFlat":row.atk*k,"hpFlat":row.hp*k}),
+                        )?;
                     }
                 }
             }

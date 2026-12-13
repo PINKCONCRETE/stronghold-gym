@@ -1,6 +1,6 @@
 //! Battle-wide support grant. All players are known before subscriptions are installed.
-use super::{list, operators::Roster, FieldCatalog, Result, Stage};
-use serde_json::{json, Map, Value};
+use super::{FieldCatalog, Result, Stage, list, operators::Roster};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 impl FieldCatalog {

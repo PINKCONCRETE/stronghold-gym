@@ -27,7 +27,14 @@ struct TokenQuota {
 
 impl Unit {
     pub(super) fn aggro_order(&self) -> i64 {
-        self.map_aggro.or_else(||self.deployment.as_ref().and_then(|d|d.aggro).filter(|v|*v!=0).map(i64::from))
+        self.map_aggro
+            .or_else(|| {
+                self.deployment
+                    .as_ref()
+                    .and_then(|d| d.aggro)
+                    .filter(|v| *v != 0)
+                    .map(i64::from)
+            })
             .unwrap_or(i64::from(self.deploy_seq))
     }
     pub(super) fn down(&self) -> bool {
@@ -279,7 +286,7 @@ impl Field {
                 continue;
             }
             self.players[p].dp = (self.players[p].dp - cost).max(0.0);
-            self.deploy_operator(i,tile,None,false,&mut |_,_,_|Ok(()))?;
+            self.deploy_operator(i, tile, None, false, &mut |_, _, _| Ok(()))?;
         }
         Ok(())
     }
@@ -305,7 +312,7 @@ impl Field {
 
         // Battle.start snapshots each seat's board before either deployment pass.
         // Tokens created by an operator's deploy handler are already on the field.
-        let opening_allies=self.allies.len();
+        let opening_allies = self.allies.len();
         for kind in ["op", "token"] {
             let mut lists = Vec::new();
             for (n, p) in self.players.iter().enumerate() {
@@ -337,30 +344,37 @@ impl Field {
             for n in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
                 for l in &lists {
                     if let Some(&(_, id, i, home)) = l.get(n) {
-                        if self.units[i].active() {continue;}
+                        if self.units[i].active() {
+                            continue;
+                        }
                         if self.spawn_config.contains(home) && self.occupied_by_other(home, id)? {
                             return Err("occupied initial deployment tile".into());
                         }
-                        self.deploy_operator(
-                            i,
-                            home,
-                            Some(&rules), true, observe,
-                        )
-                        .map_err(|e| format!("initialDeploy {id}: {e}"))?;
-
+                        self.deploy_operator(i, home, Some(&rules), true, observe)
+                            .map_err(|e| format!("initialDeploy {id}: {e}"))?;
                     }
                 }
             }
         }
-        let mut summons:Vec<_>=self.units.iter().enumerate().filter(|(_,u)|u.kind=="token" && u.alive && u.deployed && u.deploy_seq>initial_seq)
-            .map(|(i,u)|(u.deploy_seq,i)).collect();
-        summons.sort_by_key(|&(seq,_)|seq);
-        for (_,i) in summons {
-            self.deploy_seq=self.deploy_seq.checked_add(1).ok_or("summon aggro sequence overflow")?;
-            if let Some(d)=self.units[i].deployment.as_mut(){
-                d.aggro=Some(self.deploy_seq);
-            }else{
-                self.units[i].map_aggro=Some(i64::from(self.deploy_seq));
+        let mut summons: Vec<_> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| {
+                u.kind == "token" && u.alive && u.deployed && u.deploy_seq > initial_seq
+            })
+            .map(|(i, u)| (u.deploy_seq, i))
+            .collect();
+        summons.sort_by_key(|&(seq, _)| seq);
+        for (_, i) in summons {
+            self.deploy_seq = self
+                .deploy_seq
+                .checked_add(1)
+                .ok_or("summon aggro sequence overflow")?;
+            if let Some(d) = self.units[i].deployment.as_mut() {
+                d.aggro = Some(self.deploy_seq);
+            } else {
+                self.units[i].map_aggro = Some(i64::from(self.deploy_seq));
             }
         }
         if self
@@ -371,26 +385,63 @@ impl Field {
             return Err("forced exit during opening".into());
         }
         for hook in self.hooks.get("battleStart").cloned().unwrap_or_default() {
-            if let Rule::EliteCommand {player,key,atk,hp} = &hook.rule {
-                if hook.once || hook.owner.is_some() {return Err("invalid elite command registration".into());}
-                let elite: Vec<_> = self.units.iter().enumerate().filter(|(_,u)| u.kind=="op"
-                    && u.owner.as_ref()==Some(player) && u.active() && !u.hidden
-                    && rules["pieces"][u.id.to_string()]["visual"]["golden"]==true).map(|(i,_)|i).collect();
+            if let Rule::EliteCommand {
+                player,
+                key,
+                atk,
+                hp,
+            } = &hook.rule
+            {
+                if hook.once || hook.owner.is_some() {
+                    return Err("invalid elite command registration".into());
+                }
+                let elite: Vec<_> = self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| {
+                        u.kind == "op"
+                            && u.owner.as_ref() == Some(player)
+                            && u.active()
+                            && !u.hidden
+                            && rules["pieces"][u.id.to_string()]["visual"]["golden"] == true
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
                 let n = elite.len() as f64;
                 let mut mods = json!({});
-                if *atk != 0. {mods["atkPct"]=json!(atk*n);}
-                if *hp != 0. {mods["hpPct"]=json!(hp*n);}
-                for i in elite {self.indefinite_buff(i,key,mods.clone(),true)?;}
+                if *atk != 0. {
+                    mods["atkPct"] = json!(atk * n);
+                }
+                if *hp != 0. {
+                    mods["hpPct"] = json!(hp * n);
+                }
+                for i in elite {
+                    self.indefinite_buff(i, key, mods.clone(), true)?;
+                }
                 continue;
             }
-            if let Rule::MapMedics{holders,slots,defs,elites}=&hook.rule {
-                if hook.once{return Err("one-shot map character listener".into());}
-                self.deploy_map_medics(holders,slots,defs,elites,observe)?;
+            if let Rule::MapMedics {
+                holders,
+                slots,
+                defs,
+                elites,
+            } = &hook.rule
+            {
+                if hook.once {
+                    return Err("one-shot map character listener".into());
+                }
+                self.deploy_map_medics(holders, slots, defs, elites, observe)?;
                 continue;
             }
             if let Rule::ConditionalStat(rule) = &hook.rule {
-                if hook.once {return Err("one-shot conditional stat hook".into());}
-                self.check_stat_condition(self.lookup(hook.owner.ok_or("missing conditional talent owner")?)?,rule)?;
+                if hook.once {
+                    return Err("one-shot conditional stat hook".into());
+                }
+                self.check_stat_condition(
+                    self.lookup(hook.owner.ok_or("missing conditional talent owner")?)?,
+                    rule,
+                )?;
                 continue;
             }
             let Rule::Unknown { symbol } = &hook.rule else {
@@ -594,57 +645,95 @@ impl Field {
                 u.read_stats()?;
                 u.hp = u.cached_max.ok_or("missing carry HP")? * p.min(1.0);
             }
-            if let Some(sp) = carry["sp"].as_f64() {
-                if let Some(sk) = u.skill.as_mut() {
-                    let timed = matches!(sk["kind"].as_str(), Some("duration" | "ammo" | "toggle"));
-                    if !(timed && sk["active"] == true)
-                        && sk["noSkill"] != true
-                        && sk["kind"] != "passive"
-                    {
-                        sk["sp"] = json!(0);
-                        sk["charges"] = json!(0);
-                        self.gain_sp(i, sp.max(0.0), "init", true)?;
-                        self.set_free_charges(i)?;
-                    }
+            if let Some(sp) = carry["sp"].as_f64()
+                && let Some(sk) = u.skill.as_mut()
+            {
+                let timed = matches!(sk["kind"].as_str(), Some("duration" | "ammo" | "toggle"));
+                if !(timed && sk["active"] == true)
+                    && sk["noSkill"] != true
+                    && sk["kind"] != "passive"
+                {
+                    sk["sp"] = json!(0);
+                    sk["charges"] = json!(0);
+                    self.gain_sp(i, sp.max(0.0), "init", true)?;
+                    self.set_free_charges(i)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn sunt_token_cost(&mut self,i:usize,rule:&Value)->Result<()> {
-        let u=&self.units[i];
-        if u.kind!="token" {return Ok(());}
-        let Some(factor)=u.owner.as_ref().and_then(|p|rule["sunt"][p].as_f64()) else{return Ok(())};
-        let e=u.extras.as_ref().ok_or("missing token memory")?;
-        let Some(owner)=e["ownerUnit"].as_u64().and_then(|v|u32::try_from(v).ok()) else{return Ok(())};
-        let owner=&self.units[self.lookup(owner)?];
-        if !owner.def_id.ends_with("_b") && !rule["golden"].as_array().is_some_and(|v|v.iter().any(|d|d==owner.def_id.as_str())) {return Ok(());}
-        if e["memory"]["bond:suntShip"]==true || u.skill.as_ref().is_none_or(|sk|sk["noSkill"]==true) {return Ok(());}
-        let u=&mut self.units[i];
-        u.extras.as_mut().unwrap()["memory"]["bond:suntShip"]=json!(true);
-        let sk=u.skill.as_mut().unwrap();
-        let mul=sk["_spCostMul"].as_f64().ok_or("missing token SP multiplier")?*factor;
-        sk["_spCostMul"]=json!(if mul.is_finite() && mul>=0.0{mul}else{1.0});
-        if sk["kind"]=="passive" {return Ok(());}
-        u.read_stats()?;
-        let flat=u.add("spCostFlat");
-        let sk=u.skill.as_mut().unwrap();
-        let cost=(sk["baseSpCost"].as_f64().ok_or("missing SP cost")?*sk["_spCostMul"].as_f64().unwrap()+flat).floor().max(0.0);
-        let mut sp=sk["sp"].as_f64().ok_or("missing token SP")?;
-        let mut charges=sk["charges"].as_f64().ok_or("missing token charges")?;
-        let cap=sk["maxCharges"].as_f64().ok_or("missing token charge limit")?;
-        if cost<=0.0{
-            if sp>0.0 {sp=0.0;charges=cap;}
-        }else{
-            while sp>cost-super::EPS && charges<cap {
-                charges+=1.0;
-                sp=if charges<cap{(sp-cost).max(0.0)}else{cost};
-            }
-            sp=sp.min(cost);
+    fn sunt_token_cost(&mut self, i: usize, rule: &Value) -> Result<()> {
+        let u = &self.units[i];
+        if u.kind != "token" {
+            return Ok(());
         }
-        sk["sp"]=json!(sp);
-        sk["charges"]=json!(charges);
+        let Some(factor) = u.owner.as_ref().and_then(|p| rule["sunt"][p].as_f64()) else {
+            return Ok(());
+        };
+        let e = u.extras.as_ref().ok_or("missing token memory")?;
+        let Some(owner) = e["ownerUnit"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
+            return Ok(());
+        };
+        let owner = &self.units[self.lookup(owner)?];
+        if !owner.def_id.ends_with("_b")
+            && !rule["golden"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|d| d == owner.def_id.as_str()))
+        {
+            return Ok(());
+        }
+        if e["memory"]["bond:suntShip"] == true
+            || u.skill.as_ref().is_none_or(|sk| sk["noSkill"] == true)
+        {
+            return Ok(());
+        }
+        let u = &mut self.units[i];
+        u.extras.as_mut().unwrap()["memory"]["bond:suntShip"] = json!(true);
+        let sk = u.skill.as_mut().unwrap();
+        let mul = sk["_spCostMul"]
+            .as_f64()
+            .ok_or("missing token SP multiplier")?
+            * factor;
+        sk["_spCostMul"] = json!(if mul.is_finite() && mul >= 0.0 {
+            mul
+        } else {
+            1.0
+        });
+        if sk["kind"] == "passive" {
+            return Ok(());
+        }
+        u.read_stats()?;
+        let flat = u.add("spCostFlat");
+        let sk = u.skill.as_mut().unwrap();
+        let cost = (sk["baseSpCost"].as_f64().ok_or("missing SP cost")?
+            * sk["_spCostMul"].as_f64().unwrap()
+            + flat)
+            .floor()
+            .max(0.0);
+        let mut sp = sk["sp"].as_f64().ok_or("missing token SP")?;
+        let mut charges = sk["charges"].as_f64().ok_or("missing token charges")?;
+        let cap = sk["maxCharges"]
+            .as_f64()
+            .ok_or("missing token charge limit")?;
+        if cost <= 0.0 {
+            if sp > 0.0 {
+                sp = 0.0;
+                charges = cap;
+            }
+        } else {
+            while sp > cost - super::EPS && charges < cap {
+                charges += 1.0;
+                sp = if charges < cap {
+                    (sp - cost).max(0.0)
+                } else {
+                    cost
+                };
+            }
+            sp = sp.min(cost);
+        }
+        sk["sp"] = json!(sp);
+        sk["charges"] = json!(charges);
         Ok(())
     }
 
@@ -663,114 +752,203 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn apply_street_dodge(&mut self,i:usize,key:&str,prob:f64)->Result<()> {
-        self.indefinite_buff(i,key,json!({"dodgePhys":prob,"dodgeArts":prob}),false)?;
-        let b=self.units[i].buffs.iter_mut().find(|b|b.key==key).unwrap();
-        b.data=Some(json!({"p":prob}));
-        b.details.as_mut().ok_or("missing dodge details")?["tags"]=json!(["talent"]);
+    pub(super) fn apply_street_dodge(&mut self, i: usize, key: &str, prob: f64) -> Result<()> {
+        self.indefinite_buff(i, key, json!({"dodgePhys":prob,"dodgeArts":prob}), false)?;
+        let b = self.units[i]
+            .buffs
+            .iter_mut()
+            .find(|b| b.key == key)
+            .unwrap();
+        b.data = Some(json!({"p":prob}));
+        b.details.as_mut().ok_or("missing dodge details")?["tags"] = json!(["talent"]);
         Ok(())
     }
 
-    fn street_on_deploy(&mut self,i:usize,spec:&Value)->Result<()> {
-        let key=spec["key"].as_str().ok_or("missing dodge key")?;
-        let prob=spec["prob"].as_f64().ok_or("missing initial dodge")?;
-        let dec=spec["dec"].as_f64().ok_or("missing dodge decay")?;
-        let limit=spec["limit"].as_u64().and_then(|n|u32::try_from(n).ok()).ok_or("missing dodge limit")?;
-        self.apply_street_dodge(i,key,prob)?;
-        if dec>0.0 && limit>0{
-            let life=self.lifecycle.as_mut().ok_or("missing scheduler")?;
-            let seq=life["schedulerSeq"].as_u64().and_then(|n|n.checked_add(1)).ok_or("invalid scheduler sequence")?;
-            life["schedulerSeq"]=json!(seq);
-            let u=&self.units[i];
-            self.timers.push(super::Timer{seq,owner:Some(u.id),interval:1.0,count:Some(0),due:self.time+1.0,
-                holds_battle:None,members:None,cancelled:false,rule:Rule::StreetDodge{
-                deploy_seq:u.deploy_seq,key:key.into(),prob,dec,steps:0,limit}});
+    fn street_on_deploy(&mut self, i: usize, spec: &Value) -> Result<()> {
+        let key = spec["key"].as_str().ok_or("missing dodge key")?;
+        let prob = spec["prob"].as_f64().ok_or("missing initial dodge")?;
+        let dec = spec["dec"].as_f64().ok_or("missing dodge decay")?;
+        let limit = spec["limit"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("missing dodge limit")?;
+        self.apply_street_dodge(i, key, prob)?;
+        if dec > 0.0 && limit > 0 {
+            let life = self.lifecycle.as_mut().ok_or("missing scheduler")?;
+            let seq = life["schedulerSeq"]
+                .as_u64()
+                .and_then(|n| n.checked_add(1))
+                .ok_or("invalid scheduler sequence")?;
+            life["schedulerSeq"] = json!(seq);
+            let u = &self.units[i];
+            self.timers.push(super::Timer {
+                seq,
+                owner: Some(u.id),
+                interval: 1.0,
+                count: Some(0),
+                due: self.time + 1.0,
+                holds_battle: None,
+                members: None,
+                cancelled: false,
+                rule: Rule::StreetDodge {
+                    deploy_seq: u.deploy_seq,
+                    key: key.into(),
+                    prob,
+                    dec,
+                    steps: 0,
+                    limit,
+                },
+            });
         }
         Ok(())
     }
 
-    pub(super) fn update_valor(&mut self,i:usize,ratio:f64,scale:f64,protect:f64,hold:f64)->Result<()> {
-        const KEY:&str="talent:zumama:valor";
-        let u=&mut self.units[i];
-        let up=u.active() && !u.hidden;
-        let high=if up {u.read_stats()?; u.hp/u.cached_max.ok_or("missing valor max HP")?>ratio+super::EPS} else {false};
-        let prev=u.buffs.iter().position(|b|b.key==KEY);
-        if high && prev.is_none() && scale!=1.0 {
-            self.indefinite_buff(i,KEY,json!({"atkScaleMul":scale}),false)?;
-            let b=self.units[i].buffs.iter_mut().find(|b|b.key==KEY).unwrap();
-            b.details.as_mut().ok_or("missing valor buff")?["tags"]=json!(["talent"]);
-        } else if !high && let Some(k)=prev {
+    pub(super) fn update_valor(
+        &mut self,
+        i: usize,
+        ratio: f64,
+        scale: f64,
+        protect: f64,
+        hold: f64,
+    ) -> Result<()> {
+        const KEY: &str = "talent:zumama:valor";
+        let u = &mut self.units[i];
+        let up = u.active() && !u.hidden;
+        let high = if up {
+            u.read_stats()?;
+            u.hp / u.cached_max.ok_or("missing valor max HP")? > ratio + super::EPS
+        } else {
+            false
+        };
+        let prev = u.buffs.iter().position(|b| b.key == KEY);
+        if high && prev.is_none() && scale != 1.0 {
+            self.indefinite_buff(i, KEY, json!({"atkScaleMul":scale}), false)?;
+            let b = self.units[i]
+                .buffs
+                .iter_mut()
+                .find(|b| b.key == KEY)
+                .unwrap();
+            b.details.as_mut().ok_or("missing valor buff")?["tags"] = json!(["talent"]);
+        } else if !high && let Some(k) = prev {
             u.buffs.remove(k);
             u.invalidate_stats();
         }
-        if up && !high && protect>0.0 {
-            self.hold_protect(i,protect,hold)?;
+        if up && !high && protect > 0.0 {
+            self.hold_protect(i, protect, hold)?;
         }
         Ok(())
     }
 
-    pub(super) fn hold_protect(&mut self,i:usize,value:f64,duration:f64)->Result<()> {
-        self.hold_protect_from(i,self.units[i].id,value,duration)
+    pub(super) fn hold_protect(&mut self, i: usize, value: f64, duration: f64) -> Result<()> {
+        self.hold_protect_from(i, self.units[i].id, value, duration)
     }
-    pub(super) fn hold_protect_from(&mut self,i:usize,owner:u32,value:f64,duration:f64)->Result<()> {
-        let u=&mut self.units[i];
-        if let Some(old)=u.buffs.iter_mut().find(|b|b.key=="protect") {
-            let data=old.data.as_mut().ok_or("missing protect buff data")?;
-            let old_value=data["value"].as_f64().unwrap_or(value).abs();
-            let old_left=old.time_left.unwrap_or(f64::INFINITY);
-            if (old_value-value).abs()<=1e-12 {
-                if old_left<duration {
-                    old.time_left=Some(duration);
-                    old.duration=old.duration.map(|d|d.max(duration));
-                    let mut tail=data["tail"].take();
-                    while tail["until"].as_f64().is_some_and(|t|t<=self.time+duration){tail=tail["tail"].take();}
-                    data["tail"]=tail;
+    pub(super) fn hold_protect_from(
+        &mut self,
+        i: usize,
+        owner: u32,
+        value: f64,
+        duration: f64,
+    ) -> Result<()> {
+        let u = &mut self.units[i];
+        if let Some(old) = u.buffs.iter_mut().find(|b| b.key == "protect") {
+            let data = old.data.as_mut().ok_or("missing protect buff data")?;
+            let old_value = data["value"].as_f64().unwrap_or(value).abs();
+            let old_left = old.time_left.unwrap_or(f64::INFINITY);
+            if (old_value - value).abs() <= 1e-12 {
+                if old_left < duration {
+                    old.time_left = Some(duration);
+                    old.duration = old.duration.map(|d| d.max(duration));
+                    let mut tail = data["tail"].take();
+                    while tail["until"]
+                        .as_f64()
+                        .is_some_and(|t| t <= self.time + duration)
+                    {
+                        tail = tail["tail"].take();
+                    }
+                    data["tail"] = tail;
                 }
                 return Ok(());
             }
-            if old_value>value && duration<=old_left{return Ok(());}
-            if duration<old_left || !data["tail"].is_null() || old_value>value {
+            if old_value > value && duration <= old_left {
+                return Ok(());
+            }
+            if duration < old_left || !data["tail"].is_null() || old_value > value {
                 return Err("overlapping strongest protect effects".into());
             }
         }
-        self.replace(i,"protect",duration,Some(owner),json!({"physTakenMul":1.0-value,"artsTakenMul":1.0-value}))?;
-        let b=self.units[i].buffs.iter_mut().find(|b|b.key=="protect").unwrap();
-        b.data=Some(json!({"value":value,"tail":null}));
-        b.on_expire=Some(super::statuses::VALUED_EXPIRE.into());
+        self.replace(
+            i,
+            "protect",
+            duration,
+            Some(owner),
+            json!({"physTakenMul":1.0-value,"artsTakenMul":1.0-value}),
+        )?;
+        let b = self.units[i]
+            .buffs
+            .iter_mut()
+            .find(|b| b.key == "protect")
+            .unwrap();
+        b.data = Some(json!({"value":value,"tail":null}));
+        b.on_expire = Some(super::statuses::VALUED_EXPIRE.into());
         Ok(())
     }
 
     fn gain_judge_barrier(&mut self, i: usize, rule: &Value) -> Result<()> {
         const KEY: &str = "talent:judge:barrier";
-        let u=&mut self.units[i];
-        if !u.active() || u.hidden { return Ok(()); }
+        let u = &mut self.units[i];
+        if !u.active() || u.hidden {
+            return Ok(());
+        }
         u.read_stats()?;
-        let hp=u.cached_max.ok_or("missing maximum HP for barrier")?;
-        let scale=if u.skill_active && u.skill.as_ref().is_some_and(|s|s["id"]=="skchr_judge_2") {
-            1.0+rule["s2"].as_f64().ok_or("missing barrier skill multiplier")?
-        } else {1.0};
-        let amount=hp*rule["ratio"].as_f64().ok_or("missing barrier HP multiplier")?*scale;
-        if amount<=0.0 {return Ok(());}
-        let cap=hp*rule["cap"].as_f64().ok_or("missing barrier cap")?;
-        let slot=u.buffs.iter().position(|b|b.key==KEY);
-        let have=slot.map_or(0.0,|n|u.buffs[n].details.as_ref().and_then(|d|d["shield"].as_f64()).unwrap_or(0.0));
-        if cap<=have+super::EPS{return Ok(());}
-        let next=cap.min(have+amount);
-        let id=u.id;
-        let pos=u.position;
-        if let Some(j)=slot {
-            u.buffs[j].details.as_mut().ok_or("missing live barrier")?["shield"]=json!(next);
+        let hp = u.cached_max.ok_or("missing maximum HP for barrier")?;
+        let scale =
+            if u.skill_active && u.skill.as_ref().is_some_and(|s| s["id"] == "skchr_judge_2") {
+                1.0 + rule["s2"]
+                    .as_f64()
+                    .ok_or("missing barrier skill multiplier")?
+            } else {
+                1.0
+            };
+        let amount = hp
+            * rule["ratio"]
+                .as_f64()
+                .ok_or("missing barrier HP multiplier")?
+            * scale;
+        if amount <= 0.0 {
+            return Ok(());
+        }
+        let cap = hp * rule["cap"].as_f64().ok_or("missing barrier cap")?;
+        let slot = u.buffs.iter().position(|b| b.key == KEY);
+        let have = slot.map_or(0.0, |n| {
+            u.buffs[n]
+                .details
+                .as_ref()
+                .and_then(|d| d["shield"].as_f64())
+                .unwrap_or(0.0)
+        });
+        if cap <= have + super::EPS {
+            return Ok(());
+        }
+        let next = cap.min(have + amount);
+        let id = u.id;
+        let pos = u.position;
+        if let Some(j) = slot {
+            u.buffs[j].details.as_mut().ok_or("missing live barrier")?["shield"] = json!(next);
             u.invalidate_stats();
         } else {
-            self.indefinite_buff(i,KEY,Value::Null,false)?;
-            let b=self.units[i].buffs.iter_mut().find(|b|b.key==KEY).unwrap();
-            b.visible=true;
-            let details=b.details.as_mut().ok_or("missing barrier properties")?;
-            details["shield"]=json!(next);
-            details["keepEmptyShield"]=json!(true);
-            details["injuryPriority"]=json!(-1000);
-            details["tags"]=json!(["talent"]);
-            self.event(json!(["status",id,KEY,1]));
+            self.indefinite_buff(i, KEY, Value::Null, false)?;
+            let b = self.units[i]
+                .buffs
+                .iter_mut()
+                .find(|b| b.key == KEY)
+                .unwrap();
+            b.visible = true;
+            let details = b.details.as_mut().ok_or("missing barrier properties")?;
+            details["shield"] = json!(next);
+            details["keepEmptyShield"] = json!(true);
+            details["injuryPriority"] = json!(-1000);
+            details["tags"] = json!(["talent"]);
+            self.event(json!(["status", id, KEY, 1]));
         }
         self.event(json!(["fx","shield",super::js_round(pos[0]*100.0)/100.0,super::js_round(pos[1]*100.0)/100.0,{"id":id}]));
         Ok(())
@@ -782,22 +960,25 @@ impl Field {
         tile: [i32; 2],
         opening: Option<&Value>,
         initial: bool,
-        observe: &mut dyn FnMut(&str, Option<u64>, &Self) -> Result<()>,
+        observe: &mut super::FieldObserver<'_>,
     ) -> Result<()> {
         let u = &mut self.units[i];
-        let stationary_summon = u.kind=="token" && u.extras.as_ref().is_some_and(|e|e["ownerUnit"].is_number())
-            && opening.is_some_and(|o|o["pieces"][u.id.to_string()]["grid"].is_array());
+        let stationary_summon = u.kind == "token"
+            && u.extras
+                .as_ref()
+                .is_some_and(|e| e["ownerUnit"].is_number())
+            && opening.is_some_and(|o| o["pieces"][u.id.to_string()]["grid"].is_array());
         if u.deployment.is_none() && u.map_aggro.is_none() && !stationary_summon {
             return Err("missing operator deployment".into());
         }
         let d = u.deployment.as_mut();
         if !self.spawn_config.contains(tile) {
-            if d.as_ref().is_some_and(|v|tile==v.home) {
+            if d.as_ref().is_some_and(|v| tile == v.home) {
                 u.removed = true
             }
             return Ok(());
         }
-        let first=u.deploy_seq==0;
+        let first = u.deploy_seq == 0;
         if first && opening.is_none() {
             return Err(format!("opening deployment of {}", u.id));
         }
@@ -810,10 +991,10 @@ impl Field {
             .checked_add(1)
             .ok_or("deployment counter overflow")?;
         u.deploy_seq = self.deploy_seq;
-        if let Some(d)=d {
-            d.body=None;
-            d.down_at_home=false;
-            d.aggro=Some(u.deploy_seq);
+        if let Some(d) = d {
+            d.body = None;
+            d.down_at_home = false;
+            d.aggro = Some(u.deploy_seq);
         }
         u.tile = tile;
         u.position = [f64::from(tile[1]), f64::from(tile[0])];
@@ -844,11 +1025,14 @@ impl Field {
         let e = u.extras.as_ref().unwrap();
         let ext = e.stat("rangeExtend").ok_or("missing range extension")?;
         let summoned_grid;
-        let range_rules=if stationary_summon {
-            summoned_grid=json!({"grid":opening.unwrap()["pieces"][u.id.to_string()]["grid"],"extraKeys":[]});
+        let range_rules = if stationary_summon {
+            summoned_grid =
+                json!({"grid":opening.unwrap()["pieces"][u.id.to_string()]["grid"],"extraKeys":[]});
             &summoned_grid
-        } else { &sk["endRules"] };
-        u.range = super::skill_windows::base_range(u,range_rules, ext as i32)?;
+        } else {
+            &sk["endRules"]
+        };
+        u.range = super::skill_windows::base_range(u, range_rules, ext as i32)?;
         let e = u.extras.as_mut().unwrap();
         e["rangeExtend"] = json!(ext);
         e["baseExtend"] = e.base_range_extension();
@@ -867,28 +1051,32 @@ impl Field {
         }
         if sk["noSkill"] != true {
             if sk["kind"] == "passive" {
-                let mut skill=sk.clone();
-                self.start_deployment_passive(i,&mut skill)?;
-                self.units[i].skill=Some(skill);
-            }else{
-            let sp = sk["initSp"].as_f64().ok_or("missing initial SP")?;
-            self.gain_sp(i, sp, "init", true)?;
-            self.set_free_charges(i)?;
-            let sk = self.units[i].skill.as_ref().unwrap();
-            if sk["activateOnDeploy"] == true && sk["charges"].as_f64().is_some_and(|n| n>=1.0) {
-                let mut skill=sk.clone();
-                self.start_duration(i,&mut skill,&mut |name,seq,f|observe(name,seq,f))?;
-                self.units[i].skill=Some(skill);
+                let mut skill = sk.clone();
+                self.start_deployment_passive(i, &mut skill)?;
+                self.units[i].skill = Some(skill);
+            } else {
+                let sp = sk["initSp"].as_f64().ok_or("missing initial SP")?;
+                self.gain_sp(i, sp, "init", true)?;
+                self.set_free_charges(i)?;
+                let sk = self.units[i].skill.as_ref().unwrap();
+                if sk["activateOnDeploy"] == true
+                    && sk["charges"].as_f64().is_some_and(|n| n >= 1.0)
+                {
+                    let mut skill = sk.clone();
+                    self.start_duration(i, &mut skill, &mut |name, seq, f| observe(name, seq, f))?;
+                    self.units[i].skill = Some(skill);
+                }
             }
         }
-        }
         let id = self.units[i].id;
-        if let Some(rules) = opening.filter(|_|first) {
-            let piece=&rules["pieces"][id.to_string()];
+        if let Some(rules) = opening.filter(|_| first) {
+            let piece = &rules["pieces"][id.to_string()];
             let u = &mut self.units[i];
             if initial {
-                let cooldown=rules["startCooldown"].as_f64().ok_or("missing opening cooldown")?;
-                u.skill.as_mut().unwrap()["opReadyAt"]=json!(self.time+cooldown);
+                let cooldown = rules["startCooldown"]
+                    .as_f64()
+                    .ok_or("missing opening cooldown")?;
+                u.skill.as_mut().unwrap()["opReadyAt"] = json!(self.time + cooldown);
             }
             u.read_stats()?;
             let e = u.extras.as_mut().unwrap();
@@ -908,8 +1096,10 @@ impl Field {
             self.event(json!(["spawn", spawn]));
         }
         self.event(json!(["deploy", id]));
-        self.operator_deploy_hooks(i, initial, opening,observe)?;
-        if opening.is_some(){observe("initialDeploy",Some(id.into()),self)?;}
+        self.operator_deploy_hooks(i, initial, opening, observe)?;
+        if opening.is_some() {
+            observe("initialDeploy", Some(id.into()), self)?;
+        }
         Ok(())
     }
 
@@ -963,8 +1153,13 @@ impl Field {
         b.time_left = None;
         Ok(())
     }
-    fn operator_deploy_hooks(&mut self, i: usize, initial: bool, opening:Option<&Value>,
-        observe:&mut dyn FnMut(&str,Option<u64>,&Self)->Result<()>) -> Result<()> {
+    fn operator_deploy_hooks(
+        &mut self,
+        i: usize,
+        initial: bool,
+        opening: Option<&Value>,
+        observe: &mut super::FieldObserver<'_>,
+    ) -> Result<()> {
         let id = self.units[i].id;
         let tile = self.units[i].tile;
         let cell = tile[0] * 21 + tile[1];
@@ -975,14 +1170,38 @@ impl Field {
             match h.rule {
                 Rule::IndomDeploy => self.spend_free_deploy(i)?,
                 Rule::Stylist { stock, ref token } => {
-                    if h.owner==Some(id) {self.stylist_deploy(i,stock,token.as_ref(),opening.is_some(),observe)?;}
+                    if h.owner == Some(id) {
+                        self.stylist_deploy(i, stock, token.as_ref(), opening.is_some(), observe)?;
+                    }
                 }
-                Rule::DeployBond(ref rule) => self.deploy_bond(i,h.owner,initial,rule)?,
-                Rule::Librator {initial} => {if h.owner==Some(id){self.librator_stance(i,Some(initial))?;}},
-                Rule::ConditionalStat(ref rule) => self.conditional_deploy(self.lookup(h.owner.ok_or("missing conditional talent owner")?)?,i,rule)?,
-                Rule::DeployTalent(ref rule) => self.deploy_talent(self.lookup(h.owner.ok_or("missing deployment talent owner")?)?,i,rule)?,
-                Rule::Wildfire { sp, aspd, max_rule } => self.wildfire(self.lookup(h.owner.ok_or("missing wildfire owner")?)?, i, sp, aspd, max_rule)?,
-                Rule::InjuryAura(ref aura) => self.sync_injury_aura(self.lookup(h.owner.ok_or("missing aura owner")?)?,aura,None)?,
+                Rule::DeployBond(ref rule) => self.deploy_bond(i, h.owner, initial, rule)?,
+                Rule::Librator { initial } => {
+                    if h.owner == Some(id) {
+                        self.librator_stance(i, Some(initial))?;
+                    }
+                }
+                Rule::ConditionalStat(ref rule) => self.conditional_deploy(
+                    self.lookup(h.owner.ok_or("missing conditional talent owner")?)?,
+                    i,
+                    rule,
+                )?,
+                Rule::DeployTalent(ref rule) => self.deploy_talent(
+                    self.lookup(h.owner.ok_or("missing deployment talent owner")?)?,
+                    i,
+                    rule,
+                )?,
+                Rule::Wildfire { sp, aspd, max_rule } => self.wildfire(
+                    self.lookup(h.owner.ok_or("missing wildfire owner")?)?,
+                    i,
+                    sp,
+                    aspd,
+                    max_rule,
+                )?,
+                Rule::InjuryAura(ref aura) => self.sync_injury_aura(
+                    self.lookup(h.owner.ok_or("missing aura owner")?)?,
+                    aura,
+                    None,
+                )?,
                 Rule::TerrainDeploy => {
                     let t = self.terrain.as_ref().ok_or("missing terrain state")?;
                     if t.codes
@@ -994,9 +1213,7 @@ impl Field {
                     let u = &mut self.units[i];
                     let atk = super::subscribers::air_atk(
                         u,
-                        t.cells
-                            .as_ref()
-                            .and_then(|cells| cells.get(cell)),
+                        t.cells.as_ref().and_then(|cells| cells.get(cell)),
                     );
                     u.terrain_mem.deploy(atk);
                     if atk != 0.0 {
@@ -1028,33 +1245,77 @@ impl Field {
                     filter: DeployFilter::Owner,
                     ..
                 } if h.owner != Some(id) => {}
-                Rule::DeployFilter { filter:DeployFilter::Operator, .. } if self.units[i].kind!="op" => {}
-                Rule::DeployFilter { filter:DeployFilter::Token,.. } => {
-                    if self.units[i].kind=="token" {
-                        let token=&self.units[i];
-                        if !token.extras.as_ref().is_some_and(|e|e["ownerUnit"].is_null() || e["memory"]["isClone"]==true) {
+                Rule::DeployFilter {
+                    filter: DeployFilter::Operator,
+                    ..
+                } if self.units[i].kind != "op" => {}
+                Rule::DeployFilter {
+                    filter: DeployFilter::Token,
+                    ..
+                } => {
+                    if self.units[i].kind == "token" {
+                        let token = &self.units[i];
+                        if !token.extras.as_ref().is_some_and(|e| {
+                            e["ownerUnit"].is_null() || e["memory"]["isClone"] == true
+                        }) {
                             // machineKit is passed directly to spawnToken and lacks fromTokens. The
                             // global quota excludes those devices both as the trigger and as live siblings.
-                            let custom=|tid|self.hooks["deploy"].iter().any(|h|h.owner==Some(tid) &&
-                                matches!(h.rule,Rule::DeployTalent(super::coverage::DeployTalent::StylingDevice{..})));
+                            let custom = |tid| {
+                                self.hooks["deploy"].iter().any(|h| {
+                                    h.owner == Some(tid)
+                                        && matches!(
+                                            h.rule,
+                                            Rule::DeployTalent(
+                                                super::coverage::DeployTalent::StylingDevice { .. }
+                                            )
+                                        )
+                                })
+                            };
                             let quota = token.deployment.as_ref().and_then(|d| d.quota.as_ref());
                             if !custom(id) && quota.is_none_or(|q| q.from_tokens && !q.uncapped) {
-                                let mut siblings: Vec<_> = self.allies.iter().map(|id| self.index[id])
+                                let mut siblings: Vec<_> = self
+                                    .allies
+                                    .iter()
+                                    .map(|id| self.index[id])
                                     .filter(|&j| {
                                         let u = &self.units[j];
-                                        u.alive && u.kind == "token" && u.def_id == token.def_id && !custom(u.id)
-                                            && u.deployment.as_ref().and_then(|d| d.quota.as_ref()).is_none_or(|q| q.from_tokens)
-                                            && u.extras.as_ref().is_some_and(|e|
-                                                e["ownerUnit"] == token.extras.as_ref().unwrap()["ownerUnit"] && e["memory"]["isClone"] != true)
-                                    }).collect();
+                                        u.alive
+                                            && u.kind == "token"
+                                            && u.def_id == token.def_id
+                                            && !custom(u.id)
+                                            && u.deployment
+                                                .as_ref()
+                                                .and_then(|d| d.quota.as_ref())
+                                                .is_none_or(|q| q.from_tokens)
+                                            && u.extras.as_ref().is_some_and(|e| {
+                                                e["ownerUnit"]
+                                                    == token.extras.as_ref().unwrap()["ownerUnit"]
+                                                    && e["memory"]["isClone"] != true
+                                            })
+                                    })
+                                    .collect();
                                 if siblings.len() > 1 {
-                                    let quota = quota.ok_or_else(||format!("missing deployment limit for {}", token.def_id))?;
-                                    if let Some(limit) = quota.limit.filter(|v| *v >= 1.0 && *v < siblings.len() as f64) {
+                                    let quota = quota.ok_or_else(|| {
+                                        format!("missing deployment limit for {}", token.def_id)
+                                    })?;
+                                    if let Some(limit) = quota
+                                        .limit
+                                        .filter(|v| *v >= 1.0 && *v < siblings.len() as f64)
+                                    {
                                         let retire = (siblings.len() as f64 - limit) as usize;
                                         siblings.sort_by_key(|&j| self.units[j].deploy_seq);
-                                        for j in siblings.into_iter().take(retire).filter(|&j|j != i) {
-                                            self.units[j].extras.as_mut().unwrap()["memory"]["replaced"] = json!(true);
-                                            self.remove_ally(i, j, "expired", true, &mut |at, seq, f| observe(at, seq, f))?;
+                                        for j in
+                                            siblings.into_iter().take(retire).filter(|&j| j != i)
+                                        {
+                                            self.units[j].extras.as_mut().unwrap()["memory"]["replaced"] =
+                                                json!(true);
+                                            self.remove_ally(
+                                                i,
+                                                j,
+                                                "expired",
+                                                true,
+                                                &mut |at, seq, f| observe(at, seq, f),
+                                            )?;
                                         }
                                     }
                                 }
@@ -1081,24 +1342,51 @@ impl Field {
                             assignment["value"].clone();
                         continue;
                     }
-                    if let Some(second)=d.get("extraLife").and_then(Value::as_bool) {
-                        let st=&mut self.units[i].extras.as_mut().unwrap()["memory"]["huangDefib"];
-                        if !st.is_object(){return Err("missing deployed defibrillator state".into());}
-                        st["undeadA"]=json!(true);
-                        st["undeadB"]=json!(second);
-                        st["lockA"]=json!({"$number":"-Infinity"});
-                        st["lockB"]=st["lockA"].clone();
+                    if let Some(second) = d.get("extraLife").and_then(Value::as_bool) {
+                        let st =
+                            &mut self.units[i].extras.as_mut().unwrap()["memory"]["huangDefib"];
+                        if !st.is_object() {
+                            return Err("missing deployed defibrillator state".into());
+                        }
+                        st["undeadA"] = json!(true);
+                        st["undeadB"] = json!(second);
+                        st["lockA"] = json!({"$number":"-Infinity"});
+                        st["lockB"] = st["lockA"].clone();
                         continue;
                     }
-                    if let Some(training)=d.get("training").and_then(Value::as_array) {
+                    if let Some(training) = d.get("training").and_then(Value::as_array) {
                         for item in training {
-                            let life=self.lifecycle.as_mut().unwrap();
-                            let seq=life["schedulerSeq"].as_u64().ok_or("missing scheduler sequence")?.checked_add(1).ok_or("scheduler overflow")?;
-                            life["schedulerSeq"]=json!(seq);
-                            self.timers.push(super::Timer{seq,owner:Some(id),due:self.time+item["delay"].as_f64().ok_or("missing training delay")?.max(0.),
-                                interval:0.,count:None,cancelled:false,holds_battle:None,members:None,rule:Rule::DeploymentTraining{
-                                    deploy_seq:self.units[i].deploy_seq,attribute:item["attribute"].as_str().ok_or("missing training attribute")?.into(),
-                                    value:item["value"].as_f64().ok_or("missing training value")?}});
+                            let life = self.lifecycle.as_mut().unwrap();
+                            let seq = life["schedulerSeq"]
+                                .as_u64()
+                                .ok_or("missing scheduler sequence")?
+                                .checked_add(1)
+                                .ok_or("scheduler overflow")?;
+                            life["schedulerSeq"] = json!(seq);
+                            self.timers.push(super::Timer {
+                                seq,
+                                owner: Some(id),
+                                due: self.time
+                                    + item["delay"]
+                                        .as_f64()
+                                        .ok_or("missing training delay")?
+                                        .max(0.),
+                                interval: 0.,
+                                count: None,
+                                cancelled: false,
+                                holds_battle: None,
+                                members: None,
+                                rule: Rule::DeploymentTraining {
+                                    deploy_seq: self.units[i].deploy_seq,
+                                    attribute: item["attribute"]
+                                        .as_str()
+                                        .ok_or("missing training attribute")?
+                                        .into(),
+                                    value: item["value"]
+                                        .as_f64()
+                                        .ok_or("missing training value")?,
+                                },
+                            });
                         }
                         continue;
                     }
@@ -1260,7 +1548,7 @@ impl Field {
                         Some(
                             "86c181b1aa70346aa4fa20ba0dcc5cd1d16d27a7439fc5eac35ebbb2242b466e",
                         ) => {
-                            self.sunt_token_cost(i,&d)?;
+                            self.sunt_token_cost(i, &d)?;
                             for row in d["rows"].as_array().ok_or("missing bond membership")? {
                                 if row["id"] == id {
                                     self.gain_sp(
@@ -1284,7 +1572,10 @@ impl Field {
                                 }
                                 let rules = &row["strings"];
                                 if rules["garrison_type"] == "garrison_add_bond"
-                                    && matches!(rules["bond_type"].as_str(),Some("bond_self"|"bond_by_id"))
+                                    && matches!(
+                                        rules["bond_type"].as_str(),
+                                        Some("bond_self" | "bond_by_id")
+                                    )
                                     && rules["bond_add_type"] == "by_count"
                                     && rules["conditionkey"].is_null()
                                 {
@@ -1314,28 +1605,47 @@ impl Field {
                                 .ok_or("missing last deployed operators")?
                                 .insert(owner.clone(), json!(id));
                         }
-                        Some("b016342c48f99a14ba5aef2bad5853f6c2cb894c245e5f62812eb37edc4851d0") if d["wolf"].is_object()=> {
-                            observe("wolfDeployStart",Some(id.into()),self)?;
-                            self.deploy_wolf(i,&d["wolf"])?;
-                            observe("wolfDeployEnd",Some(id.into()),self)?;
+                        Some(
+                            "b016342c48f99a14ba5aef2bad5853f6c2cb894c245e5f62812eb37edc4851d0",
+                        ) if d["wolf"].is_object() => {
+                            observe("wolfDeployStart", Some(id.into()), self)?;
+                            self.deploy_wolf(i, &d["wolf"])?;
+                            observe("wolfDeployEnd", Some(id.into()), self)?;
                         }
-                        Some("86ab1b99c0874fb9304bdff540d04f2faa5c1c826bbdf37b688fa44cea225d94") if d["street"].is_object()=> {
-                            self.street_on_deploy(i,&d["street"])?;
+                        Some(
+                            "86ab1b99c0874fb9304bdff540d04f2faa5c1c826bbdf37b688fa44cea225d94",
+                        ) if d["street"].is_object() => {
+                            self.street_on_deploy(i, &d["street"])?;
                         }
-                        Some("50737b54baf3a9a96e6e5c03102ef2cd824ac07fe7bb8c00af1f31ca12142e05") if d["valor"].is_object()=> {
-                            let Rule::Valor{ratio,scale,protect,hold}=serde_json::from_value(d["valor"].clone()).map_err(|e|e.to_string())? else {
+                        Some(
+                            "50737b54baf3a9a96e6e5c03102ef2cd824ac07fe7bb8c00af1f31ca12142e05",
+                        ) if d["valor"].is_object() => {
+                            let Rule::Valor {
+                                ratio,
+                                scale,
+                                protect,
+                                hold,
+                            } = serde_json::from_value(d["valor"].clone())
+                                .map_err(|e| e.to_string())?
+                            else {
                                 return Err("invalid owner valor descriptor".into());
                             };
-                            self.update_valor(i,ratio,scale,protect,hold)?;
+                            self.update_valor(i, ratio, scale, protect, hold)?;
                         }
-                        Some("b419dc557ff439120ed53ca7f0c8c5816e715c5e8cdf4f02af64e62fb6fec3c3") if d["barrier"].is_object()=> {
-                            self.gain_judge_barrier(i,&d["barrier"])?;
+                        Some(
+                            "b419dc557ff439120ed53ca7f0c8c5816e715c5e8cdf4f02af64e62fb6fec3c3",
+                        ) if d["barrier"].is_object() => {
+                            self.gain_judge_barrier(i, &d["barrier"])?;
                         }
-                        Some("742416e5965a8d07b456db6a9ae2f8a151f6473eae086745cef44bf2355b6546") if d["pack"].is_string() => {
-                            self.vigil_pack(i,d["pack"].as_str().unwrap(),opening,observe)?;
+                        Some(
+                            "742416e5965a8d07b456db6a9ae2f8a151f6473eae086745cef44bf2355b6546",
+                        ) if d["pack"].is_string() => {
+                            self.vigil_pack(i, d["pack"].as_str().unwrap(), opening, observe)?;
                         }
-                        Some("b30fceae6ccdb88b7087a0c34b5e0fdc567d233242dd61e7f585ec33f4bdb196") => {
-                            self.tactician_deploy(i,&d,initial,opening,observe)?;
+                        Some(
+                            "b30fceae6ccdb88b7087a0c34b5e0fdc567d233242dd61e7f585ec33f4bdb196",
+                        ) => {
+                            self.tactician_deploy(i, &d, initial, opening, observe)?;
                         }
                         _ => return Err(format!("operator {id} deploy callback {}", d["symbol"])),
                     }
