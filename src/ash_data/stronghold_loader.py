@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ash_data.ir import (
+    BandSpec,
     BondSpec,
     EnemySpec,
     EquipSpec,
@@ -33,6 +34,14 @@ def load_stronghold_protocol_dir(
     items_raw = _read_json(data_dir / "items.json")
     bonds_raw = _read_json(data_dir / "bonds.json")
 
+    def optional_table(name: str) -> dict[str, Any]:
+        path = data_dir / (name + ".json")
+        return _read_json(path) if path.is_file() else {}
+
+    garrisons = optional_table("garrisons")
+    diy = optional_table("backups").get("diy") or {}
+    selectable = set(diy.get("ownedPool", ())).union(*diy.get("prototypes", {}).values())
+
     resolved_version = game_version or str(
         config_raw.get("version", {}).get("id", config_raw.get("season", "unknown"))
     )
@@ -51,6 +60,7 @@ def load_stronghold_protocol_dir(
             tags.append(str(g_id))
         operators[chess_id] = OperatorSpec(
             operator_id=chess_id,
+            char_id=rec["charId"],
             name=str(rec.get("name") or chess_id),
             tier=max(1, min(6, tier)),
             cost=max(1, int(rec.get("price", 1) or 1)),
@@ -64,6 +74,9 @@ def load_stronghold_protocol_dir(
             attack_interval_sec=max(0.1, bat),
             can_hit_air=bool(rec.get("canHitFly", False)),
             mechanic_tags=tuple(tags),
+            garrison_descriptions=tuple(
+                garrisons.get(g, {}).get("desc") or "" for g in rec.get("garrisonIds") or ()
+            ),
         )
 
     enemies: dict[str, EnemySpec] = {}
@@ -99,6 +112,7 @@ def load_stronghold_protocol_dir(
             cost=max(0, int(rec.get("price", 0) or 0)),
             upgrades_to=str(rec["upgradeChessId"]) if rec.get("upgradeChessId") else None,
             mechanic_tags=tuple(item_tags),
+            params=rec.get("params") or {},
         )
 
     bonds: dict[str, BondSpec] = {}
@@ -113,6 +127,8 @@ def load_stronghold_protocol_dir(
             name=str(rec.get("name") or bond_id),
             thresholds=tuple(raw_thresholds),
             supports_stacking=not bool(rec.get("noStack", False)),
+            effect_id=rec.get("effectId") or "",
+            params=rec.get("bb") or {},
         )
 
     shop_tiers: list[ShopTierProb] = []
@@ -127,8 +143,20 @@ def load_stronghold_protocol_dir(
         game_version=resolved_version,
         source_commit=source_commit,
         operators=operators,
+        diy_operators={
+            k: rec["name"] for k, rec in diy.get("operators", {}).items() if k in selectable
+        },
         enemies=enemies,
         shop_tiers=tuple(shop_tiers),
         equips=equips,
         bonds=bonds,
+        bands={
+            k: BandSpec(
+                name=rec["name"],
+                initial_lp=rec.get("totalHp") or 0,
+                description=rec.get("desc") or "",
+                params=rec.get("params") or {},
+            )
+            for k, rec in optional_table("bands").items()
+        },
     )

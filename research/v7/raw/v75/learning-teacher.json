@@ -1,0 +1,63 @@
+{
+  "before": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+  "after": "4e145524ef774fa2075e7995fb0da78df1a8be348ce49f528d7bf724e9d657a4",
+  "rules": "1e710934f7574fa996f9d412178f8c30916812c8e130f7fa55a85d20047e664f",
+  "encoding": "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9",
+  "test_matches": [
+    "bot:91001",
+    "bot:91002",
+    "bot:91003",
+    "bot:91004",
+    "bot:91005",
+    "bot:91006",
+    "bot:91007",
+    "bot:91008"
+  ],
+  "rows": 7433,
+  "batch": 32,
+  "teacher_forced": true,
+  "files": {
+    "meta.json": "31149fc2a7d4b09b73228400a2c80eadc53ee69264092611f39607d2b357278a",
+    "obs_bin.u8": "6b0ba4708924071d8a45fe5de671cbdf8cf38cde8571793836fcd049267d2b5c",
+    "actions.i64": "64ee380cb189e7ab9694f888c4017ab432c360068367b7e95b4d204a5609eb49",
+    "rows.jsonl": "3d6a5a7a3ebe15e70a17b60635d73e88bdf36a21bc8f1042ac5fb458a769b8f4"
+  },
+  "heads": {
+    "primary": {
+      "count": 7433.0,
+      "before_hits": 3534.0,
+      "after_hits": 3510.0,
+      "changed": 671.0,
+      "lost": 168.0,
+      "gained": 144.0,
+      "sum_kl_reference_candidate": 196.9183580308586
+    },
+    "tile": {
+      "count": 4220.0,
+      "before_hits": 1931.0,
+      "after_hits": 1931.0,
+      "changed": 345.0,
+      "lost": 93.0,
+      "gained": 93.0,
+      "sum_kl_reference_candidate": 43.88566677029303
+    },
+    "equip": {
+      "count": 123.0,
+      "before_hits": 68.0,
+      "after_hits": 66.0,
+      "changed": 7.0,
+      "lost": 4.0,
+      "gained": 2.0,
+      "sum_kl_reference_candidate": 0.557842847018037
+    },
+    "direction": {
+      "count": 4220.0,
+      "before_hits": 3618.0,
+      "after_hits": 3594.0,
+      "changed": 143.0,
+      "lost": 78.0,
+      "gained": 54.0,
+      "sum_kl_reference_candidate": 33.109910150143605
+    }
+  }
+}

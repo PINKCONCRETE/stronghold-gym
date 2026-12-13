@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 from pathlib import Path
 from typing import Any, Protocol
 
-from ash_core.config import ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_core.schema import ActionKind, GamePhase, StrongholdAction, StrongholdState
 
 
@@ -44,14 +45,14 @@ class NodeIpcBackend:
         self,
         worker_script: Path | None = None,
         node_binary: str = "node",
-        game_version: str = "act3autochess@V3_1",
+        game_version: str = DEFAULT_GAME_VERSION,
     ) -> None:
         self._worker_script = worker_script or default_rl_bridge_script()
         self._node_binary = node_binary
         self._game_version = game_version
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
 
-    def _ensure_started(self) -> subprocess.Popen[str]:
+    def _ensure_started(self) -> subprocess.Popen[bytes]:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         if not self._worker_script.exists():
@@ -64,27 +65,54 @@ class NodeIpcBackend:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
+            bufsize=65536,
             env=env,
         )
         return self._proc
 
+    @staticmethod
+    def _read_exact(stream: io.BufferedReader, n_bytes: int) -> bytearray:
+        buf = bytearray(n_bytes)
+        view = memoryview(buf)
+        got = 0
+        while got < n_bytes:
+            chunk = stream.read(n_bytes - got)
+            if not chunk:
+                msg = f"Unexpected EOF reading binary IPC payload ({got}/{n_bytes} bytes)."
+                raise RuntimeError(msg)
+            end = got + len(chunk)
+            view[got:end] = chunk
+            got = end
+        return buf
+
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Upstream binds kits and sim data at import time, once per Node process.
+        game_version = payload.get("mode", {}).get("game_version", self._game_version)
+        if game_version != self._game_version:
+            self.close()
+            self._game_version = game_version
         proc = self._ensure_started()
         assert proc.stdin is not None
         assert proc.stdout is not None
-        proc.stdin.write(json.dumps(payload) + "\n")
+        encoded = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        proc.stdin.write(encoded)
         proc.stdin.flush()
         raw_line = proc.stdout.readline()
         if not raw_line:
-            stderr_text = proc.stderr.read() if proc.stderr is not None else ""
+            stderr_text = (
+                proc.stderr.read().decode("utf-8", errors="replace")
+                if proc.stderr is not None
+                else ""
+            )
             msg = f"Node simulation worker terminated unexpectedly. stderr={stderr_text.strip()}"
             raise RuntimeError(msg)
         response: dict[str, Any] = json.loads(raw_line)
         if "error" in response:
             msg = f"Node worker error: {response['error']}"
             raise RuntimeError(msg)
+        bin_bytes = response.get("bin_obs_bytes")
+        if bin_bytes is not None:
+            response["obs_bin"] = self._read_exact(proc.stdout, int(bin_bytes))  # type: ignore[arg-type]
         return response
 
     def rpc_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -97,7 +125,15 @@ class NodeIpcBackend:
         seed: int,
         mode: ModeConfig,
     ) -> tuple[StrongholdState, dict[ActionKind, bool]]:
-        resp = self._rpc({"cmd": "reset", "seed": seed, "mode": mode.model_dump()})
+        resp = self._rpc(
+            {
+                "cmd": "reset",
+                "seed": seed,
+                "mode": mode.model_dump(),
+                "loadout": mode.resolved_loadout(),
+                "diy": mode.resolved_diy(),
+            }
+        )
         state = StrongholdState.model_validate(resp["state"])
         mask = {ActionKind(k): bool(v) for k, v in resp["action_mask"].items()}
         return state, mask
@@ -116,7 +152,7 @@ class NodeIpcBackend:
         if self._proc is not None and self._proc.poll() is None:
             try:
                 if self._proc.stdin is not None:
-                    self._proc.stdin.write('{"cmd":"close"}\n')
+                    self._proc.stdin.write(b'{"cmd":"close"}\n')
                     self._proc.stdin.flush()
             except OSError:
                 pass

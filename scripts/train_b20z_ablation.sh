@@ -24,12 +24,13 @@ LR="1e-4"
 TARGET_KL="0.02"
 DEADLINE_HOURS="6.0"
 TARGET_ULT_WIN="0.75"
-LOADOUT_PRESET="meta_v3_1"
-DIY_PRESET="meta_v3_1"
+LOADOUT_PRESET="meta_v3_1_1"
+DIY_PRESET="meta_v3_1_1"
 GPUS="4"
 START_STAGE="0"
 GRAD_CKPT=""
 COMPILE_FLAG="--compile"
+OVERLAP_FLAG="--overlap-rollout"
 SCHEDULE_FLAG="--multi-env"
 PARALLEL_ABLATION="0"
 RUN_ROOT="runs/b20z"
@@ -54,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     --grad-checkpoint) GRAD_CKPT="--grad-checkpoint"; shift 1 ;;
     --compile) COMPILE_FLAG="--compile"; shift 1 ;;
     --no-compile) COMPILE_FLAG=""; shift 1 ;;
+    --overlap-rollout) OVERLAP_FLAG="--overlap-rollout"; shift 1 ;;
+    --no-overlap-rollout) OVERLAP_FLAG=""; shift 1 ;;
     --multi-env) SCHEDULE_FLAG="--multi-env"; shift 1 ;;
     --curriculum) SCHEDULE_FLAG="--curriculum --curriculum-start ${START_STAGE}"; shift 1 ;;
     --parallel) PARALLEL_ABLATION="1"; shift 1 ;;
@@ -89,7 +92,7 @@ run_variant() {
     --nproc_per_node="${gpu_count}" \
     --master_port="${master_port}" \
     -m ash_rl.train \
-    --game-version act3autochess@V3_1 \
+    --game-version act3autochess@V3_1_1 \
     --model-preset "${PRESET}" \
     --teammates mixed \
     --teammate-visibility "${vis}" \
@@ -117,7 +120,8 @@ run_variant() {
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \
     ${GRAD_CKPT} \
-    ${COMPILE_FLAG}
+    ${COMPILE_FLAG} \
+    ${OVERLAP_FLAG}
 }
 
 if [[ "$VISIBILITY" == "both" && "$PARALLEL_ABLATION" == "1" ]]; then

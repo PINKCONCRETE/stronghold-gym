@@ -51,7 +51,7 @@ class ShopSlot(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    slot_index: int = Field(ge=0, le=4)
+    slot_index: int = Field(ge=0, le=5)
     entity_id: str | None = None
     is_equipment: bool = False
     cost: int = Field(default=0, ge=0)
@@ -71,7 +71,7 @@ class OperatorState(BaseModel):
     tile_x: int | None = None
     tile_y: int | None = None
     direction: Direction | None = None
-    equipment_ids: tuple[str, ...] = Field(default=(), max_length=2)
+    equipment_ids: tuple[str, ...] = ()
 
 
 class TeammateState(BaseModel):

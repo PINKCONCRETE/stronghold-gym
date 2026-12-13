@@ -1,0 +1,169 @@
+{
+  "archive": "learning-small.json.gz",
+  "sha256": "3ce7fa8f76fa5ddb5ccc3cdff7bd16e4a316ccc6655ef671b3d3812c0c0241d0",
+  "engine": "serial Node exact",
+  "games": 20,
+  "decisions": 6933,
+  "rows": [
+    {
+      "policy": "train",
+      "seed": 751600,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 220,
+      "verified": true
+    },
+    {
+      "policy": "train",
+      "seed": 751631,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 248,
+      "verified": true
+    },
+    {
+      "policy": "train",
+      "seed": 751632,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 259,
+      "verified": true
+    },
+    {
+      "policy": "train",
+      "seed": 751663,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 241,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751600,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 168,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751601,
+      "learner_seat": 0,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 483,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751602,
+      "learner_seat": 1,
+      "opponent": "bot",
+      "decisions": 191,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751603,
+      "learner_seat": 1,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 512,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751604,
+      "learner_seat": 2,
+      "opponent": "bot",
+      "decisions": 198,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751605,
+      "learner_seat": 2,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 640,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751606,
+      "learner_seat": 3,
+      "opponent": "bot",
+      "decisions": 133,
+      "verified": true
+    },
+    {
+      "policy": "incumbent",
+      "seed": 2000751607,
+      "learner_seat": 3,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 667,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751600,
+      "learner_seat": 0,
+      "opponent": "bot",
+      "decisions": 99,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751601,
+      "learner_seat": 0,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 597,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751602,
+      "learner_seat": 1,
+      "opponent": "bot",
+      "decisions": 186,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751603,
+      "learner_seat": 1,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 509,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751604,
+      "learner_seat": 2,
+      "opponent": "bot",
+      "decisions": 88,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751605,
+      "learner_seat": 2,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 641,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751606,
+      "learner_seat": 3,
+      "opponent": "bot",
+      "decisions": 173,
+      "verified": true
+    },
+    {
+      "policy": "candidate",
+      "seed": 2000751607,
+      "learner_seat": 3,
+      "opponent": "e3642ece3584bfbb96c42095665ce3ba39cbb760229f29f55d91019e222c38fc",
+      "decisions": 680,
+      "verified": true
+    }
+  ]
+}

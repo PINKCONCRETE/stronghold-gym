@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import time
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+import torch.nn.functional as fn
 from numpy.typing import NDArray
 from torch.distributions import Categorical
 from torch.nn.parallel import DistributedDataParallel
@@ -25,7 +27,17 @@ from ash_core.config import (
     ModeConfig,
     allocate_multi_env_modes,
 )
-from ash_rl.models import StrongholdEntityPolicy, obs_numpy_to_torch
+from ash_rl.gpu_pipeline import (
+    OverlappedRolloutCollector,
+    PinnedObsStaging,
+    compute_batched_gae_gpu,
+)
+from ash_rl.models import (
+    StrongholdEntityPolicy,
+    load_checkpoint_payload,
+    obs_numpy_to_torch,
+    portable_cfg_dict,
+)
 from ash_sim.rich_env import AsyncNodeVecEnv, ParallelNodeVecEnv
 
 
@@ -46,6 +58,9 @@ class PPOConfig:
     ent_coef: float = 0.015
     ent_coef_final: float = 0.003
     moe_aux_coef: float = 0.01
+    kl_anchor_coef: float = 0.0
+    kl_anchor_min_ratio: float = 0.15
+    critic_warmup_updates: int = 0
     max_grad_norm: float = 0.5
     update_epochs: int = 3
     minibatch_size: int = 64
@@ -56,6 +71,7 @@ class PPOConfig:
     use_bf16: bool = True
     grad_checkpointing: bool = False
     compile_model: bool = False
+    overlap_rollout: bool = False
     enable_curriculum: bool = False
     enable_multi_env: bool = False
     multi_env_phase2_frac: float = 0.40
@@ -192,7 +208,7 @@ def _save_checkpoint(
         {
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
-            "ppo_cfg": cfg.__dict__,
+            "ppo_cfg": portable_cfg_dict(cfg),
             "mode_cfg": mode.model_dump(),
             "global_step": global_step,
             "curriculum_stage_idx": stage_idx,
@@ -262,8 +278,21 @@ def train_masked_ppo(
         ).to(device)
 
     if cfg.resume_from is not None and cfg.resume_from.exists():
-        ckpt_payload = torch.load(cfg.resume_from, map_location=device, weights_only=False)
+        ckpt_payload = load_checkpoint_payload(cfg.resume_from, device)
         base_model.load_state_dict(ckpt_payload["model_state_dict"])
+
+    anchor_model: StrongholdEntityPolicy | None = None
+    if (
+        (cfg.kl_anchor_coef > 0.0 or cfg.critic_warmup_updates > 0)
+        and cfg.resume_from is not None
+        and cfg.resume_from.exists()
+    ):
+        anchor_model = copy.deepcopy(base_model).to(device)
+        anchor_model.eval()
+        for param in anchor_model.parameters():
+            param.requires_grad_(False)
+        if bf16_active:
+            anchor_model = anchor_model.to(dtype=torch.bfloat16)
 
     train_module: nn.Module = base_model
     if cfg.compile_model and device.type == "cuda" and hasattr(torch, "compile"):
@@ -294,14 +323,19 @@ def train_masked_ppo(
         else base_mode
     )
 
+    init_shaping = 0.0 if cfg.shaping_anneal_frac <= 0.0 else base_mode.reward.shaping_scale
     initial_multi_modes = (
         allocate_multi_env_modes(
             base_mode,
             cfg.num_envs,
-            slices=DEFAULT_MULTI_ENV_PHASE1,
+            slices=(
+                DEFAULT_MULTI_ENV_PHASE2
+                if cfg.multi_env_phase2_frac <= 0.0
+                else DEFAULT_MULTI_ENV_PHASE1
+            ),
             rank=rank,
             world_size=world_size,
-            shaping_scale=base_mode.reward.shaping_scale,
+            shaping_scale=init_shaping,
         )
         if cfg.enable_multi_env
         else None
@@ -340,11 +374,30 @@ def train_masked_ppo(
     cur_done_list: list[float] = []
     next_obs_sync: dict[str, torch.Tensor] = {}
     next_done_sync = torch.zeros(cfg.num_envs, device=device)
+    infer_staging: PinnedObsStaging | None = None
+    rollout_staging: PinnedObsStaging | None = None
+    collector: OverlappedRolloutCollector | None = None
 
     if async_env is not None:
         cur_obs_list, _ = async_env.reset_all()
         cur_done_list = [0.0 for _ in range(cfg.num_envs)]
         obs_keys = tuple(cur_obs_list[0].keys())
+        if cfg.overlap_rollout:
+            collector = OverlappedRolloutCollector(
+                async_env=async_env,
+                base_model=base_model,
+                initial_obs_list=cur_obs_list,
+                device=device,
+                batch_size=batch_size,
+                gamma=cfg.gamma,
+                gae_lambda=cfg.gae_lambda,
+                use_bf16=bf16_active,
+            )
+            collector.submit_collect()
+        else:
+            pin_cuda = device.type == "cuda"
+            infer_staging = PinnedObsStaging(cfg.num_envs, cur_obs_list[0], pin_memory=pin_cuda)
+            rollout_staging = PinnedObsStaging(batch_size, cur_obs_list[0], pin_memory=pin_cuda)
     else:
         assert sync_env is not None
         obs_np, _ = sync_env.reset()
@@ -403,13 +456,15 @@ def train_masked_ppo(
                     world_size=world_size,
                     shaping_scale=shaping_now,
                 )
-                async_env.set_modes(env_modes)
+                if collector is None:
+                    async_env.set_modes(env_modes)
                 active_mode = base_mode.model_copy(
                     update={
                         "reward": base_mode.reward.model_copy(update={"shaping_scale": shaping_now})
                     }
                 )
             else:
+                env_modes = None
                 if cfg.enable_curriculum:
                     active_mode = _apply_stage(base_mode, curriculum_stages[stage_idx], shaping_now)
                 else:
@@ -420,14 +475,87 @@ def train_masked_ppo(
                             )
                         }
                     )
-                if async_env is not None:
+                if async_env is not None and collector is None:
                     async_env.set_mode(active_mode)
                 elif sync_env is not None:
                     sync_env.set_mode(active_mode)
 
             policy.eval()
+            rollout_wall_s = 0.0
 
-            if async_env is not None:
+            if collector is not None:
+                batch = collector.wait_batch()
+                rollout_wall_s = batch.rollout_wall_s
+                global_step += batch.steps_collected * world_size
+                for ep in batch.episodes:
+                    completed_returns.append(ep.ep_return)
+                    completed_rounds.append(ep.rounds_passed)
+                    completed_wins.append(ep.victory)
+                    stage_wins.append(ep.victory)
+                    completed_shares.append(ep.boss_damage_share)
+                    completed_mvps.append(ep.is_boss_mvp)
+                    _record_episode_buckets(
+                        bucket_stats,
+                        ep.env_label,
+                        ep.rounds_passed,
+                        ep.victory,
+                        ep.boss_damage_share,
+                        ep.is_boss_mvp,
+                    )
+                b_obs = batch.b_obs
+                b_actions = batch.b_actions
+                b_logprobs = batch.b_logprobs
+                b_advantages = batch.b_advantages
+                b_ret_coop = batch.b_ret_coop
+                b_ret_comp = batch.b_ret_comp
+                b_v_coop = batch.b_v_coop
+                b_v_comp = batch.b_v_comp
+
+                # Launch next rollout concurrently with GPU update (defer on update==1 when
+                # torch.compile is enabled so Dynamo tracing completes without autocast lock clash).
+                defer_next_collect = cfg.compile_model and update == 1
+                if update < num_updates and not defer_next_collect:
+                    if update > 1:
+                        collector.sync_weights_from(base_model)
+                    next_progress = float(update) / max(1, num_updates)
+                    next_shaping = (
+                        max(0.0, 1.0 - next_progress / cfg.shaping_anneal_frac)
+                        if cfg.shaping_anneal_frac > 0
+                        else 0.0
+                    ) * base_mode.reward.shaping_scale
+                    if cfg.enable_multi_env:
+                        next_phase = 2 if next_progress >= cfg.multi_env_phase2_frac else 1
+                        next_slices = (
+                            DEFAULT_MULTI_ENV_PHASE2
+                            if next_phase == 2
+                            else DEFAULT_MULTI_ENV_PHASE1
+                        )
+                        next_env_modes = allocate_multi_env_modes(
+                            base_mode,
+                            cfg.num_envs,
+                            slices=next_slices,
+                            rank=rank,
+                            world_size=world_size,
+                            shaping_scale=next_shaping,
+                        )
+                        collector.set_env_modes(env_modes=next_env_modes)
+                    else:
+                        next_single = (
+                            _apply_stage(base_mode, curriculum_stages[stage_idx], next_shaping)
+                            if cfg.enable_curriculum
+                            else base_mode.model_copy(
+                                update={
+                                    "reward": base_mode.reward.model_copy(
+                                        update={"shaping_scale": next_shaping}
+                                    )
+                                }
+                            )
+                        )
+                        collector.set_env_modes(single_mode=next_single)
+                    collector.submit_collect()
+            elif async_env is not None:
+                assert infer_staging is not None and rollout_staging is not None
+                t_roll = time.perf_counter()
                 traj_obs: list[list[dict[str, NDArray[Any]]]] = [[] for _ in range(cfg.num_envs)]
                 traj_act: list[list[int]] = [[] for _ in range(cfg.num_envs)]
                 traj_logp: list[list[float]] = [[] for _ in range(cfg.num_envs)]
@@ -440,10 +568,12 @@ def train_masked_ppo(
                 submitted = 0
                 init_count = min(cfg.num_envs, batch_size)
                 init_ids = list(range(init_count))
-                init_obs_batch = AsyncNodeVecEnv.stack_obs([cur_obs_list[i] for i in init_ids])
+                init_obs_t = infer_staging.stage_to_device(
+                    [cur_obs_list[i] for i in init_ids], device
+                )
                 with torch.no_grad(), _autocast():
                     act_t, lp_t, _, vc_t, vk_t, _ = policy.get_action_and_detailed_values(
-                        obs_numpy_to_torch(init_obs_batch, device)
+                        init_obs_t
                     )
                 act_np = act_t.cpu().numpy()
                 lp_np = lp_t.float().cpu().numpy()
@@ -503,12 +633,12 @@ def train_masked_ppo(
                     remaining = batch_size - submitted
                     if remaining > 0 and ready_ids:
                         dispatch_ids = ready_ids[:remaining]
-                        disp_obs_batch = AsyncNodeVecEnv.stack_obs(
-                            [cur_obs_list[i] for i in dispatch_ids]
+                        disp_obs_t = infer_staging.stage_to_device(
+                            [cur_obs_list[i] for i in dispatch_ids], device
                         )
                         with torch.no_grad(), _autocast():
                             act_t, lp_t, _, vc_t, vk_t, _ = policy.get_action_and_detailed_values(
-                                obs_numpy_to_torch(disp_obs_batch, device)
+                                disp_obs_t
                             )
                         act_np = act_t.cpu().numpy()
                         lp_np = lp_t.float().cpu().numpy()
@@ -524,69 +654,41 @@ def train_masked_ppo(
                         async_env.submit_actions(dispatch_ids, act_np)
                         submitted += len(dispatch_ids)
 
-                # Bootstrap value per worker and compute exact decoupled GAE per trajectory
-                boot_batch = AsyncNodeVecEnv.stack_obs(cur_obs_list)
+                # Bootstrap value per worker and compute batched decoupled GAE on GPU
+                boot_obs_t = infer_staging.stage_to_device(cur_obs_list, device)
                 with torch.no_grad(), _autocast():
-                    _, boot_vc_t, boot_vk_t, _ = policy.forward_detailed(
-                        obs_numpy_to_torch(boot_batch, device)
-                    )
+                    _, boot_vc_t, boot_vk_t, _ = policy.forward_detailed(boot_obs_t)
                 boot_vc_np = boot_vc_t.float().cpu().numpy()
                 boot_vk_np = boot_vk_t.float().cpu().numpy()
+
+                b_advantages, b_ret_coop, b_ret_comp, b_v_coop, b_v_comp = compute_batched_gae_gpu(
+                    traj_rcoop,
+                    traj_rcomp,
+                    traj_vc,
+                    traj_vk,
+                    traj_done,
+                    boot_vc_np,
+                    boot_vk_np,
+                    cur_done_list,
+                    gamma=cfg.gamma,
+                    gae_lambda=cfg.gae_lambda,
+                    device=device,
+                )
 
                 flat_obs_list: list[dict[str, NDArray[Any]]] = []
                 flat_act_list: list[int] = []
                 flat_lp_list: list[float] = []
-                flat_adv_list: list[NDArray[np.float32]] = []
-                flat_ret_c_list: list[NDArray[np.float32]] = []
-                flat_ret_k_list: list[NDArray[np.float32]] = []
-                flat_vc_list: list[float] = []
-                flat_vk_list: list[float] = []
-
                 for env_i in range(cfg.num_envs):
                     if not traj_rcoop[env_i]:
                         continue
-                    adv_c, ret_c = _compute_gae_1d_np(
-                        traj_rcoop[env_i],
-                        traj_vc[env_i],
-                        traj_done[env_i],
-                        float(boot_vc_np[env_i]),
-                        cur_done_list[env_i],
-                        cfg.gamma,
-                        cfg.gae_lambda,
-                    )
-                    adv_k, ret_k = _compute_gae_1d_np(
-                        traj_rcomp[env_i],
-                        traj_vk[env_i],
-                        traj_done[env_i],
-                        float(boot_vk_np[env_i]),
-                        cur_done_list[env_i],
-                        cfg.gamma,
-                        cfg.gae_lambda,
-                    )
                     flat_obs_list.extend(traj_obs[env_i])
                     flat_act_list.extend(traj_act[env_i])
                     flat_lp_list.extend(traj_logp[env_i])
-                    flat_adv_list.append(adv_c + adv_k)
-                    flat_ret_c_list.append(ret_c)
-                    flat_ret_k_list.append(ret_k)
-                    flat_vc_list.extend(traj_vc[env_i])
-                    flat_vk_list.extend(traj_vk[env_i])
 
-                stacked_flat = AsyncNodeVecEnv.stack_obs(flat_obs_list)
-                b_obs = obs_numpy_to_torch(stacked_flat, device)
+                b_obs = rollout_staging.stage_to_device(flat_obs_list, device)
                 b_actions = torch.as_tensor(flat_act_list, dtype=torch.long, device=device)
                 b_logprobs = torch.as_tensor(flat_lp_list, dtype=torch.float32, device=device)
-                b_advantages = torch.as_tensor(
-                    np.concatenate(flat_adv_list), dtype=torch.float32, device=device
-                )
-                b_ret_coop = torch.as_tensor(
-                    np.concatenate(flat_ret_c_list), dtype=torch.float32, device=device
-                )
-                b_ret_comp = torch.as_tensor(
-                    np.concatenate(flat_ret_k_list), dtype=torch.float32, device=device
-                )
-                b_v_coop = torch.as_tensor(flat_vc_list, dtype=torch.float32, device=device)
-                b_v_comp = torch.as_tensor(flat_vk_list, dtype=torch.float32, device=device)
+                rollout_wall_s = time.perf_counter() - t_roll
             else:
                 assert sync_env is not None
                 obs_buf: dict[str, torch.Tensor] = {
@@ -693,6 +795,13 @@ def train_masked_ppo(
             clipfrac_val = 0.0
             epochs_run = 0
 
+            in_critic_warmup = update <= cfg.critic_warmup_updates
+            kl_anchor_now = cfg.kl_anchor_coef * (
+                cfg.kl_anchor_min_ratio + (1.0 - cfg.kl_anchor_min_ratio) * (1.0 - progress)
+            )
+            kl_anchor_val = 0.0
+
+            t_upd = time.perf_counter()
             model.train()
             for _ in range(cfg.update_epochs):
                 epochs_run += 1
@@ -702,6 +811,7 @@ def train_masked_ppo(
                 last_vf_t = torch.zeros((), device=device, dtype=torch.float32)
                 last_ent_t = torch.zeros((), device=device, dtype=torch.float32)
                 last_aux_t = torch.zeros((), device=device, dtype=torch.float32)
+                last_anc_t = torch.zeros((), device=device, dtype=torch.float32)
                 epoch_count = 0
                 perm = torch.randperm(n_samples, device=device)
                 for start in range(0, n_samples, mb_size):
@@ -751,12 +861,34 @@ def train_masked_ppo(
 
                         v_loss = v_loss_coop + v_loss_comp
                         entropy_loss = entropy.mean()
-                        loss = (
-                            pg_loss
-                            - ent_coef_now * entropy_loss
-                            + cfg.vf_coef * v_loss
-                            + cfg.moe_aux_coef * moe_aux
-                        )
+
+                        kl_anchor = masked_logits.new_zeros((), dtype=torch.float32)
+                        anc_w = max(0.50, kl_anchor_now) if in_critic_warmup else kl_anchor_now
+                        if anchor_model is not None and anc_w > 0.0:
+                            with torch.no_grad():
+                                anc_logits, _ = anchor_model(mb_obs)
+                            p_anc = fn.softmax(anc_logits.float(), dim=-1)
+                            log_p_anc = fn.log_softmax(anc_logits.float(), dim=-1)
+                            log_p_cur = fn.log_softmax(masked_logits.float(), dim=-1)
+                            kl_anchor = (p_anc * (log_p_anc - log_p_cur)).sum(dim=-1).mean()
+
+                        if in_critic_warmup:
+                            # Keep every actor/backbone parameter in DDP graph while calibrating
+                            # critic heads without drifting away from the BC policy.
+                            loss = (
+                                0.0 * pg_loss
+                                + cfg.vf_coef * v_loss
+                                + anc_w * kl_anchor
+                                + cfg.moe_aux_coef * moe_aux
+                            )
+                        else:
+                            loss = (
+                                pg_loss
+                                - ent_coef_now * entropy_loss
+                                + cfg.vf_coef * v_loss
+                                + anc_w * kl_anchor
+                                + cfg.moe_aux_coef * moe_aux
+                            )
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -772,6 +904,7 @@ def train_masked_ppo(
                         last_vf_t = v_loss.detach()
                         last_ent_t = entropy_loss.detach()
                         last_aux_t = moe_aux.detach()
+                        last_anc_t = kl_anchor.detach()
 
                 # Single GPU->CPU sync per epoch (zero per-minibatch sync barriers)
                 denom = float(max(1, epoch_count))
@@ -779,7 +912,9 @@ def train_masked_ppo(
                 if use_ddp and dist.is_initialized():
                     dist.all_reduce(kl_t, op=dist.ReduceOp.AVG)
                 stats_host = (
-                    torch.stack([kl_t[0], kl_t[1], last_pg_t, last_vf_t, last_ent_t, last_aux_t])
+                    torch.stack(
+                        [kl_t[0], kl_t[1], last_pg_t, last_vf_t, last_ent_t, last_aux_t, last_anc_t]
+                    )
                     .float()
                     .cpu()
                     .tolist()
@@ -790,8 +925,48 @@ def train_masked_ppo(
                 v_loss_val = float(stats_host[3])
                 ent_val = float(stats_host[4])
                 aux_val = float(stats_host[5])
-                if cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
+                kl_anchor_val = float(stats_host[6])
+                if not in_critic_warmup and cfg.target_kl > 0.0 and approx_kl_val > cfg.target_kl:
                     break
+            update_wall_s = time.perf_counter() - t_upd
+
+            if collector is not None and cfg.compile_model and update == 1 and update < num_updates:
+                # TorchDynamo compile completed cleanly on update 1; start overlapped rollouts now.
+                collector.sync_weights_from(base_model)
+                next_progress = float(update) / max(1, num_updates)
+                next_shaping = (
+                    max(0.0, 1.0 - next_progress / cfg.shaping_anneal_frac)
+                    if cfg.shaping_anneal_frac > 0
+                    else 0.0
+                ) * base_mode.reward.shaping_scale
+                if cfg.enable_multi_env:
+                    next_phase = 2 if next_progress >= cfg.multi_env_phase2_frac else 1
+                    next_slices = (
+                        DEFAULT_MULTI_ENV_PHASE2 if next_phase == 2 else DEFAULT_MULTI_ENV_PHASE1
+                    )
+                    next_env_modes = allocate_multi_env_modes(
+                        base_mode,
+                        cfg.num_envs,
+                        slices=next_slices,
+                        rank=rank,
+                        world_size=world_size,
+                        shaping_scale=next_shaping,
+                    )
+                    collector.set_env_modes(env_modes=next_env_modes)
+                else:
+                    next_single = (
+                        _apply_stage(base_mode, curriculum_stages[stage_idx], next_shaping)
+                        if cfg.enable_curriculum
+                        else base_mode.model_copy(
+                            update={
+                                "reward": base_mode.reward.model_copy(
+                                    update={"shaping_scale": next_shaping}
+                                )
+                            }
+                        )
+                    )
+                    collector.set_env_modes(single_mode=next_single)
+                collector.submit_collect()
 
             if (
                 cfg.enable_curriculum
@@ -858,6 +1033,8 @@ def train_masked_ppo(
                 )
                 if writer is not None:
                     writer.add_scalar("perf/sps", sps, global_step)
+                    writer.add_scalar("perf/rollout_s", rollout_wall_s, global_step)
+                    writer.add_scalar("perf/update_s", update_wall_s, global_step)
                     writer.add_scalar("game/mean_rounds", mean_r, global_step)
                     writer.add_scalar("game/win_rate_pct", win_r, global_step)
                     writer.add_scalar("game/boss_share_pct", share_r, global_step)
@@ -866,6 +1043,7 @@ def train_masked_ppo(
                     writer.add_scalar("curriculum/shaping_scale", shaping_now, global_step)
                     writer.add_scalar("loss/lr", lr_now, global_step)
                     writer.add_scalar("loss/approx_kl", approx_kl_val, global_step)
+                    writer.add_scalar("loss/kl_anchor", kl_anchor_val, global_step)
                     writer.add_scalar("loss/clipfrac", clipfrac_val, global_step)
                     writer.add_scalar("loss/epochs_run", float(epochs_run), global_step)
                     writer.add_scalar("loss/policy", pg_loss_val, global_step)
@@ -895,7 +1073,7 @@ def train_masked_ppo(
                                 global_step,
                             )
 
-                if len(ult_st["wins"]) >= 4:
+                if len(ult_st["wins"]) >= 20:
                     ult_score_now = u_win + 0.5 * u_share + 0.5 * u_r
                     if ult_score_now > best_ult_score:
                         best_ult_score = ult_score_now
@@ -908,7 +1086,7 @@ def train_masked_ppo(
                             stage_idx,
                         )
 
-                if cfg.enable_multi_env and len(ult_st["wins"]) >= 8:
+                if cfg.enable_multi_env and len(ult_st["wins"]) >= 20:
                     # Prioritize Alliance Ultimate once sufficient Ultimate samples exist so early
                     # solo_rapid scores cannot freeze best.pt across Phase 2.
                     score_now = 1000.0 + u_win + 0.5 * u_share + 0.5 * u_r
@@ -982,6 +1160,8 @@ def train_masked_ppo(
             ckpt_path = cfg.checkpoint_dir / "latest.pt"
             _save_checkpoint(ckpt_path, policy, cfg, active_mode, global_step, stage_idx)
     finally:
+        if collector is not None:
+            collector.close()
         if writer is not None:
             writer.close()
         if async_env is not None:

@@ -82,6 +82,88 @@ def build_rich_obs_space() -> spaces.Dict:
     )
 
 
+_OBS_F32_COUNT = (
+    GLOBAL_DIM
+    + NUM_BOND_SLOTS * BOND_FEAT_DIM
+    + NUM_SHOP_SLOTS * SHOP_FEAT_DIM
+    + NUM_UNIT_SLOTS * UNIT_FEAT_DIM
+    + NUM_CHOICE_SLOTS * CHOICE_FEAT_DIM
+    + NUM_TEAMMATE_SLOTS * TEAMMATE_FEAT_DIM
+)
+_OBS_I32_COUNT = (
+    NUM_GLOBAL_IDS
+    + NUM_BOND_SLOTS
+    + NUM_SHOP_SLOTS
+    + NUM_UNIT_SLOTS
+    + NUM_CHOICE_SLOTS
+    + NUM_TEAMMATE_SLOTS
+)
+_OBS_I8_COUNT = (
+    NUM_BOND_SLOTS
+    + NUM_SHOP_SLOTS
+    + NUM_UNIT_SLOTS
+    + NUM_CHOICE_SLOTS
+    + NUM_TEAMMATE_SLOTS
+    + NUM_RICH_ACTIONS
+)
+_OBS_I32_BYTE_OFFSET = _OBS_F32_COUNT * 4
+_OBS_I8_BYTE_OFFSET = _OBS_I32_BYTE_OFFSET + _OBS_I32_COUNT * 4
+OBS_BIN_BYTES = _OBS_I8_BYTE_OFFSET + _OBS_I8_COUNT
+
+
+def unpack_obs_binary(raw_bytes: bytes | bytearray | memoryview) -> dict[str, NDArray[Any]]:
+    """Zero-copy unpack of a fixed-layout 13,160-byte little-endian observation frame."""
+    if len(raw_bytes) != OBS_BIN_BYTES:
+        msg = f"Invalid binary obs frame size: got {len(raw_bytes)}, expected {OBS_BIN_BYTES}"
+        raise ValueError(msg)
+    f32 = np.frombuffer(raw_bytes, dtype="<f4", count=_OBS_F32_COUNT, offset=0)
+    ids = np.frombuffer(
+        raw_bytes, dtype="<i4", count=_OBS_I32_COUNT, offset=_OBS_I32_BYTE_OFFSET
+    ).astype(np.int64)
+    masks = np.frombuffer(raw_bytes, dtype=np.int8, count=_OBS_I8_COUNT, offset=_OBS_I8_BYTE_OFFSET)
+
+    o_bond_f = GLOBAL_DIM
+    o_shop_f = o_bond_f + NUM_BOND_SLOTS * BOND_FEAT_DIM
+    o_unit_f = o_shop_f + NUM_SHOP_SLOTS * SHOP_FEAT_DIM
+    o_choice_f = o_unit_f + NUM_UNIT_SLOTS * UNIT_FEAT_DIM
+    o_mate_f = o_choice_f + NUM_CHOICE_SLOTS * CHOICE_FEAT_DIM
+
+    o_bond_i = NUM_GLOBAL_IDS
+    o_shop_i = o_bond_i + NUM_BOND_SLOTS
+    o_unit_i = o_shop_i + NUM_SHOP_SLOTS
+    o_choice_i = o_unit_i + NUM_UNIT_SLOTS
+    o_mate_i = o_choice_i + NUM_CHOICE_SLOTS
+
+    o_shop_m = NUM_BOND_SLOTS
+    o_unit_m = o_shop_m + NUM_SHOP_SLOTS
+    o_choice_m = o_unit_m + NUM_UNIT_SLOTS
+    o_mate_m = o_choice_m + NUM_CHOICE_SLOTS
+    o_act_m = o_mate_m + NUM_TEAMMATE_SLOTS
+
+    return {
+        "global_vec": f32[0:o_bond_f],
+        "global_ids": ids[0:o_bond_i],
+        "bond_tokens": f32[o_bond_f:o_shop_f].reshape(NUM_BOND_SLOTS, BOND_FEAT_DIM),
+        "bond_ids": ids[o_bond_i:o_shop_i],
+        "bond_mask": masks[0:o_shop_m],
+        "shop_tokens": f32[o_shop_f:o_unit_f].reshape(NUM_SHOP_SLOTS, SHOP_FEAT_DIM),
+        "shop_ids": ids[o_shop_i:o_unit_i],
+        "shop_mask": masks[o_shop_m:o_unit_m],
+        "unit_tokens": f32[o_unit_f:o_choice_f].reshape(NUM_UNIT_SLOTS, UNIT_FEAT_DIM),
+        "unit_ids": ids[o_unit_i:o_choice_i],
+        "unit_mask": masks[o_unit_m:o_choice_m],
+        "choice_tokens": f32[o_choice_f:o_mate_f].reshape(NUM_CHOICE_SLOTS, CHOICE_FEAT_DIM),
+        "choice_ids": ids[o_choice_i:o_mate_i],
+        "choice_mask": masks[o_choice_m:o_mate_m],
+        "teammate_tokens": f32[o_mate_f:_OBS_F32_COUNT].reshape(
+            NUM_TEAMMATE_SLOTS, TEAMMATE_FEAT_DIM
+        ),
+        "teammate_ids": ids[o_mate_i:_OBS_I32_COUNT],
+        "teammate_mask": masks[o_mate_m:o_act_m],
+        "action_mask": masks[o_act_m:_OBS_I8_COUNT],
+    }
+
+
 def _pack_tensors(raw: dict[str, Any], rich_mask: list[int]) -> dict[str, NDArray[Any]]:
     return {
         "global_vec": np.asarray(raw["global_vec"], dtype=np.float32),
@@ -105,6 +187,14 @@ def _pack_tensors(raw: dict[str, Any], rich_mask: list[int]) -> dict[str, NDArra
     }
 
 
+def pack_response_obs(resp: dict[str, Any]) -> dict[str, NDArray[Any]]:
+    """Decode observation tensors from either binary IPC frame or legacy JSON payload."""
+    raw_bin = resp.get("obs_bin")
+    if raw_bin is not None:
+        return unpack_obs_binary(raw_bin)
+    return _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+
+
 class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
     """High-fidelity 107-action entity-centric Gymnasium env for Stronghold Protocol: Regulation.
 
@@ -120,6 +210,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         strict_mask: bool = True,
         include_viz: bool = False,
         fast_obs: bool = False,
+        binary_obs: bool | None = None,
         record_battle_frames: bool = False,
         frame_stride: int = 3,
     ) -> None:
@@ -130,6 +221,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
         self._strict_mask = strict_mask
         self._include_viz = include_viz
         self._fast_obs = fast_obs
+        self._binary_obs = bool(fast_obs) if binary_obs is None else bool(binary_obs)
         self._record_battle_frames = record_battle_frames
         self._frame_stride = max(1, int(frame_stride))
         self.action_space = spaces.Discrete(NUM_RICH_ACTIONS)
@@ -160,11 +252,12 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
                 "controlled_seats": list(self._controlled_seats),
                 "include_viz": self._include_viz,
                 "fast_obs": self._fast_obs,
+                "binary_obs": self._binary_obs,
                 "record_battle_frames": self._record_battle_frames,
                 "frame_stride": self._frame_stride,
             }
         )
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         self._last_rich_mask = obs["action_mask"]
         info = dict(resp.get("info", {}))
         info["active_seat"] = int(resp.get("active_seat", 0))
@@ -183,7 +276,7 @@ class StrongholdRichEnv(gym.Env[dict[str, Any], np.int64]):
             msg = f"Illegal action {act_id} rejected by rich action_mask."
             raise ValueError(msg)
         resp = self._backend.rpc_raw({"cmd": "step", "rich_action_id": act_id})
-        obs = _pack_tensors(resp["tensors"], resp["rich_action_mask"])
+        obs = pack_response_obs(resp)
         self._last_rich_mask = obs["action_mask"]
         info = dict(resp.get("info", {}))
         info["active_seat"] = int(resp.get("active_seat", 0))
@@ -321,6 +414,7 @@ class AsyncNodeVecEnv:
         controlled_seats: Sequence[int] = (0,),
         env_modes: Sequence[tuple[str, ModeConfig]] | None = None,
         fast_obs: bool = True,
+        binary_obs: bool | None = None,
         coalesce_timeout_s: float = 0.0015,
     ) -> None:
         if num_envs < 1:
@@ -347,6 +441,7 @@ class AsyncNodeVecEnv:
                 mode=m,
                 controlled_seats=controlled_seats,
                 fast_obs=fast_obs,
+                binary_obs=binary_obs,
             )
             for _, m in resolved
         ]

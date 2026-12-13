@@ -1,0 +1,88 @@
+{
+  "config": {
+    "teamLp": 5,
+    "seatEntryLp": [
+      null,
+      null,
+      null,
+      5
+    ],
+    "combatTimeScale": 2,
+    "overtimeAfterReal": 150,
+    "overtimeDrainPerSec": 1
+  },
+  "lpChanges": [
+    [
+      3466,
+      4
+    ],
+    [
+      3676,
+      3
+    ],
+    [
+      9060,
+      2
+    ],
+    [
+      9120,
+      1
+    ],
+    [
+      9180,
+      0
+    ]
+  ],
+  "orderSha256": "33d0616fed89a878bab0a8044e78a1e80b3312bc2104c599855296014350b96e",
+  "matchSeed": 97319,
+  "fieldIds": [
+    "b1"
+  ],
+  "seatLpChanges": [
+    [
+      3466,
+      [
+        null,
+        null,
+        null,
+        4
+      ]
+    ],
+    [
+      3676,
+      [
+        null,
+        null,
+        null,
+        3
+      ]
+    ],
+    [
+      9060,
+      [
+        null,
+        null,
+        null,
+        2
+      ]
+    ],
+    [
+      9120,
+      [
+        null,
+        null,
+        null,
+        1
+      ]
+    ],
+    [
+      9180,
+      [
+        null,
+        null,
+        null,
+        0
+      ]
+    ]
+  ]
+}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class MechanicStatus(StrEnum):
@@ -20,6 +20,7 @@ class OperatorSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     operator_id: str
+    char_id: str = ""
     name: str
     tier: int = Field(ge=1, le=6)
     cost: int = Field(ge=1)
@@ -34,6 +35,7 @@ class OperatorSpec(BaseModel):
     windup_frames_30fps: int = Field(default=10, ge=0)
     can_hit_air: bool = False
     mechanic_tags: tuple[str, ...] = ()
+    garrison_descriptions: tuple[str, ...] = ()
 
 
 class EnemySpec(BaseModel):
@@ -86,6 +88,7 @@ class EquipSpec(BaseModel):
     cost: int = Field(ge=0)
     upgrades_to: str | None = None
     mechanic_tags: tuple[str, ...] = ()
+    params: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class BondSpec(BaseModel):
@@ -97,6 +100,19 @@ class BondSpec(BaseModel):
     name: str
     thresholds: tuple[int, ...] = Field(min_length=1)
     supports_stacking: bool = False
+    effect_id: str = ""
+    params: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class BandSpec(BaseModel):
+    """Selectable strategy and its version-specific effects."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    initial_lp: int
+    description: str
+    params: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class WaveSpec(BaseModel):
@@ -117,9 +133,11 @@ class GameDataIR(BaseModel):
     game_version: str
     source_commit: str = "local"
     operators: dict[str, OperatorSpec] = Field(default_factory=dict)
+    diy_operators: dict[str, str] = Field(default_factory=dict)  # selectable charId -> name
     enemies: dict[str, EnemySpec] = Field(default_factory=dict)
     routes: dict[str, MapRouteSpec] = Field(default_factory=dict)
     shop_tiers: tuple[ShopTierProb, ...] = ()
     equips: dict[str, EquipSpec] = Field(default_factory=dict)
     bonds: dict[str, BondSpec] = Field(default_factory=dict)
+    bands: dict[str, BandSpec] = Field(default_factory=dict)
     waves: tuple[WaveSpec, ...] = ()

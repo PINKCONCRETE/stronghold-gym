@@ -8,13 +8,14 @@ from pathlib import Path
 import torch
 
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TeammateVisibility
-from ash_rl.models import StrongholdEntityPolicy
+from ash_rl.models import StrongholdEntityPolicy, load_checkpoint_payload, portable_cfg_dict
 from ash_rl.selfplay import (
     LeagueSnapshotPool,
     SelfPlayConfig,
     prune_snapshots_on_disk,
     train_league_selfplay,
 )
+from ash_sim.marl_env import StrongholdAllianceAECEnv
 
 
 def test_prune_snapshots_on_disk_keeps_anchor_and_latest(tmp_path: Path) -> None:
@@ -92,3 +93,55 @@ def test_league_selfplay_4seat_with_snapshot_pool_and_anchor_kl(tmp_path: Path) 
     assert summary.league_pool_size == 2
     assert summary.checkpoint_path is not None and summary.checkpoint_path.exists()
     assert len(list((out_dir / "snapshots").glob("*.pt"))) <= 2
+    saved = load_checkpoint_payload(summary.checkpoint_path, torch.device("cpu"))
+    assert isinstance(saved["selfplay_cfg"]["checkpoint_dir"], str)
+
+
+def test_portable_cfg_dict_and_resume_seed_pool(tmp_path: Path) -> None:
+    """Config serialization converts Paths to str and LeagueSnapshotPool seeds from resume_from."""
+    cfg = SelfPlayConfig(checkpoint_dir=tmp_path / "ckpts", resume_from=tmp_path / "anchor.pt")
+    d = portable_cfg_dict(cfg)
+    assert isinstance(d["checkpoint_dir"], str)
+    assert isinstance(d["resume_from"], str)
+
+    tiny = StrongholdEntityPolicy(preset="tiny_1m")
+    anchor = tmp_path / "anchor.pt"
+    torch.save({"model_state_dict": tiny.state_dict(), "arch_cfg": tiny.arch_config()}, anchor)
+    pool = LeagueSnapshotPool(
+        [tmp_path / "empty_snaps"],
+        torch.device("cpu"),
+        seed_files=[anchor],
+        max_pool=4,
+        use_bf16=False,
+    )
+    assert pool.refresh() == 1
+
+
+def test_four_seat_aec_flushes_match_summary_on_all_dead() -> None:
+    """4-seat Alliance match flushes Match onEnd(summary) so victory is bool, not None."""
+    mode = ModeConfig(
+        game_version="act3autochess@V3_1",
+        difficulty=DifficultyMode.ULTIMATE,
+        match_format=MatchFormat.ALLIANCE,
+        num_seats=4,
+        loadout_preset="meta_v3_1",
+        diy_preset="none",
+    )
+    env = StrongholdAllianceAECEnv(mode=mode, controlled_seats=(0, 1, 2, 3), fast_obs=True)
+    try:
+        env.reset(seed=7)
+        last_info: dict[str, object] = {}
+        while env.agents:
+            obs, _, term, trunc, info = env.last()
+            last_info = info
+            if term or trunc:
+                env.step(None)
+                continue
+            mask = obs["action_mask"]
+            # Always ready if legal (action 42), else pick first legal option so match ends fast.
+            act = 42 if int(mask[42]) == 1 else int(mask.nonzero()[0][0])
+            env.step(act)
+        assert isinstance(last_info.get("victory"), bool)
+        assert isinstance(last_info.get("seat_boss_shares"), dict)
+    finally:
+        env.close()

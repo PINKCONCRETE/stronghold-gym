@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+/target/
 .venv/
 venv/
 .pytest_cache/
@@ -19,8 +20,9 @@ node_modules/
 
 # Local game data caches & compiled IR (NEVER commit official Hypergryph game data/assets)
 .cache/
-data/raw/
-data/compiled/
+/data/
+/crates/ash-sim/src/raw_field/catalog.json
+/crates/ash-sim/src/opening_catalog.json
 assets/official/
 *.png
 *.jpg

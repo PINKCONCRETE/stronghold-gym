@@ -302,7 +302,7 @@ function initHeader() {
     ? Object.entries(summary.teammate_strategies).map(([s, k]) => `席${s}:${k}`).join(' / ')
     : 'legacy';
   document.getElementById('subtitle').textContent =
-    `版本 ${summary.game_version || 'act3autochess@V3_1'} · ${summary.difficulty || 'ultimate'} / ${summary.match_format || 'alliance'} · 种子 #${summary.seed ?? 0} · 队友池 [${teamStr}]`;
+    `版本 ${summary.game_version || '未知'} · ${summary.difficulty || 'ultimate'} / ${summary.match_format || 'alliance'} · 种子 #${summary.seed ?? 0} · 队友池 [${teamStr}]`;
   const pills = [
     { cls: 'accent', text: `策略: ${summary.policy || 'unknown'}` },
     { cls: 'emerald', text: `通过回合: ${summary.rounds_passed ?? 0}` },

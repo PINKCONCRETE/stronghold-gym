@@ -6,8 +6,8 @@
 #
 # Example:
 #   bash scripts/train_b20z_selfplay.sh \
-#     --phase1-root /workspace/wdh_ws/stronghold-runs/20261129-multienv-12h/async-7fbbc3a/b20z \
-#     --run-root /workspace/wdh_ws/stronghold-runs/20261129-selfplay-p2/b20z \
+#     --phase1-root runs/phase1 \
+#     --run-root runs/phase2 \
 #     --preset large_120m --parallel --deadline-hours 12
 
 set -euo pipefail
@@ -15,18 +15,23 @@ set -euo pipefail
 PRESET="large_120m"
 VISIBILITY="both"
 PHASE1_ROOT=""
-TIMESTEPS="12000000"
+TIMESTEPS="8000000"
 NUM_ENVS_PER_GPU="14"
 NUM_STEPS="256"
 MINIBATCH="1024"
-LR="1e-4"
-KL_COEF="0.02"
+LR="3e-5"
+GAMMA="0.995"
+ENT_COEF="0.008"
+ENT_COEF_FINAL="0.003"
+TARGET_KL="0.03"
+KL_COEF="0.01"
+KL_FINAL="0.002"
 GPUS="4"
-DEADLINE_HOURS="12"
+DEADLINE_HOURS="7"
 MAX_SNAPS="16"
 SAVE_EVERY="100"
-LOADOUT_PRESET="meta_v3_1"
-DIY_PRESET="meta_v3_1"
+LOADOUT_PRESET="meta_v3_1_1"
+DIY_PRESET="none"
 COMPILE_FLAG="--compile"
 PARALLEL_ABLATION="1"
 RUN_ROOT="runs/b20z_selfplay"
@@ -41,7 +46,12 @@ while [[ $# -gt 0 ]]; do
     --num-steps) NUM_STEPS="$2"; shift 2 ;;
     --minibatch) MINIBATCH="$2"; shift 2 ;;
     --lr) LR="$2"; shift 2 ;;
+    --gamma) GAMMA="$2"; shift 2 ;;
+    --ent-coef) ENT_COEF="$2"; shift 2 ;;
+    --ent-coef-final) ENT_COEF_FINAL="$2"; shift 2 ;;
+    --target-kl) TARGET_KL="$2"; shift 2 ;;
     --kl-coef) KL_COEF="$2"; shift 2 ;;
+    --kl-final) KL_FINAL="$2"; shift 2 ;;
     --gpus) GPUS="$2"; shift 2 ;;
     --deadline-hours) DEADLINE_HOURS="$2"; shift 2 ;;
     --max-snapshots) MAX_SNAPS="$2"; shift 2 ;;
@@ -73,10 +83,13 @@ run_variant() {
 
   local resume_args=()
   if [[ -n "$PHASE1_ROOT" ]]; then
+    local p1_best_ult="${PHASE1_ROOT}/${tag}/checkpoints/best_ultimate.pt"
     local p1_best="${PHASE1_ROOT}/${tag}/checkpoints/best.pt"
     local p1_latest="${PHASE1_ROOT}/${tag}/checkpoints/latest.pt"
     local p1_snaps="${PHASE1_ROOT}/${tag}/checkpoints/snapshots"
-    if [[ -f "$p1_best" ]]; then
+    if [[ -f "$p1_best_ult" ]]; then
+      resume_args+=(--resume "$p1_best_ult")
+    elif [[ -f "$p1_best" ]]; then
       resume_args+=(--resume "$p1_best")
     elif [[ -f "$p1_latest" ]]; then
       resume_args+=(--resume "$p1_latest")
@@ -89,7 +102,8 @@ run_variant() {
   echo "=================================================================="
   echo "Launching Phase 2 4-Seat League Self-Play | preset=${PRESET} | vis=${vis} | CUDA=${cuda_devs}"
   echo "  GPUs=${gpu_count} | envs/gpu=${NUM_ENVS_PER_GPU} | Mix=70% selfplay / 20% league / 10% bot"
-  echo "  KL anchor=${KL_COEF} | deadline=${DEADLINE_HOURS}h | max_snapshots=${MAX_SNAPS}"
+  echo "  LR=${LR} | gamma=${GAMMA} | ent=${ENT_COEF}->${ENT_COEF_FINAL} | target_kl=${TARGET_KL}"
+  echo "  KL anchor=${KL_COEF}->${KL_FINAL} | deadline=${DEADLINE_HOURS}h | max_snapshots=${MAX_SNAPS}"
   echo "  Resume args: ${resume_args[*]:-(scratch)}"
   echo "=================================================================="
 
@@ -98,7 +112,7 @@ run_variant() {
     --nproc_per_node="${gpu_count}" \
     --master_port="${master_port}" \
     -m ash_rl.selfplay \
-    --game-version act3autochess@V3_1 \
+    --game-version act3autochess@V3_1_1 \
     --model-preset "${PRESET}" \
     --teammate-visibility "${vis}" \
     --loadout-preset "${LOADOUT_PRESET}" \
@@ -110,8 +124,15 @@ run_variant() {
     --num-steps "${NUM_STEPS}" \
     --minibatch-size "${MINIBATCH}" \
     --lr "${LR}" \
-    --gamma 1.0 \
+    --gamma "${GAMMA}" \
+    --ent-coef "${ENT_COEF}" \
+    --ent-coef-final "${ENT_COEF_FINAL}" \
+    --target-kl "${TARGET_KL}" \
     --kl-anchor-coef "${KL_COEF}" \
+    --kl-anchor-final "${KL_FINAL}" \
+    --round-clear-bonus 0.16 \
+    --elimination-penalty 0.0 \
+    --defeat-boss-progress-weight 1.5 \
     --selfplay-prob 0.70 \
     --league-prob 0.20 \
     --bot-prob 0.10 \
@@ -122,7 +143,7 @@ run_variant() {
     --checkpoint-dir "${ckpt_dir}" \
     --tb-dir "${tb_dir}" \
     ${COMPILE_FLAG} \
-    "${resume_args[@]}"
+    ${resume_args[@]+"${resume_args[@]}"}
 }
 
 if [[ "$VISIBILITY" == "both" && "$PARALLEL_ABLATION" == "1" ]]; then

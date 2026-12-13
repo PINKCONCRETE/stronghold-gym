@@ -31,6 +31,7 @@ class MatchFormat(StrEnum):
 class TeammateVisibility(StrEnum):
     """Controlled ablation switch for Alliance teammate observability."""
 
+    VISIBLE = "visible"
     FULL = "full"
     BLIND = "blind"
 
@@ -65,7 +66,7 @@ class RewardConfig(BaseModel):
     round_clear_convex: bool = True
     perfect_round_bonus: float = Field(default=0.0, ge=0.0)
     lp_loss_penalty: float = Field(default=0.0, ge=0.0)
-    elimination_penalty: float = Field(default=1.0, ge=0.0)
+    elimination_penalty: float = Field(default=0.0, ge=0.0)
     victory_base_bonus: float = Field(default=6.0, ge=0.0)
     defeat_boss_progress_weight: float = Field(default=1.5, ge=0.0)
     adversarial_boss_share_weight: float = Field(default=4.0, ge=0.0)
@@ -73,6 +74,9 @@ class RewardConfig(BaseModel):
     shaping_scale: float = Field(default=1.0, ge=0.0, le=1.0)
     shaping_merge_bonus: float = Field(default=0.0, ge=0.0)
     shaping_unspent_gold_penalty: float = Field(default=0.005, ge=0.0)
+    kill_ratio_bonus: float = Field(default=0.0, ge=0.0)
+    low_hp_danger_scale: float = Field(default=0.0, ge=0.0)
+    prep_waste_penalty: float = Field(default=0.0, ge=0.0)
 
 
 class MultiEnvSlice(BaseModel):
@@ -155,10 +159,18 @@ DEFAULT_MULTI_ENV_PHASE2: tuple[MultiEnvSlice, ...] = (
     ),
     MultiEnvSlice(
         label="alliance:hazard",
-        weight=0.15,
+        weight=0.10,
         match_format=MatchFormat.ALLIANCE,
         difficulty=DifficultyMode.HAZARD,
         num_seats=4,
+    ),
+    MultiEnvSlice(
+        label="solo_rapid",
+        weight=0.05,
+        match_format=MatchFormat.SOLO_RAPID,
+        difficulty=DifficultyMode.FAST,
+        mode_id="mode_single_funny",
+        num_seats=1,
     ),
 )
 
@@ -222,12 +234,15 @@ DEFAULT_CURRICULUM_STAGES: tuple[CurriculumStage, ...] = (
 )
 
 
+DEFAULT_GAME_VERSION = "act3autochess@V3_1_1"
+
+
 class ModeConfig(BaseModel):
     """Rule parameters for Ultimate & Alliance Stronghold Protocol simulations."""
 
     model_config = ConfigDict(frozen=True)
 
-    game_version: str = "act3autochess@V3_1"
+    game_version: str = DEFAULT_GAME_VERSION
     mode_id: str | None = None
     difficulty: DifficultyMode = DifficultyMode.ULTIMATE
     match_format: MatchFormat = MatchFormat.ALLIANCE
@@ -254,11 +269,13 @@ class ModeConfig(BaseModel):
 
     def resolved_loadout(self) -> dict[str, dict[str, Any]]:
         """Return effective operator skill/module loadout map passed to Stronghold-Protocol."""
-        return resolve_loadout_config(self.loadout_preset, self.loadout_overrides)
+        return resolve_loadout_config(
+            self.loadout_preset, self.loadout_overrides, self.game_version
+        )
 
     def resolved_diy(self) -> dict[str, dict[str, Any]]:
         """Return effective 5★/6★ DIY outer-aid slot map passed to Stronghold-Protocol."""
-        return resolve_diy_config(self.diy_preset, self.diy_overrides)
+        return resolve_diy_config(self.diy_preset, self.diy_overrides, self.game_version)
 
     def enemy_speed_multiplier(self, round_index: int) -> float:
         """Return effective enemy movement-speed multiplier for a round."""

@@ -1,0 +1,17 @@
+[package]
+name = "ash-sim"
+version = "0.1.0"
+edition = "2024"
+default-run = "ash-sim"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+profile-field = []
+reference-ability-clock = []
+
+[dependencies]
+mimalloc = { version = "=0.1.52", optional = true }
+rayon = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
