@@ -48,11 +48,13 @@ from ash_core.tactical_schema import (
 )
 from ash_rl.models import MODEL_PRESETS, portable_cfg_dict
 from ash_rl.ppo import _compute_gae_1d_np, _resolve_device_and_ddp
+from ash_rl.run_manifest import build_manifest, file_hash, register
 from ash_rl.surrogate import (
     SurrogateInferenceServer,
     compute_surrogate_loss,
     load_surrogate_from_checkpoint,
 )
+from ash_rl.tactical_eval import evaluation_mode, rule_fingerprint
 from ash_rl.tactical_model import StrongholdTacticalPolicy, load_tactical_policy
 from ash_sim.tactical_env import (
     AsyncTacticalVecEnv,
@@ -135,6 +137,8 @@ def _save_v4_checkpoint(
     cfg: TacticalPPOConfig,
     mode: ModeConfig,
     global_step: int,
+    provenance: dict[str, Any],
+    selection_scores: list[float],
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -142,11 +146,64 @@ def _save_v4_checkpoint(
             "model_state_dict": policy.state_dict(),
             "arch_cfg": policy.arch_config(),
             "tactical_ppo_cfg": portable_cfg_dict(cfg),
+            "run_manifest": register(
+                provenance,
+                {
+                    "kind": "training_integrity",
+                    "global_step": global_step,
+                    "exact_selection_scores": selection_scores[-80:],
+                    "passed": global_step > 0
+                    and all(
+                        bool(torch.isfinite(parameter).all()) for parameter in policy.parameters()
+                    ),
+                },
+            ),
             "mode_cfg": mode.model_dump(),
             "global_step": global_step,
         },
         path,
     )
+
+
+def _record_match_stats(
+    stats: dict[str, dict[str, list[float]]],
+    selection_scores: list[float],
+    spec: TacticalMatchSpec,
+    final: dict[str, Any],
+) -> None:
+    if not final.get("has_full_summary"):
+        return
+    endgame = spec.start_round > 1
+    ultimate = spec.mode.difficulty == DifficultyMode.ULTIMATE and not endgame
+    buckets = ["all"]
+    if endgame or ultimate:
+        buckets.append("endgame" if endgame else "ultimate")
+    win = float(final["victory"])
+    rounds = float(final["rounds_passed"])
+    progress = float(final["boss_pool_progress"])
+    for bucket in buckets:
+        group = stats[bucket]
+        group["wins"].append(win)
+        group["rounds"].append(rounds)
+        group["boss_prog"].append(progress)
+        for seat in spec.controlled_seats:
+            key = f"seat_{seat}"
+            if key not in final.get("seat_boss_shares", {}):
+                continue
+            share = float(final["seat_boss_shares"][key])
+            group["shares"].append(share)
+            group[f"{key}_shares"].append(share)
+            group[f"{key}_mvps"].append(float(final["seat_is_mvp"][key]))
+    clock = spec.mode.tick_rate
+    if (
+        ultimate
+        and final["surrogate_battles"] == 0
+        and clock.normal_fps == clock.boss_fps == 30
+        and not clock.enable_boss_frame_drop_jitter
+        and not (final["sim_errors"] or final["match_errors"] or final["handler_errors"])
+        and final["terminal_reason"] in ("victory", "defeat", "eliminated")
+    ):
+        selection_scores.append(200 * win + 100 * progress + 0.5 * rounds)
 
 
 def train_tactical_dyna_ppo(
@@ -160,9 +217,10 @@ def train_tactical_dyna_ppo(
         match_format=MatchFormat.ALLIANCE,
         num_seats=4,
         teammate_strategies=("mixed",),
-        teammate_visibility=TeammateVisibility.FULL,
+        teammate_visibility=TeammateVisibility.VISIBLE,
         loadout_preset="meta_v3_1_1",
         diy_preset="none",
+        tick_rate=TickRateConfig(boss_fps=30),
         reward=RewardConfig(
             round_clear_bonus=0.12,
             round_clear_convex=True,
@@ -180,6 +238,23 @@ def train_tactical_dyna_ppo(
     )
 
     device, rank, world_size, use_ddp = _resolve_device_and_ddp(cfg.device)
+    provenance = (
+        build_manifest(
+            cfg.resume_from,
+            (),
+            mode=base_mode,
+            inputs={
+                "seed_start": cfg.seed,
+                "rank_stride": 10_000,
+                "world_size": world_size,
+                "num_envs": cfg.num_envs,
+                "curriculum": portable_cfg_dict(cfg),
+                "surrogate_sha256": file_hash(cfg.surrogate_ckpt) if cfg.surrogate_ckpt else None,
+            },
+        )
+        if rank == 0
+        else {}
+    )
     seed = cfg.seed + rank * 10_000
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -381,9 +456,9 @@ def train_tactical_dyna_ppo(
         seat_last_obs[(w_idx, s_idx)] = obs_u8
 
     stats: dict[str, dict[str, list[float]]] = {
-        k: {"wins": [], "rounds": [], "shares": [], "mvps": [], "boss_prog": []}
-        for k in ("all", "ultimate", "endgame")
+        k: defaultdict(list) for k in ("all", "ultimate", "endgame")
     }
+    selection_scores: list[float] = []
     episodes_completed = 0
     best_ult_score = -1e9
     started = time.perf_counter()
@@ -399,6 +474,7 @@ def train_tactical_dyna_ppo(
 
     try:
         for update in range(1, num_updates + 1):
+            previous_eligible = len(selection_scores)
             if cfg.deadline_hours > 0.0:
                 stop_flag = (
                     1
@@ -513,38 +589,12 @@ def train_tactical_dyna_ppo(
                         finfo = res.info.get("final_info", res.info)
                         seat_coop_t = finfo.get("seat_coop_terminal_rewards") or {}
                         seat_comp_t = finfo.get("seat_comp_terminal_rewards") or {}
-                        seat_shares = finfo.get("seat_boss_shares") or {}
-                        seat_mvps = finfo.get("seat_is_mvp") or {}
-                        win_f = 1.0 if finfo.get("victory") else 0.0
-                        rds_f = float(finfo.get("rounds_passed", 0))
-                        bp_f = float(finfo.get("boss_pool_progress", 0.0))
-                        is_eg = res.prev_spec.start_round > 1
-                        is_ult = ("ultimate" in res.prev_spec.mode_label) and not is_eg
+                        _record_match_stats(stats, selection_scores, res.prev_spec, finfo)
                         for s in res.prev_spec.controlled_seats:
                             skey = (w, s)
                             if s != res.acting_seat and traj_rc[skey]:
                                 traj_rc[skey][-1] += float(seat_coop_t.get(f"seat_{s}", 0.0))
                                 traj_rk[skey][-1] += float(seat_comp_t.get(f"seat_{s}", 0.0))
-                            sh = float(
-                                seat_shares.get(
-                                    f"seat_{s}",
-                                    finfo.get("boss_damage_share", 0.0)
-                                    if s == res.acting_seat
-                                    else 0.0,
-                                )
-                            )
-                            mv = 1.0 if seat_mvps.get(f"seat_{s}", False) else 0.0
-                            bkts = (
-                                ("all", "endgame")
-                                if is_eg
-                                else (("all", "ultimate") if is_ult else ("all",))
-                            )
-                            for bkt in bkts:
-                                stats[bkt]["wins"].append(win_f)
-                                stats[bkt]["rounds"].append(rds_f)
-                                stats[bkt]["shares"].append(sh)
-                                stats[bkt]["mvps"].append(mv)
-                                stats[bkt]["boss_prog"].append(bp_f)
                         for s in range(4):
                             seat_done[(w, s)] = 1.0
 
@@ -813,8 +863,18 @@ def train_tactical_dyna_ppo(
                     writer.add_scalar("game_endgame/win_rate_pct", eg_w, global_step)
                     writer.add_scalar("game_endgame/boss_progress_pct", eg_bp, global_step)
 
-                if len(stats["ultimate"]["wins"]) >= 80:
-                    sc_now = 2.0 * ult_w + 1.0 * ult_bp + 0.5 * ult_r
+                    for seat in range(4):
+                        for metric in ("shares", "mvps"):
+                            metric_key = f"seat_{seat}_{metric}"
+                            if stats["ultimate"].get(metric_key):
+                                writer.add_scalar(
+                                    f"game_ultimate/{metric_key}_pct",
+                                    _rec("ultimate", metric_key),
+                                    global_step,
+                                )
+
+                if len(selection_scores) >= 80 and len(selection_scores) > previous_eligible:
+                    sc_now = float(np.mean(selection_scores[-80:]))
                     if sc_now > best_ult_score:
                         best_ult_score = sc_now
                         _save_v4_checkpoint(
@@ -823,6 +883,8 @@ def train_tactical_dyna_ppo(
                             cfg,
                             base_mode,
                             global_step,
+                            provenance,
+                            selection_scores,
                         )
                 if cfg.save_every_updates > 0 and update % cfg.save_every_updates == 0:
                     _save_v4_checkpoint(
@@ -831,11 +893,15 @@ def train_tactical_dyna_ppo(
                         cfg,
                         base_mode,
                         global_step,
+                        provenance,
+                        selection_scores,
                     )
 
         if rank == 0:
             ckpt_path = cfg.checkpoint_dir / "latest.pt"
-            _save_v4_checkpoint(ckpt_path, policy, cfg, base_mode, global_step)
+            _save_v4_checkpoint(
+                ckpt_path, policy, cfg, base_mode, global_step, provenance, selection_scores
+            )
             if (
                 sur_train_net is not None
                 and audit_buffer is not None
@@ -881,7 +947,8 @@ def evaluate_tactical_policy_real(
     seeds: list[int],
     game_version: str = DEFAULT_GAME_VERSION,
     four_seat: bool = False,
-    visibility: TeammateVisibility = TeammateVisibility.FULL,
+    start_round: int = 1,
+    visibility: TeammateVisibility = TeammateVisibility.VISIBLE,
     lineup: str = "mixed",
     device_str: str = "auto",
 ) -> dict[str, Any]:
@@ -893,17 +960,7 @@ def evaluate_tactical_policy_real(
     )
     policy = load_tactical_policy(checkpoint_path, device)
     policy.eval()
-    mode = ModeConfig(
-        game_version=game_version,
-        difficulty=DifficultyMode.ULTIMATE,
-        match_format=MatchFormat.ALLIANCE,
-        num_seats=4,
-        teammate_strategies=(lineup,),
-        teammate_visibility=visibility,
-        loadout_preset="meta_v3_1_1",
-        diy_preset="none",
-        tick_rate=TickRateConfig(normal_fps=30, boss_fps=20, enable_boss_frame_drop_jitter=True),
-    )
+    mode = evaluation_mode(game_version, visibility, lineup)
     seats = (0, 1, 2, 3) if four_seat else (0,)
     env = StrongholdTacticalEnv(
         mode=mode,
@@ -913,7 +970,11 @@ def evaluate_tactical_policy_real(
         bot_rehearsal=0,
         band_explore_prob=0.0,
         wait_full_match=True,
+        exact_engine=True,
+        start_round=start_round,
     )
+    fingerprint = rule_fingerprint(mode)
+    records: list[dict[str, Any]] = []
     wins = 0
     full_summaries = 0
     rounds_list: list[int] = []
@@ -924,7 +985,7 @@ def evaluate_tactical_policy_real(
     bands: Counter[str] = Counter()
     try:
         for s in seeds:
-            obs_u8, _, _ = env.reset(seed=s)
+            obs_u8, _, reset = env.reset(seed=s)
             done = False
             info: dict[str, Any] = {}
             while not done:
@@ -937,6 +998,33 @@ def evaluate_tactical_policy_real(
                 elif TACTICAL_EQUIP_BASE <= p < TACTICAL_PLACE_BASE:
                     equip_acts += 1
                 obs_u8, _, _, done, info = env.step(p, sl, dr)
+            faults = (
+                int(info["sim_errors"]) + int(info["match_errors"]) + int(info["handler_errors"])
+            )
+            if reset["start_round"] != start_round or info["terminal_reason"] not in (
+                "victory",
+                "defeat",
+                "eliminated",
+            ):
+                faults += 1
+            records.append(
+                {
+                    "version": reset["game_version"],
+                    "rule_fingerprint": fingerprint,
+                    "seed": reset["seed"],
+                    "seats": list(seats),
+                    "start_round": reset["start_round"],
+                    "terminal": info["has_full_summary"],
+                    "exact_engine": info["exact_engine"],
+                    "surrogate_battles": info["surrogate_battles"],
+                    "reached_r14": info["round"] >= 14,
+                    "rounds": info["rounds_passed"],
+                    "boss_progress": info["boss_pool_progress"],
+                    "damage": info["team_boss_damage"],
+                    "win": info["victory"],
+                    "faults": faults,
+                }
+            )
             if info.get("victory"):
                 wins += 1
             if info.get("has_full_summary"):
@@ -955,6 +1043,7 @@ def evaluate_tactical_policy_real(
     n = max(1, len(seeds))
     return {
         "games": len(seeds),
+        "records": records,
         "four_seat": four_seat,
         "full_summary_games": full_summaries,
         "wins": wins,
@@ -976,7 +1065,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
     parser.add_argument("--game-version", default=DEFAULT_GAME_VERSION)
     parser.add_argument(
         "--teammate-visibility",
-        default="full",
+        default="visible",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument(
@@ -1042,7 +1131,7 @@ def main_v4_train(argv: list[str] | None = None) -> None:
         diy_preset=args.diy_preset,
         tick_rate=TickRateConfig(
             normal_fps=30,
-            boss_fps=20,
+            boss_fps=20 if args.boss_jitter else 30,
             enable_boss_frame_drop_jitter=args.boss_jitter,
         ),
         reward=RewardConfig(
@@ -1121,7 +1210,7 @@ def main_v4_eval(argv: list[str] | None = None) -> None:
     parser.add_argument("--lineup", default="mixed")
     parser.add_argument(
         "--teammate-visibility",
-        default="full",
+        default="visible",
         choices=[v.value for v in TeammateVisibility],
     )
     parser.add_argument("--device", default="auto")

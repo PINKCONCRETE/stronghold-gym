@@ -636,7 +636,7 @@ function buildRichObservation(pid, kind) {
   const digest = kind && kind !== 'diy' ? aiDigest(match, ps, kind, pub, own) : null;
   lastDigestBySeat.set(pid, digest);
 
-  const isBlind = String(currentModeCfg?.teammate_visibility || 'full') === 'blind';
+  const isBlind = String(currentModeCfg?.teammate_visibility || 'full') !== 'full';
   const actions = digest?.actions || [];
   const stepInPrep = prepStepsBySeat.get(pid) ?? 0;
   const allowPrepEdit = kind === 'prep' && stepInPrep < MAX_PREP_STEPS_PER_ROUND;

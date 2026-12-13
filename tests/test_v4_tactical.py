@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 import torch
 
 from ash_core.config import DifficultyMode, MatchFormat, ModeConfig, TeammateVisibility
@@ -266,13 +267,16 @@ def test_v4_model_forward_factorized_bc_and_anchor_kl() -> None:
     assert len(grads) > 0
 
 
-def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
+def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # 1. Harvest tiny atomic BC shard from bot.js
     bc_data = tmp_path / "v4_bc_data"
     col = collect_tactical_bc_dataset(
         TacticalBCCollectConfig(
             out_dir=bc_data,
             target_samples=120,
+            min_matches=2,
             num_workers=2,
             bot_rehearsal=0,
             min_rounds_alliance=1,
@@ -300,6 +304,14 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
         )
     )
     assert bc_sum.checkpoint_path is not None and bc_sum.checkpoint_path.exists()
+    from ash_rl.run_manifest import validate
+
+    bc_manifest = torch.load(bc_sum.checkpoint_path, weights_only=False)["run_manifest"]
+    validate(bc_manifest)
+    assert bc_manifest["data"]["shards"][0]["rows.jsonl"]
+    assert bc_manifest["evaluation"]["matches"]
+    assert bc_sum.validation_by_source["bot"]["rows"]
+    assert bc_sum.validation_by_source["official_ocr"]["loss"] is None
     reloaded = load_tactical_policy(bc_sum.checkpoint_path, torch.device("cpu"))
     assert reloaded.param_count() > 0
 
@@ -332,8 +344,13 @@ def test_v4_end_to_end_bc_dyna_ppo_and_real_eval(tmp_path: Path) -> None:
     )
     assert ppo_sum.updates >= 2
     assert ppo_sum.checkpoint_path is not None and ppo_sum.checkpoint_path.exists()
+    ppo_manifest = torch.load(ppo_sum.checkpoint_path, weights_only=False)["run_manifest"]
+    validate(ppo_manifest)
+    assert ppo_manifest["parent_checkpoint"]["name"] == bc_sum.checkpoint_path.name
 
     # 4. Run 100% real Battle.js, zero-bot.js-crutch eval (verifies wait_full_match summary)
+    replay_check = Path(__file__).parent / "fixtures" / "check_eval_battle.mjs"
+    monkeypatch.setenv("NODE_OPTIONS", f"--import={replay_check.as_uri()}")
     ev = evaluate_tactical_policy_real(
         ppo_sum.checkpoint_path,
         seeds=[101],
@@ -567,6 +584,3 @@ def test_v43_endgame_sandbox_handover_and_boss_progress() -> None:
         assert 0.0 <= bp <= 1.0
     finally:
         env.close()
-
-
-

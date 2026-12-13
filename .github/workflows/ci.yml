@@ -19,6 +19,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install locked simulator dependencies without asset downloads
+        run: npm ci --prefix third_party/stronghold-protocol --omit=dev --ignore-scripts
+
       - name: Install uv
         uses: astral-sh/setup-uv@v4
         with:
@@ -50,6 +53,15 @@ jobs:
               print("Forbidden asset/checkpoint files committed:", bad)
               sys.exit(1)
           PY
+
+      - name: Build and check native Gym against the pinned Node referee
+        run: |
+          .venv/bin/python scripts/v7/install_native.py
+          .venv/bin/python -m pytest \
+            tests/test_v75_native_draft.py tests/test_v75_native_inference.py \
+            tests/test_v75_exact_eval.py \
+            tests/test_v74_native_prep.py tests/test_v74_field_pool.py tests/test_v74_native_pipeline.py \
+            tests/test_v73_gym_batch.py tests/test_v73_opening_unite.py
 
       - name: Ruff lint
         run: uv run --no-sync ruff check src tests

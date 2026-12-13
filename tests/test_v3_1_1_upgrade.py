@@ -15,6 +15,7 @@ from ash_core import surrogate_schema as sur
 from ash_core import tactical_schema as tac
 from ash_core.config import MatchFormat, ModeConfig
 from ash_core.loadouts import DIY_PRESETS, LOADOUT_PRESETS
+from ash_core.shard_metadata import CONTENT_IDS, TACTICAL_ENCODING, check_shard_encoding
 from ash_data.diff import diff_ir
 from ash_data.stronghold_loader import load_stronghold_protocol_dir
 from ash_data.version_workflow import resolve_sp_version_dir
@@ -219,3 +220,28 @@ def test_paired_surrogate_battles_and_worker_version_switch() -> None:
                 assert np.any(perturbed[:, 2] == 1)  # actual SharedBossPool counterfactual
     finally:
         backend.close()
+
+
+def test_release_fingerprints() -> None:
+    script = """
+        import {VERSIONS} from './shared/versions.js';
+        import {buildContentSet} from './server/plugins/contentSet.js';
+        const registry = {};
+        console.log(JSON.stringify(Object.fromEntries(VERSIONS.map(({id}) =>
+            [id, buildContentSet({registry, version:id}).cs]))));
+    """
+    assert json.loads(subprocess.check_output(
+        ["node", "--input-type=module", "-e", script], cwd=SP
+    )) == CONTENT_IDS
+
+@pytest.mark.parametrize("recorded", [None, "obsolete", CONTENT_IDS[LIVE]])
+def test_shard_rules_separate_from_layout(tmp_path: Path, recorded: str | None) -> None:
+    meta: dict[str, Any] = {"schema_version": TACTICAL_ENCODING}
+    if recorded is not None:
+        meta["content_ids"] = [[LIVE, recorded]]
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    if recorded == CONTENT_IDS[LIVE]:
+        check_shard_encoding(tmp_path, TACTICAL_ENCODING, allow_legacy=False)
+    else:
+        with pytest.raises(ValueError, match="rules fingerprint"):
+            check_shard_encoding(tmp_path, TACTICAL_ENCODING, allow_legacy=True)

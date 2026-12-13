@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stronghold-gym"
-version = "0.1.0"
+version = "0.2.0rc1"
 description = "Data-driven pipeline, deterministic simulator, and multi-agent RL environment for Arknights Stronghold Protocol: Regulation."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -64,6 +64,8 @@ ash-surrogate-train = "ash_rl.surrogate:main_surrogate_train"
 ash-v4-bc-collect = "ash_rl.tactical_bc:main_v4_bc_collect"
 ash-v4-bc = "ash_rl.tactical_bc:main_v4_bc"
 ash-v4-train = "ash_rl.tactical_ppo:main_v4_train"
+ash-stronghold-bench = "ash_rl.stronghold_bench:main"
+ash-v4-gate = "ash_rl.tactical_eval:main"
 ash-v4-eval = "ash_rl.tactical_ppo:main_v4_eval"
 ash-selfplay = "ash_rl.selfplay:main_selfplay"
 ash-bench = "ash_rl.train:main_bench"
@@ -71,6 +73,7 @@ ash-viz = "ash_rl.visualizer:main"
 ash-serve-ai = "ash_rl.serve_sp_ai:main"
 ash-serve-live = "ash_rl.serve_live_bridge:main"
 ash-live-import = "ash_rl.live_replay_import:main"
+ash-human-import = "ash_rl.human_replay_import:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ash_core", "src/ash_data", "src/ash_sim", "src/ash_rl"]

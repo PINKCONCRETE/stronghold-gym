@@ -1,0 +1,53 @@
+{
+  "origin": "frozen match seed 88006 / ordinary Boss2",
+  "sweeps": 259,
+  "fieldTicks": 518,
+  "firstBlocked": {
+    "sweep": 260,
+    "field": "b2",
+    "event": "ally action",
+    "mechanism": "Demetre applies fear to a grounded enemy, requiring the application-position stamp, release from blocking and fear-fan movement from the frozen status.js / fear.js",
+    "reason": "field 1: tick 259: ally action 9: status fear on 25"
+  },
+  "last": {
+    "rng": [
+      2236216780,
+      1917164603
+    ],
+    "hp": 12118537.742890256,
+    "teamLp": 89,
+    "seatLp": [
+      12,
+      37,
+      24,
+      16
+    ],
+    "shares": [
+      [
+        "ai_0",
+        12276.996993746172
+      ],
+      [
+        "ai_1",
+        4980.520116000001
+      ],
+      [
+        "ai_3",
+        14204.740000000005
+      ]
+    ]
+  },
+  "verification": {
+    "start": 0,
+    "verifiedSweeps": 259,
+    "requestedSweeps": 260,
+    "binarySha256": "07077e8aec017485e51c26ea050790f41099731067cdaae1af741daecde6ba0f",
+    "jointImportMatches": true,
+    "isolation": {
+      "childError": 5,
+      "childPolicy": 1,
+      "dynamicCodePolicy": 1,
+      "loopbackError": "TimedOut"
+    }
+  }
+}

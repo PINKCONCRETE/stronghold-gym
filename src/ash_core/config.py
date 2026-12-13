@@ -31,6 +31,7 @@ class MatchFormat(StrEnum):
 class TeammateVisibility(StrEnum):
     """Controlled ablation switch for Alliance teammate observability."""
 
+    VISIBLE = "visible"
     FULL = "full"
     BLIND = "blind"
 

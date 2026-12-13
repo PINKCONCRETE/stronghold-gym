@@ -98,6 +98,10 @@ MODEL_PRESETS: dict[str, ModelPreset] = {
         ffn_dim=1024,
         id_embed_dim=32,
     ),
+    "small_4m": ModelPreset("small_4m", 192, 6, 5, 512, 24),
+    "base_8m": ModelPreset("base_8m", 256, 8, 6, 704, 24),
+    "medium_12m": ModelPreset("medium_12m", 320, 8, 6, 832, 24),
+    "large_16m": ModelPreset("large_16m", 384, 6, 6, 1024, 24),
     "medium_40m": ModelPreset(
         name="medium_40m",
         d_model=512,
@@ -267,18 +271,22 @@ class FlashEntityBlock(nn.Module):
             None if self.use_moe else SwiGLUFeedForward(d_model, ffn_dim)
         )
 
+    def attend(self, h: torch.Tensor, attn_mask: torch.Tensor | None) -> torch.Tensor:
+        """Apply the same QKV projection and attention to normalized inputs."""
+        bsz, seq_len, dim = h.shape
+        qkv = self.qkv(h).reshape(bsz, seq_len, 3, self.nhead, self.head_dim)
+        # Unbind once so backward writes one packed QKV gradient.
+        q, k, v = qkv.unbind(dim=2)
+        q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+        attn_out = fn.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=0.0)
+        attn_out = attn_out.transpose(1, 2).reshape(bsz, seq_len, dim)
+        projected: torch.Tensor = self.out_proj(attn_out)
+        return projected
+
     def forward(
         self, x: torch.Tensor, attn_mask: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        bsz, seq_len, dim = x.shape
-        h = self.norm1(x)
-        qkv = self.qkv(h).reshape(bsz, seq_len, 3, self.nhead, self.head_dim)
-        q = qkv[:, :, 0].transpose(1, 2)
-        k = qkv[:, :, 1].transpose(1, 2)
-        v = qkv[:, :, 2].transpose(1, 2)
-        attn_out = fn.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=0.0)
-        attn_out = attn_out.transpose(1, 2).reshape(bsz, seq_len, dim)
-        x = x + self.out_proj(attn_out)
+        x = x + self.attend(self.norm1(x), attn_mask)
 
         h2 = self.norm2(x)
         if self.moe is not None:
@@ -610,10 +618,7 @@ class StrongholdEntityPolicy(nn.Module):
 def portable_cfg_dict(cfg: Any) -> dict[str, Any]:
     """Serialize dataclass/object config with OS-independent string paths."""
     raw = vars(cfg) if hasattr(cfg, "__dict__") else dict(cfg)
-    return {
-        k: (str(v) if isinstance(v, pathlib.PurePath) else v)
-        for k, v in raw.items()
-    }
+    return {k: (str(v) if isinstance(v, pathlib.PurePath) else v) for k, v in raw.items()}
 
 
 def _cross_platform_pickle_module() -> types.ModuleType:

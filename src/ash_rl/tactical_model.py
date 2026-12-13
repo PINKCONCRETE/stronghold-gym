@@ -8,7 +8,7 @@ with zero data-dependent Python branches (100% ``torch.compile`` & BF16 compatib
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
@@ -19,37 +19,28 @@ from torch.utils.checkpoint import checkpoint as grad_checkpoint
 from ash_core.actions import ENTITY_VOCAB_SIZE
 from ash_core.tactical_schema import (
     TACTICAL_BOND_FEAT_DIM,
-    TACTICAL_BUY_BASE,
     TACTICAL_CHOICE_FEAT_DIM,
-    TACTICAL_DESTROY_EQUIP_BASE,
     TACTICAL_EQUIP_BASE,
-    TACTICAL_FREEZE,
     TACTICAL_GLOBAL_DIM,
     TACTICAL_NUM_BENCH,
-    TACTICAL_NUM_BOARD,
     TACTICAL_NUM_BONDS,
     TACTICAL_NUM_CHOICES,
     TACTICAL_NUM_DIRS,
     TACTICAL_NUM_EQUIP,
     TACTICAL_NUM_GLOBAL_IDS,
     TACTICAL_NUM_PLACE_UNITS,
-    TACTICAL_NUM_PRIMARY,
     TACTICAL_NUM_SHOP,
+    TACTICAL_NUM_TEAMMATES,
     TACTICAL_NUM_TILES,
     TACTICAL_NUM_UNITS,
+    TACTICAL_NUM_WAVES,
     TACTICAL_PICK_OPTION_BASE,
     TACTICAL_PLACE_BASE,
-    TACTICAL_READY,
-    TACTICAL_REFRESH,
     TACTICAL_RETREAT_BASE,
-    TACTICAL_SELL_BENCH_BASE,
-    TACTICAL_SELL_BOARD_BASE,
     TACTICAL_SHOP_FEAT_DIM,
     TACTICAL_TEAMMATE_FEAT_DIM,
     TACTICAL_TILE_FEAT_DIM,
     TACTICAL_UNIT_FEAT_DIM,
-    TACTICAL_UPGRADE,
-    TACTICAL_USE_COMMAND,
     TACTICAL_WAVE_FEAT_DIM,
 )
 from ash_rl.models import (
@@ -61,6 +52,32 @@ from ash_rl.models import (
     _PointerHead,
     load_checkpoint_payload,
 )
+
+if TYPE_CHECKING:
+    from ash_rl.fused_inference import _FusedStack
+
+
+def _compact_sequence(
+    seq: torch.Tensor, indices: torch.Tensor, batch_rows: torch.Tensor | None
+) -> torch.Tensor:
+    # One masked token absorbs all padding positions.
+    padded = torch.cat((seq, seq[:, :1]), dim=1)
+    if batch_rows is not None:
+        return padded[batch_rows, indices]
+    return padded.gather(1, indices.unsqueeze(-1).expand(-1, -1, seq.size(2)))
+
+
+def _restore_sequence(
+    encoded: torch.Tensor, indices: torch.Tensor, batch_rows: torch.Tensor | None, width: int
+) -> torch.Tensor:
+    restored = encoded.new_zeros((encoded.size(0), width + 1, encoded.size(2)))
+    if batch_rows is not None:
+        # Only the discarded padding slot can repeat. Sum duplicate writes
+        # explicitly, so restoring real tokens is well-defined.
+        restored.index_put_((batch_rows, indices), encoded, accumulate=True)
+    else:
+        restored.scatter_(1, indices.unsqueeze(-1).expand_as(encoded), encoded)
+    return restored[:, :width]
 
 
 class _ConditionedPointerHead(nn.Module):
@@ -86,8 +103,6 @@ class _ConditionedPointerHead(nn.Module):
 
 class StrongholdTacticalPolicy(nn.Module):
     """v4 Factorized Autoregressive Pointer Policy + Dual-Head Critic over 174 tokens."""
-
-    _global_action_idx: torch.Tensor
 
     def __init__(
         self,
@@ -129,6 +144,8 @@ class StrongholdTacticalPolicy(nn.Module):
         self.moe_ffn_dim = moe_ffn_dim
         self.id_emb_dim = id_emb_dim
         self.grad_checkpointing = grad_checkpointing
+        self._fused_stack: _FusedStack | None = None
+        self._fused_training = False
 
         self.entity_emb = nn.Embedding(ENTITY_VOCAB_SIZE, id_emb_dim, padding_idx=0)
         self.type_emb = nn.Embedding(8, d_model)
@@ -194,21 +211,6 @@ class StrongholdTacticalPolicy(nn.Module):
         self.value_coop_head = _linear(d_model, 1, std=1.0)
         self.value_comp_head = _linear(d_model, 1, std=0.5)
 
-        self.register_buffer(
-            "_global_action_idx",
-            torch.tensor(
-                [
-                    TACTICAL_REFRESH,
-                    TACTICAL_UPGRADE,
-                    TACTICAL_FREEZE,
-                    TACTICAL_USE_COMMAND,
-                    TACTICAL_READY,
-                ],
-                dtype=torch.long,
-            ),
-            persistent=False,
-        )
-
     def arch_config(self) -> dict[str, Any]:
         return {
             "preset": self.preset_name,
@@ -225,84 +227,168 @@ class StrongholdTacticalPolicy(nn.Module):
     def param_count(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def _entity_vectors(
+        self, obs: dict[str, torch.Tensor], omit_choices: bool
+    ) -> dict[str, torch.Tensor]:
+        names = [
+            "global_ids",
+            "tile_ids",
+            "bond_ids",
+            "shop_ids",
+            "unit_item_ids",
+            "unit_ids",
+        ]
+        if not omit_choices:
+            names.append("choice_ids")
+        names.extend(("teammate_ids", "wave_ids"))
+        # A combined embedding backward can change how repeated entity
+        # gradients are summed. Keep the individual calls in training order.
+        if self.training or torch.is_grad_enabled() or not obs["global_ids"].is_cuda:
+            return {name: self.entity_emb(obs[name]) for name in names}
+        ids = [obs[name].flatten(1) for name in names]
+        vectors = self.entity_emb(torch.cat(ids, dim=1))
+        pieces = vectors.split_with_sizes(tuple(t.size(1) for t in ids), dim=1)
+        return {
+            name: v.reshape(*obs[name].shape, -1) for name, v in zip(names, pieces, strict=True)
+        }
+
     def encode_tokens(
-        self, obs: dict[str, torch.Tensor]
+        self, obs: dict[str, torch.Tensor], *, omit_choices: bool = False, all_visible: bool = False
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if omit_choices and (self.training or self.num_experts > 1):
+            raise ValueError("Omitting choices requires dense evaluation")
+        if all_visible and (not omit_choices or "encoder_indices" not in obs):
+            raise ValueError("Unmasked attention requires a complete compact token plan")
         bsz = obs["global_vec"].shape[0]
         device = obs["global_vec"].device
 
-        g_id_emb = self.entity_emb(obs["global_ids"]).reshape(bsz, -1)
+        entities = self._entity_vectors(obs, omit_choices)
+        g_id_emb = entities["global_ids"].reshape(bsz, -1)
         g_tok = self.global_proj(torch.cat([obs["global_vec"], g_id_emb], dim=-1)).unsqueeze(1)
-        g_tok = g_tok + self.type_emb(torch.zeros((1, 1), dtype=torch.long, device=device))
-
-        t_tok = self.tile_proj(
-            torch.cat([obs["tile_tokens"], self.entity_emb(obs["tile_ids"])], dim=-1)
-        )
-        t_tok = (
-            t_tok
-            + self.tile_pos_emb
-            + self.type_emb(torch.ones((1, 1), dtype=torch.long, device=device))
-        )
-
-        b_tok = self.bond_proj(
-            torch.cat([obs["bond_tokens"], self.entity_emb(obs["bond_ids"])], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 2, dtype=torch.long, device=device))
-
-        s_tok = self.shop_proj(
-            torch.cat([obs["shop_tokens"], self.entity_emb(obs["shop_ids"])], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 3, dtype=torch.long, device=device))
-
-        u_item_emb = self.entity_emb(obs["unit_item_ids"]).sum(dim=2)
+        t_tok = self.tile_proj(torch.cat([obs["tile_tokens"], entities["tile_ids"]], dim=-1))
+        b_tok = self.bond_proj(torch.cat([obs["bond_tokens"], entities["bond_ids"]], dim=-1))
+        s_tok = self.shop_proj(torch.cat([obs["shop_tokens"], entities["shop_ids"]], dim=-1))
+        u_item_emb = entities["unit_item_ids"].sum(dim=2)
         u_tok = self.unit_proj(
-            torch.cat([obs["unit_tokens"], self.entity_emb(obs["unit_ids"]), u_item_emb], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 4, dtype=torch.long, device=device))
-
-        c_tok = self.choice_proj(
-            torch.cat([obs["choice_tokens"], self.entity_emb(obs["choice_ids"])], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 5, dtype=torch.long, device=device))
-
-        m_tok = self.mate_proj(
-            torch.cat([obs["teammate_tokens"], self.entity_emb(obs["teammate_ids"])], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 6, dtype=torch.long, device=device))
-
-        w_tok = self.wave_proj(
-            torch.cat([obs["wave_tokens"], self.entity_emb(obs["wave_ids"])], dim=-1)
-        ) + self.type_emb(torch.full((1, 1), 7, dtype=torch.long, device=device))
-
-        seq = torch.cat([g_tok, t_tok, b_tok, s_tok, u_tok, c_tok, m_tok, w_tok], dim=1)
-        ones_gt = torch.ones((bsz, 1 + TACTICAL_NUM_TILES), dtype=torch.bool, device=device)
-        valid_mask = torch.cat(
-            [
-                ones_gt,
-                obs["bond_mask"] > 0,
-                obs["shop_mask"] > 0,
-                obs["unit_mask"] > 0,
-                obs["choice_mask"] > 0,
-                obs["teammate_mask"] > 0,
-                obs["wave_mask"] > 0,
-            ],
-            dim=1,
+            torch.cat([obs["unit_tokens"], entities["unit_ids"], u_item_emb], dim=-1)
         )
-        attn_mask = valid_mask[:, None, None, :]
+        projections = [g_tok, t_tok, b_tok, s_tok, u_tok]
+        choice_masks = []
+        if not omit_choices:
+            projections.append(
+                self.choice_proj(torch.cat([obs["choice_tokens"], entities["choice_ids"]], dim=-1))
+            )
+            choice_masks.append(obs["choice_mask"] > 0)
+        projections.append(
+            self.mate_proj(torch.cat([obs["teammate_tokens"], entities["teammate_ids"]], dim=-1))
+        )
+        projections.append(
+            self.wave_proj(torch.cat([obs["wave_tokens"], entities["wave_ids"]], dim=-1))
+        )
+        valid_mask: torch.Tensor | None = None
+        if not all_visible:
+            ones_gt = torch.ones((bsz, 1 + TACTICAL_NUM_TILES), dtype=torch.bool, device=device)
+            valid_mask = torch.cat(
+                [
+                    ones_gt,
+                    obs["bond_mask"] > 0,
+                    obs["shop_mask"] > 0,
+                    obs["unit_mask"] > 0,
+                    *choice_masks,
+                    obs["teammate_mask"] > 0,
+                    obs["wave_mask"] > 0,
+                ],
+                dim=1,
+            )
+        indices = obs.get("encoder_indices")
+        full_width = sum(t.size(1) for t in projections)
+        batch_rows = None
+        if indices is not None:
+            if self.num_experts > 1:
+                raise ValueError("Token compaction requires dense feedforward blocks")
+            if omit_choices:
+                # The CPU plan uses original token positions. The sampler has
+                # checked that no legal query or visible key uses a choice.
+                start = (
+                    1
+                    + TACTICAL_NUM_TILES
+                    + TACTICAL_NUM_BONDS
+                    + TACTICAL_NUM_SHOP
+                    + TACTICAL_NUM_UNITS
+                )
+                indices = torch.where(indices >= start, indices - TACTICAL_NUM_CHOICES, indices)
+        if indices is not None and self._fused_stack is not None:
+            seq = self._fused_stack.gather_tokens(
+                projections, indices, self.type_emb.weight, self.tile_pos_emb
+            )
+        else:
+            types = self.type_emb.weight.unbind(0)
+            if omit_choices:
+                types = types[:5] + types[6:]
+            projections[1] = t_tok + self.tile_pos_emb
+            seq = torch.cat([x + t for x, t in zip(projections, types, strict=True)], dim=1)
+            if indices is not None:
+                if (
+                    seq.is_cuda
+                    and torch.is_grad_enabled()
+                    and torch.are_deterministic_algorithms_enabled()
+                ):
+                    # Deterministic CUDA gather backward sorts the destination keys.
+                    # Sort one key per token instead of one per embedding component.
+                    batch_rows = torch.arange(bsz, device=device)[:, None]
+                if valid_mask is None:
+                    # Every planned index is real, even when each row keeps a
+                    # different subset. Skip both padding and mask construction.
+                    seq = seq.gather(1, indices.unsqueeze(-1).expand(-1, -1, seq.size(2)))
+                else:
+                    seq = _compact_sequence(seq, indices, batch_rows)
+        if indices is not None and valid_mask is not None:
+            valid_mask = fn.pad(valid_mask, (0, 1), value=False).gather(1, indices)
+        attn_mask = None if valid_mask is None else valid_mask[:, None, None, :]
 
-        x = seq
-        aux_total = seq.new_zeros((), dtype=torch.float32)
-        for blk in self.blocks:
-            if self.grad_checkpointing and self.training:
-                x, aux = grad_checkpoint(blk, x, attn_mask, use_reentrant=False)
-            else:
-                x, aux = blk(x, attn_mask)
-            aux_total = aux_total + aux
-        encoded = self.final_norm(x)
+        if self._fused_stack is not None:
+            encoded, aux_total = self._fused_stack.forward(seq, attn_mask)
+        elif (
+            self._fused_training
+            and self.training
+            and torch.is_grad_enabled()
+            and torch.is_autocast_enabled("cuda")
+            and torch.get_autocast_dtype("cuda") == torch.bfloat16
+            and torch.cuda.is_current_stream_capturing()
+        ):
+            from ash_rl.fused_training import training_blocks
 
-        w = valid_mask.to(dtype=encoded.dtype).unsqueeze(-1)
-        pooled = (encoded * w).sum(dim=1) / w.sum(dim=1).clamp_min(1.0)
+            encoded = self.final_norm(training_blocks(self.blocks, seq, attn_mask))
+            aux_total = seq.new_zeros((), dtype=torch.float32)
+        else:
+            x = seq
+            aux_total = seq.new_zeros((), dtype=torch.float32)
+            for blk in self.blocks:
+                if self.grad_checkpointing and self.training:
+                    x, aux = grad_checkpoint(blk, x, attn_mask, use_reentrant=False)
+                else:
+                    x, aux = blk(x, attn_mask)
+                aux_total = aux_total + aux
+            encoded = self.final_norm(x)
+
+        if valid_mask is None:
+            pooled = encoded.sum(dim=1) / encoded.size(1)
+        else:
+            w = valid_mask.to(dtype=encoded.dtype).unsqueeze(-1)
+            pooled = (encoded * w).sum(dim=1) / w.sum(dim=1).clamp_min(1.0)
         ctx = torch.cat([encoded[:, 0], pooled], dim=-1)  # (B, 2*D)
+        if indices is not None:
+            encoded = _restore_sequence(encoded, indices, batch_rows, full_width)
         return encoded, ctx, aux_total
 
     def _primary_and_values(
         self,
         obs: dict[str, torch.Tensor],
+        *,
+        omit_choices: bool = False,
+        only_choices: bool = False,
+        omit_equipment: bool = False,
+        all_visible: bool = False,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -312,51 +398,74 @@ class StrongholdTacticalPolicy(nn.Module):
         torch.Tensor,
         torch.Tensor,
     ]:
-        encoded, ctx, aux = self.encode_tokens(obs)
+        if omit_equipment and not omit_choices:
+            raise ValueError("Omitting equipment requires compact evaluation")
+        if only_choices and (self.training or omit_choices):
+            raise ValueError("Choice-only inference requires the choice tokens")
+        encoded, ctx, aux = self.encode_tokens(
+            obs, omit_choices=omit_choices, all_visible=all_visible
+        )
         bsz = ctx.shape[0]
         device = ctx.device
 
-        o_tile = 1
-        o_bond = o_tile + TACTICAL_NUM_TILES
-        o_shop = o_bond + TACTICAL_NUM_BONDS
-        o_unit = o_shop + TACTICAL_NUM_SHOP
-        o_choice = o_unit + TACTICAL_NUM_UNITS
+        _, tile_enc, _, shop_enc, unit_enc, choice_enc, _ = encoded.split_with_sizes(
+            (
+                1,
+                TACTICAL_NUM_TILES,
+                TACTICAL_NUM_BONDS,
+                TACTICAL_NUM_SHOP,
+                TACTICAL_NUM_UNITS,
+                0 if omit_choices else TACTICAL_NUM_CHOICES,
+                TACTICAL_NUM_TEAMMATES + TACTICAL_NUM_WAVES,
+            ),
+            dim=1,
+        )
 
-        tile_enc = encoded[:, o_tile:o_bond]
-        shop_enc = encoded[:, o_shop:o_unit]
-        unit_enc = encoded[:, o_unit:o_choice]
-        choice_enc = encoded[:, o_choice : o_choice + TACTICAL_NUM_CHOICES]
-
-        raw_logits = torch.full(
-            (bsz, TACTICAL_NUM_PRIMARY), MASK_FILL_VALUE, device=device, dtype=torch.float32
-        )
-        g_logits = self.global_act_head(ctx).float()
-        raw_logits.scatter_(1, self._global_action_idx.unsqueeze(0).expand(bsz, -1), g_logits)
-        raw_logits[:, TACTICAL_BUY_BASE : TACTICAL_BUY_BASE + TACTICAL_NUM_SHOP] = self.buy_head(
-            ctx, shop_enc
-        ).float()
-        raw_logits[:, TACTICAL_SELL_BENCH_BASE : TACTICAL_SELL_BENCH_BASE + TACTICAL_NUM_BENCH] = (
-            self.sell_bench_head(ctx, unit_enc[:, :TACTICAL_NUM_BENCH]).float()
-        )
-        board_enc = unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]
-        raw_logits[:, TACTICAL_SELL_BOARD_BASE : TACTICAL_SELL_BOARD_BASE + TACTICAL_NUM_BOARD] = (
-            self.sell_board_head(ctx, board_enc).float()
-        )
-        raw_logits[
-            :, TACTICAL_DESTROY_EQUIP_BASE : TACTICAL_DESTROY_EQUIP_BASE + TACTICAL_NUM_EQUIP
-        ] = self.destroy_equip_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:]).float()
-        raw_logits[:, TACTICAL_EQUIP_BASE : TACTICAL_EQUIP_BASE + TACTICAL_NUM_EQUIP] = (
-            self.equip_select_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:]).float()
-        )
-        raw_logits[:, TACTICAL_PLACE_BASE : TACTICAL_PLACE_BASE + TACTICAL_NUM_PLACE_UNITS] = (
-            self.place_select_head(ctx, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS]).float()
-        )
-        raw_logits[:, TACTICAL_RETREAT_BASE : TACTICAL_RETREAT_BASE + TACTICAL_NUM_BOARD] = (
-            self.retreat_head(ctx, unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]).float()
-        )
-        raw_logits[
-            :, TACTICAL_PICK_OPTION_BASE : TACTICAL_PICK_OPTION_BASE + TACTICAL_NUM_CHOICES
-        ] = self.choice_head(ctx, choice_enc).float()
+        # Assemble in action order. The five global logits occupy three
+        # disjoint ranges. Convert the joined tensor to FP32 only once.
+        if only_choices:
+            raw_logits = fn.pad(
+                self.choice_head(ctx, choice_enc).float(),
+                (TACTICAL_PICK_OPTION_BASE, 0),
+                value=MASK_FILL_VALUE,
+            )
+        else:
+            # Global logits are Refresh/Upgrade/Freeze, UseCommand, and Ready.
+            global_logits = self.global_act_head(ctx)
+            buy = self.buy_head(ctx, shop_enc)
+            bench = self.sell_bench_head(ctx, unit_enc[:, :TACTICAL_NUM_BENCH])
+            board_enc = unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]
+            board = self.sell_board_head(ctx, board_enc)
+            if omit_equipment:
+                destroy = equip = torch.full(
+                    (bsz, TACTICAL_NUM_EQUIP), MASK_FILL_VALUE, device=device, dtype=torch.float32
+                )
+            else:
+                destroy = self.destroy_equip_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:])
+                equip = self.equip_select_head(ctx, unit_enc[:, TACTICAL_NUM_PLACE_UNITS:])
+            place = self.place_select_head(ctx, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS])
+            # Keep a separate view from sell_board_head to preserve the order
+            # of gradient additions into unit_enc when both actions are legal.
+            retreat = self.retreat_head(
+                ctx, unit_enc[:, TACTICAL_NUM_BENCH:TACTICAL_NUM_PLACE_UNITS]
+            )
+            pieces = [
+                buy,
+                global_logits[:, :3],
+                bench,
+                board,
+                destroy,
+                global_logits[:, 3:4],
+                equip,
+                place,
+                retreat,
+                global_logits[:, 4:],
+            ]
+            if not omit_choices:
+                pieces.append(self.choice_head(ctx, choice_enc))
+            raw_logits = torch.cat(pieces, dim=-1).float()
+            if omit_choices:
+                raw_logits = fn.pad(raw_logits, (0, TACTICAL_NUM_CHOICES), value=MASK_FILL_VALUE)
 
         p_mask = obs["primary_mask"] > 0
         has_any = p_mask.any(dim=-1, keepdim=True)
@@ -367,6 +476,43 @@ class StrongholdTacticalPolicy(nn.Module):
         v_coop = self.value_coop_head(v_feat).squeeze(-1).float()
         v_comp = self.value_comp_head(v_feat).squeeze(-1).float()
         return masked_primary, v_coop, v_comp, aux, ctx, tile_enc, unit_enc
+
+    def _placement_logits(
+        self,
+        obs: dict[str, torch.Tensor],
+        ctx: torch.Tensor,
+        tile_enc: torch.Tensor,
+        unit_enc: torch.Tensor,
+        primary: torch.Tensor,
+        b_idx: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        is_place = (primary >= TACTICAL_PLACE_BASE) & (primary < TACTICAL_RETREAT_BASE)
+        u_idx = (primary - TACTICAL_PLACE_BASE).clamp(0, TACTICAL_NUM_PLACE_UNITS - 1)
+        h_u = unit_enc[b_idx, u_idx]
+        raw_tile = self.tile_target_head(ctx, h_u, tile_enc).float()
+        t_mask = obs["place_tile_mask"][b_idx, u_idx] > 0
+        safe_t_mask = torch.where(t_mask.any(dim=-1, keepdim=True), t_mask, torch.ones_like(t_mask))
+        tile_logits = raw_tile.masked_fill(~safe_t_mask, MASK_FILL_VALUE)
+        return tile_logits, h_u, is_place
+
+    def _equipment_logits(
+        self,
+        obs: dict[str, torch.Tensor],
+        ctx: torch.Tensor,
+        unit_enc: torch.Tensor,
+        primary: torch.Tensor,
+        b_idx: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        is_equip = (primary >= TACTICAL_EQUIP_BASE) & (primary < TACTICAL_PLACE_BASE)
+        e_idx = (primary - TACTICAL_EQUIP_BASE).clamp(0, TACTICAL_NUM_EQUIP - 1)
+        h_e = unit_enc[b_idx, TACTICAL_NUM_PLACE_UNITS + e_idx]
+        raw_eq = self.equip_target_head(ctx, h_e, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS]).float()
+        eq_mask = obs["equip_target_mask"][b_idx, e_idx] > 0
+        safe_eq_mask = torch.where(
+            eq_mask.any(dim=-1, keepdim=True), eq_mask, torch.ones_like(eq_mask)
+        )
+        equip_logits = raw_eq.masked_fill(~safe_eq_mask, MASK_FILL_VALUE)
+        return equip_logits, is_equip
 
     def _secondary_logits(
         self,
@@ -379,27 +525,10 @@ class StrongholdTacticalPolicy(nn.Module):
         """Compute conditioned Stage-2 tile(36) & equip(18) logits without Python branches."""
         bsz = primary.shape[0]
         b_idx = torch.arange(bsz, device=primary.device)
-
-        is_place = (primary >= TACTICAL_PLACE_BASE) & (primary < TACTICAL_RETREAT_BASE)
-        is_equip = (primary >= TACTICAL_EQUIP_BASE) & (primary < TACTICAL_PLACE_BASE)
-
-        u_idx = (primary - TACTICAL_PLACE_BASE).clamp(0, TACTICAL_NUM_PLACE_UNITS - 1)
-        e_idx = (primary - TACTICAL_EQUIP_BASE).clamp(0, TACTICAL_NUM_EQUIP - 1)
-
-        h_u = unit_enc[b_idx, u_idx]
-        raw_tile = self.tile_target_head(ctx, h_u, tile_enc).float()
-        t_mask = obs["place_tile_mask"][b_idx, u_idx] > 0
-        safe_t_mask = torch.where(t_mask.any(dim=-1, keepdim=True), t_mask, torch.ones_like(t_mask))
-        tile_logits = raw_tile.masked_fill(~safe_t_mask, MASK_FILL_VALUE)
-
-        h_e = unit_enc[b_idx, TACTICAL_NUM_PLACE_UNITS + e_idx]
-        raw_eq = self.equip_target_head(ctx, h_e, unit_enc[:, :TACTICAL_NUM_PLACE_UNITS]).float()
-        eq_mask = obs["equip_target_mask"][b_idx, e_idx] > 0
-        safe_eq_mask = torch.where(
-            eq_mask.any(dim=-1, keepdim=True), eq_mask, torch.ones_like(eq_mask)
+        tile_logits, h_u, is_place = self._placement_logits(
+            obs, ctx, tile_enc, unit_enc, primary, b_idx
         )
-        equip_logits = raw_eq.masked_fill(~safe_eq_mask, MASK_FILL_VALUE)
-
+        equip_logits, is_equip = self._equipment_logits(obs, ctx, unit_enc, primary, b_idx)
         return tile_logits, equip_logits, h_u, is_place, is_equip
 
     def _dir_logits(
@@ -550,6 +679,96 @@ class StrongholdTacticalPolicy(nn.Module):
         return prim_logits, tile_logits, equip_logits, dir_logits, is_place, is_equip
 
 
+def greedy_scores(
+    actor: StrongholdTacticalPolicy,
+    obs: dict[str, torch.Tensor],
+    *,
+    mode: str = "full",
+    all_visible: bool = False,
+    omit_equipment: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Evaluate the existing pointer heads without computing four unused entropies."""
+    return _actor_scores(
+        actor,
+        obs,
+        stochastic=False,
+        mode=mode,
+        all_visible=all_visible,
+        omit_equipment=omit_equipment,
+    )
+
+
+def sample_scores(
+    actor: StrongholdTacticalPolicy,
+    obs: dict[str, torch.Tensor],
+    *,
+    exponential: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Keep all four random draws in training order, even for unused secondary heads."""
+    return _actor_scores(actor, obs, stochastic=True, exponential=exponential)
+
+
+def _actor_scores(
+    actor: StrongholdTacticalPolicy,
+    obs: dict[str, torch.Tensor],
+    *,
+    stochastic: bool,
+    exponential: bool = False,
+    mode: str = "full",
+    all_visible: bool = False,
+    omit_equipment: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def decide(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if stochastic:
+            dist = Categorical(logits=logits, validate_args=False)
+            if exponential:
+                # The minimum of independent exponential clocks with rates p
+                # selects class i with probability p[i]. Keep the original log
+                # normalization and the CUDA draw shape for all four heads.
+                probabilities = dist.probs
+                clocks = torch.empty_like(probabilities).exponential_()
+                index = (probabilities / clocks).argmax(dim=-1)
+            else:
+                index = dist.sample()  # type: ignore[no-untyped-call]
+            return index, dist.logits.gather(1, index[:, None]).squeeze(1)
+        top, index = logits.max(dim=-1)
+        return index, top - logits.logsumexp(dim=-1)
+
+    logits, survival, share, _, ctx, tiles, units = actor._primary_and_values(
+        obs,
+        omit_choices=mode == "compact",
+        only_choices=mode == "draft",
+        all_visible=all_visible,
+        omit_equipment=omit_equipment,
+    )
+    primary, logp = decide(logits)
+    if mode == "draft":
+        empty = torch.zeros_like(primary)
+        return torch.stack((primary, empty, empty), dim=-1), logp, survival, share
+    b_idx = torch.arange(primary.shape[0], device=primary.device)
+    tile_logits, selected, place = actor._placement_logits(obs, ctx, tiles, units, primary, b_idx)
+    tile, lp_tile = decide(tile_logits)
+    empty = torch.zeros_like(primary)
+    equipment_logp = None
+    if omit_equipment:
+        slot = torch.where(place, tile, empty)
+    else:
+        equip_logits, equip = actor._equipment_logits(obs, ctx, units, primary, b_idx)
+        item, lp_item = decide(equip_logits)
+        slot = torch.where(place, tile, torch.where(equip, item, empty))
+        equipment_logp = equip.float() * lp_item
+    direction, lp_dir = decide(actor._dir_logits(ctx, tiles, selected, slot))
+    actions = torch.stack((primary, slot, torch.where(place, direction, empty)), dim=-1)
+    joint = logp + place.float() * (lp_tile + lp_dir)
+    if equipment_logp is not None:
+        joint = joint + equipment_logp
+    if exponential:
+        # The joint expression includes every head (0 * NaN remains NaN).
+        # Check once on device, including invalid unused secondary distributions.
+        torch._assert_async(torch.isfinite(joint).all(), "Non-finite actor likelihood")
+    return actions, joint, survival, share
+
+
 def masked_label_smooth_ce(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -570,9 +789,18 @@ def masked_label_smooth_ce(
 def load_tactical_policy(
     checkpoint_path: Any,
     device: torch.device,
+    *,
+    expected_encoding: str | None = None,
+    allow_missing_encoding: bool = False,
 ) -> StrongholdTacticalPolicy:
     """Reconstruct ``StrongholdTacticalPolicy`` safely across Linux/Windows."""
-    payload = load_checkpoint_payload(checkpoint_path, device)
+    payload = load_checkpoint_payload(checkpoint_path, torch.device("cpu"))
+    if expected_encoding is not None:
+        spec = payload.get("spec") or {}
+        manifest = payload.get("run_manifest") or {}
+        recorded = spec.get("encoding", manifest.get("encoding_fingerprint"))
+        if recorded != expected_encoding and not (allow_missing_encoding and recorded is None):
+            raise ValueError(f"Tactical action/observation fingerprint mismatch: {recorded!r}")
     arch = payload.get("arch_cfg") or {}
     model = StrongholdTacticalPolicy(
         preset=arch.get("preset"),

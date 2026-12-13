@@ -6,8 +6,8 @@
 #
 # Example:
 #   bash scripts/train_b20z_selfplay.sh \
-#     --phase1-root /workspace/wdh_ws/stronghold-runs/20261129-multienv-12h/async-7fbbc3a/b20z \
-#     --run-root /workspace/wdh_ws/stronghold-runs/20261129-selfplay-p2/b20z \
+#     --phase1-root runs/phase1 \
+#     --run-root runs/phase2 \
 #     --preset large_120m --parallel --deadline-hours 12
 
 set -euo pipefail

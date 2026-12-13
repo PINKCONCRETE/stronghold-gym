@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ import pytest
 import torch
 
 from ash_core import tactical_schema as tac
-from ash_rl.live_observation import LivePosition, encode_surrogate, encode_tactical
+from ash_rl.live_observation import VISIBILITY, LivePosition, encode_surrogate, encode_tactical
 from ash_rl.live_state import StrongholdState, hash_entity_id
 from ash_rl.serve_live_bridge import LiveBridgeEngine, LiveNameCatalog, create_bridge_server
 from ash_rl.surrogate import BattleSurrogateNet
@@ -152,6 +153,21 @@ def engine() -> LiveBridgeEngine:
 def port(engine: LiveBridgeEngine) -> Iterator[int]:
     with _serving(engine) as bound_port:
         yield bound_port
+
+
+def test_recorded_harness_hp_dropout_over_http(port: int, caplog: pytest.LogCaptureFixture) -> None:
+    fixture = Path(__file__).parent / "fixtures/harness_ocr_frames.jsonl"
+    requests = [json.loads(line) for line in fixture.read_text().splitlines()]
+    assert [body["state"]["hp"] for body in requests] == [16, 16]
+    with caplog.at_level(logging.INFO, logger="ash_rl.serve_live_bridge"):
+        for body in requests:
+            assert _request(port, "POST", _SELECT, body)[0] == 200
+    events = [json.loads(r.message) for r in caplog.records if r.name == "ash_rl.serve_live_bridge"]
+    assert len(events) == 2
+    first, second = [set(event["ocr_missing_fields"]) for event in events]
+    assert "hp" not in first and second == first | {"hp"}
+    assert second <= VISIBILITY["fields"].keys()
+    assert all("hp" not in event["missing_wire_fields"] for event in events)
 
 
 def test_v3_catalog(engine: LiveBridgeEngine) -> None:

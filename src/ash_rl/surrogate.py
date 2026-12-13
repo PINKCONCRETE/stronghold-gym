@@ -35,6 +35,7 @@ from numpy.typing import NDArray
 from torch.nn.parallel import DistributedDataParallel
 
 from ash_core.actions import ENTITY_VOCAB_SIZE
+from ash_core.shard_metadata import SURROGATE_ENCODING, check_shard_encoding
 from ash_core.surrogate_schema import (
     PERTURB_NAMES,
     SURROGATE_BIN_BYTES,
@@ -348,6 +349,7 @@ class SurrogateTrainConfig:
     resume_from: Path | None = None
     seed: int = 42
     device: str = "auto"
+    allow_legacy_encoding: bool = False
 
 
 @dataclass(frozen=True)
@@ -384,13 +386,14 @@ class SurrogateTrainSummary:
 
 
 def _load_surrogate_shards(
-    data_dirs: tuple[Path, ...],
+    data_dirs: tuple[Path, ...], *, allow_legacy: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.int32]]:
     obs_list: list[NDArray[np.uint8]] = []
     tgt_list: list[NDArray[np.float32]] = []
     meta_list: list[NDArray[np.int32]] = []
     pair_offset = 0
     for d in data_dirs:
+        check_shard_encoding(d, SURROGATE_ENCODING, allow_legacy=allow_legacy)
         obs_p = d / "obs_bin.u8"
         tgt_p = d / "targets.f32"
         meta_p = d / "meta.i32"
@@ -746,7 +749,9 @@ def train_battle_surrogate(cfg: SurrogateTrainConfig) -> SurrogateTrainSummary:
         torch.set_float32_matmul_precision("high")
 
     bf16_active = bool(cfg.use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
-    obs_raw, targets, meta = _load_surrogate_shards(cfg.data_dirs)
+    obs_raw, targets, meta = _load_surrogate_shards(
+        cfg.data_dirs, allow_legacy=cfg.allow_legacy_encoding
+    )
     tr_idx, val_idx = _paired_group_split(meta[:, 3], cfg.val_frac, cfg.seed)
 
     if cfg.resume_from is not None and cfg.resume_from.exists():
@@ -968,6 +973,7 @@ def main_surrogate_train(argv: list[str] | None = None) -> None:
         prog="ash-surrogate-train",
         description="Pure-GPU DDP trainer for the Neural Battle Surrogate (v4).",
     )
+    parser.add_argument("--allow-legacy-encoding", action="store_true")
     parser.add_argument("--data-dir", type=Path, nargs="+", required=True)
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument(
@@ -989,6 +995,7 @@ def main_surrogate_train(argv: list[str] | None = None) -> None:
     summary = train_battle_surrogate(
         SurrogateTrainConfig(
             data_dirs=tuple(args.data_dir),
+            allow_legacy_encoding=args.allow_legacy_encoding,
             checkpoint_dir=args.checkpoint_dir,
             preset=args.preset,
             epochs=args.epochs,

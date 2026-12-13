@@ -9,7 +9,7 @@
 #   bash scripts/train_b20z_bc_ppo.sh \
 #     --preset large_120m --visibility both --parallel \
 #     --bc-samples 300000 --bc-epochs 12 --timesteps 4500000 \
-#     --run-root /workspace/wdh_ws/stronghold-runs/20261129-v3-bc-ppo/b20z
+#     --run-root runs/phase2
 
 set -euo pipefail
 

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ash_core import tactical_schema as tac
 from ash_core.schema import RoundOutcome
+from ash_core.shard_metadata import CONTENT_IDS, TACTICAL_ENCODING
 from ash_rl.live_observation import Action, LivePosition, Move, encode_tactical
 from ash_rl.live_state import LiveNameCatalog, StrongholdState, Unit
 from ash_rl.serve_live_bridge import LiveBridgeEngine
@@ -225,6 +226,7 @@ def export_bc_shard(
         with (
             (stage / "obs_bin.u8").open("wb") as obs,
             (stage / "actions.i64").open("wb") as acts,
+            (stage / "rows.jsonl").open("w", encoding="utf-8") as rows,
             (stage / "ret_coop.f32").open("wb") as coop,
             (stage / "ret_comp.f32").open("wb") as comp,
         ):
@@ -253,13 +255,17 @@ def export_bc_shard(
                 acts.write(struct.pack("<3q", *factors))
                 coop.write(struct.pack("<f", frame.value_coop))
                 comp.write(struct.pack("<f", frame.value_comp))
+                # Untagged legacy captures share one conservative group across shards.
+                match = frame.match_id or "official_ocr:unidentified"
+                rows.write(json.dumps({"match_id": match, "source": "official_ocr"}) + "\n")
                 counts["total_samples"] += 1
                 p = factors[0]
                 counts["place_samples"] += tac.is_place_primary(p)
                 counts["equip_samples"] += tac.is_equip_primary(p)
                 counts["ready_samples"] += action.kind == "start_battle"
         meta = {
-            "schema_version": "tactical_v4_1",
+            "content_ids": [[catalog.ir.game_version, CONTENT_IDS[catalog.ir.game_version]]],
+            "schema_version": TACTICAL_ENCODING,
             "tactical_bin_bytes": tac.TACTICAL_BIN_BYTES,
             "source": "live_replay",
             "total_samples": counts["total_samples"],
@@ -269,7 +275,8 @@ def export_bc_shard(
         }
         (stage / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         out_dir.mkdir(exist_ok=True)
-        for name in ("obs_bin.u8", "actions.i64", "ret_coop.f32", "ret_comp.f32", "meta.json"):
+        for name in ("obs_bin.u8", "actions.i64", "ret_coop.f32", "ret_comp.f32",
+                     "rows.jsonl", "meta.json"):
             (stage / name).replace(out_dir / name)
     return meta
 
