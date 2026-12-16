@@ -146,3 +146,21 @@ def test_active_layer_counts(tmp_path):
         path.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(ValueError):
             read_events(path, START)
+
+
+def test_published_pins_and_legacy_contract():
+    from ash_rl.competitive_rollout import pinned_competitive_mode
+    from suites import LEGACY_PINS
+
+    raw = (WEB / "board.js").read_text(encoding="utf-8").strip()
+    data = json.loads(raw.removeprefix("window.BENCH = ").removesuffix(";"))
+    assert (data["rules"], data["encoding"]) == pinned_competitive_mode()[1:]
+    assert tuple(data["legacyPins"]) == LEGACY_PINS
+
+
+def test_accelerated_stage_log_matches_reference():
+    with instrumented("reference") as reference:
+        original = play(reference, START, ["center"] * 4)
+    with instrumented("fast") as accelerated:
+        actual = play(accelerated, START, actions=original["actions"])
+    assert original == actual

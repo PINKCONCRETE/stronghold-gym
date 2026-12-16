@@ -10,6 +10,8 @@ if (output && path.basename(worker) === 'tactical_bridge.mjs') {
   const root = path.resolve(path.dirname(worker), '../../..');
   const file = path.join(root, 'third_party/stronghold-protocol/server/match/Match.js');
   const { Match } = await import(pathToFileURL(file));
+  // Preserve the original published reward feature for both evaluation and replay.
+  Object.defineProperty(Match.prototype, Symbol.for('ash.arena.s01'), { value: true });
   const record = (match, values) => fs.appendFileSync(output, JSON.stringify({
     seed: match.seed, round: match.round, ...values
   })+'\n');

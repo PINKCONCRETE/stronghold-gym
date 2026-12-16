@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -39,6 +39,7 @@ from ash_sim.native_opening import (
     OpeningFieldPool,
     PreparationPool,
 )
+from ash_sim.referees import installed_protocol, solo_twenty
 
 
 def tactical_mode(mode: ModeConfig) -> ModeConfig:
@@ -62,6 +63,9 @@ class TacticalBackend(Protocol):
     def close(self) -> None: ...
 
 
+ExactRuntime = Literal["fast", "reference"]
+
+
 class TacticalNodeBackend:
     """Dedicated Node.js IPC client for ``tactical_bridge.mjs`` (v4 zero-crutch)."""
 
@@ -74,11 +78,30 @@ class TacticalNodeBackend:
         command_actions: bool = False,
         omit_renderer: bool = False,
         parallel_fields: int = 0,
+        runtime: ExactRuntime | None = None,
+        protocol_root: Path | None = None,
+        arena_events: Path | None = None,
     ) -> None:
         self._node_bin = node_bin or shutil.which("node") or "node"
         self._game_version = game_version
+        self._solo_twenty = False
         self._match_library = match_library
         self._command_actions = command_actions
+        if runtime not in (None, "fast", "reference"):
+            raise ValueError("Expected fast or reference runtime")
+        if runtime is None and protocol_root is not None:
+            raise ValueError("protocol_root requires a verified runtime")
+        if runtime is not None and (match_library or game_version != DEFAULT_GAME_VERSION):
+            raise ValueError("A verified runtime requires the supported exact Node engine")
+        if runtime == "reference" and (omit_renderer or parallel_fields):
+            raise ValueError("Reference must run without acceleration")
+        self._runtime = runtime
+        self._protocol_root = protocol_root
+        if arena_events is not None and (runtime is None or command_actions):
+            raise ValueError("S01 requires a verified four-seat runtime without command macros")
+        self._arena_events = arena_events
+        self.work_report: Path | None = None
+        self.runtime_info: dict[str, Any] = {}
         if parallel_fields is True:
             parallel_fields = 2
         if parallel_fields not in (0, 2, 4):
@@ -98,6 +121,26 @@ class TacticalNodeBackend:
         env = os.environ.copy()
         env["ASH_GAME_VERSION"] = self._game_version
         command = [self._node_bin]
+        if self._runtime is not None:
+            root = installed_protocol(self._solo_twenty, self._protocol_root)
+            env.pop("ASH_EXPECTED_PIN", None)
+            if self._solo_twenty and self._protocol_root is None:
+                env["ASH_EXPECTED_PIN"] = "8772b8fc"
+            env.pop("ASH_MATCH_LIBRARY", None)
+            env.pop("NODE_OPTIONS", None)
+            env.pop("OPEN32_EVENTS", None)
+            if self._arena_events is not None:
+                env["OPEN32_EVENTS"] = str(self._arena_events.resolve())
+                env["ASH_EXPECTED_PIN"] = "f25db976"
+            env.pop("ASH_WORK_REPORT", None)
+            if self.work_report is not None:
+                env["ASH_WORK_REPORT"] = str(self.work_report.resolve())
+            env["ASH_AI_RUNTIME"] = self._runtime
+            env["ASH_PROTOCOL_ROOT"] = str(root.resolve())
+            env["ASH_EXACT_FIELD_THREADS"] = str(self._parallel_fields)
+        if self._runtime is None and self._solo_twenty:
+            env["ASH_SOLO_PROTOCOL_ROOT"] = str(installed_protocol(True))
+            command.append("--import=" + self._script.with_name("solo_rules.mjs").as_uri())
         if self._command_actions:
             command += ["--import", self._script.with_name("command_loader.mjs").as_uri()]
         if self._match_library is not None:
@@ -105,7 +148,9 @@ class TacticalNodeBackend:
                 raise ValueError("Native match requires the frozen default game version")
             env["ASH_MATCH_LIBRARY"] = str(self._match_library.resolve(strict=True))
             command += ["--import", self._script.with_name("native_match.mjs").as_uri()]
-        if self._parallel_fields:
+        if self._runtime is not None:
+            command.append("--import=" + self._script.with_name("ai_runtime.mjs").as_uri())
+        elif self._parallel_fields:
             # The independent normal-field worker also inherits this environment.
             env.pop("ASH_MATCH_LIBRARY", None)
             env["ASH_EXACT_FIELD_THREADS"] = str(self._parallel_fields)
@@ -121,6 +166,14 @@ class TacticalNodeBackend:
             bufsize=65536,
             env=env,
         )
+        if self._runtime is not None:
+            try:
+                self.runtime_info = self._read_header(self._proc)
+                if self.runtime_info.get("profile") != self._runtime:
+                    raise TacticalWorkerDisconnectedError("Invalid simulator handshake")
+            except Exception:
+                self.close()
+                raise
         return self._proc
 
     @staticmethod
@@ -138,31 +191,40 @@ class TacticalNodeBackend:
             got = end
         return buf
 
+    @staticmethod
+    def _read_header(proc: subprocess.Popen[bytes]) -> dict[str, Any]:
+        assert proc.stdout is not None
+        raw_line = proc.stdout.readline()
+        if not raw_line:
+            stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            raise TacticalWorkerDisconnectedError(
+                f"Tactical Node worker exited unexpectedly. stderr={stderr.strip()}"
+            )
+        resp: dict[str, Any] = json.loads(raw_line)
+        if "error" in resp:
+            raise RuntimeError(f"Tactical Node worker error: {resp['error']}")
+        return resp
+
     def rpc_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
         # Upstream binds kits and sim data at import time, once per Node process.
         game_version = payload.get("mode", {}).get("game_version", self._game_version)
-        if game_version != self._game_version:
+        if self._runtime is not None and (
+            game_version != DEFAULT_GAME_VERSION
+            or (payload.get("cmd") == "reset" and not payload.get("exact_engine"))
+        ):
+            raise ValueError("Verified runtimes require a supported exact match")
+        solo = solo_twenty(payload["mode"]) if "mode" in payload else self._solo_twenty
+        if game_version != self._game_version or solo != self._solo_twenty:
             self.close()
             self._game_version = game_version
+            self._solo_twenty = solo
         proc = self._ensure_started(continuing_match=payload.get("cmd") == "step")
         assert proc.stdin is not None
         assert proc.stdout is not None
         encoded = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
         proc.stdin.write(encoded)
         proc.stdin.flush()
-        raw_line = proc.stdout.readline()
-        if not raw_line:
-            stderr_text = (
-                proc.stderr.read().decode("utf-8", errors="replace")
-                if proc.stderr is not None
-                else ""
-            )
-            msg = f"Tactical Node worker exited unexpectedly. stderr={stderr_text.strip()}"
-            raise TacticalWorkerDisconnectedError(msg)
-        resp: dict[str, Any] = json.loads(raw_line)
-        if "error" in resp:
-            msg = f"Tactical Node worker error: {resp['error']}"
-            raise RuntimeError(msg)
+        resp = self._read_header(proc)
         bin_bytes = resp.get("bin_obs_bytes")
         if bin_bytes is not None and int(bin_bytes) > 0:
             resp["obs_bin"] = self._read_exact(proc.stdout, int(bin_bytes))  # type: ignore[arg-type]
@@ -180,6 +242,12 @@ class TacticalNodeBackend:
         if self._proc.poll() is None:
             self._proc.kill()
             self._proc.wait(timeout=3.0)
+        for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+            if pipe is not None:
+                # On Windows, closing buffered stdin can retry a failed flush
+                # after the child has exited. Preserve the original worker error.
+                with contextlib.suppress(OSError):
+                    pipe.close()
         self._proc = None
 
 
@@ -294,7 +362,16 @@ class StrongholdTacticalEnv:
         command_actions: bool = False,
         native_opening: bool = False,
         native_field_pool: OpeningFieldPool | None = None,
+        runtime: ExactRuntime | None = None,
+        protocol_root: Path | None = None,
+        arena_events: Path | None = None,
     ) -> None:
+        if runtime is not None:
+            exact_engine = True
+            if native_opening:
+                raise ValueError("Verified runtime requires the exact Node engine")
+        elif protocol_root is not None:
+            raise ValueError("protocol_root requires a verified runtime")
         if native_field_pool is not None and not native_opening:
             raise ValueError("native_field_pool requires native_opening=True")
         self._mode = tactical_mode(mode or ModeConfig())
@@ -303,6 +380,10 @@ class StrongholdTacticalEnv:
         ):
             raise ValueError("Omitting rendering requires the frozen exact Node backend")
         self._seats = tuple(controlled_seats)
+        if arena_events is not None and (
+            runtime is None or self._seats != (0, 1, 2, 3) or not wait_full_match
+        ):
+            raise ValueError("S01 requires four controlled seats and complete matches")
         self._surrogate_server = surrogate_server
         self._surrogate_prob = surrogate_prob if surrogate_server is not None else 0.0
         self._collect_audit = bool(collect_audit or audit_buffer is not None)
@@ -332,7 +413,17 @@ class StrongholdTacticalEnv:
                 command_actions=command_actions,
                 omit_renderer=omit_renderer,
                 parallel_fields=parallel_fields,
+                runtime=runtime,
+                protocol_root=protocol_root,
+                arena_events=arena_events,
             )
+
+    @property
+    def runtime_info(self) -> dict[str, Any]:
+        """Verified protocol and runtime details, available after first reset."""
+        if isinstance(self._backend, TacticalNodeBackend):
+            return dict(self._backend.runtime_info)
+        return {}
 
     def reset(self, seed: int = 0) -> tuple[NDArray[np.uint8], int, dict[str, Any]]:
         mode_dict = self._mode.model_dump()

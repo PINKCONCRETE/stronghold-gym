@@ -23,6 +23,7 @@ from ash_core.config import (
     TeammateVisibility,
     TickRateConfig,
 )
+from ash_sim.referees import protocol_directory, solo_twenty
 
 COHORTS = ("single-seat", "four-seat", "endgame")
 MIN_PAIRS = 20
@@ -31,19 +32,29 @@ MIN_PAIRS = 20
 def rule_fingerprint(mode: ModeConfig) -> str:
     """Hash actual vendored rules, data, worker observation/action logic and resolved settings."""
     src = Path(__file__).resolve().parents[1]
-    root = src.parent
-    engine = root / "third_party/stronghold-protocol"
-    files = [
+    engine = protocol_directory(solo_twenty(mode.model_dump()))
+    local = [
         src / "ash_core/tactical_visibility.json",
+        *src.joinpath("ash_sim/node_worker").glob("tactical_*.mjs"),
+    ]
+    rules = [
         *engine.joinpath("server").rglob("*.js"),
         *engine.joinpath("shared").rglob("*.js"),
         *engine.joinpath("data").rglob("*.json"),
-        *src.joinpath("ash_sim/node_worker").glob("tactical_*.mjs"),
     ]
+    if not (engine / "server/match/Match.js").is_file():
+        raise FileNotFoundError(f"Missing Stronghold-Protocol at {engine}")
+    # A wheel keeps its referee outside site-packages. Preserve canonical
+    # relative names so a change of installation directory never changes a pin.
+    files = [("src/" + path.relative_to(src).as_posix(), path) for path in local]
+    files.extend(
+        ("third_party/stronghold-protocol/" + path.relative_to(engine).as_posix(), path)
+        for path in rules
+    )
     config = [mode.model_dump(mode="json"), mode.resolved_loadout(), mode.resolved_diy()]
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
-    for path in sorted(files, key=lambda p: p.as_posix()):
-        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+    for relative, path in sorted(files):
+        digest.update(relative.encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
     return digest.hexdigest()
 

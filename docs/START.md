@@ -4,7 +4,9 @@
 
 ## 快速开始
 
-准备 Git、Node.js 22 或更高版本和 [uv](https://docs.astral.sh/uv/)。以下是 CPU 路线。使用递归克隆，GitHub 自动生成的源码压缩包不含规则子模块。
+只接入策略时可从 [Gymnasium 快速接入](ai-gym.md) 开始。下文介绍四席榜单和训练工具。
+
+准备 Git、Node.js 22.15 或更高版本和 [uv](https://docs.astral.sh/uv/)。以下是 CPU 路线。使用递归克隆，GitHub 自动生成的源码压缩包不含规则子模块。
 
 ```sh
 git clone --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git
@@ -43,7 +45,7 @@ uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1
 
 ## 研究与开发
 
-- **裁判和加速**　完整对局按 [Stronghold-Protocol 固定提交](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) 结算。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
+- **裁判和加速**　单人 20 难和四席第一季分别使用 8772b8fc 与 f25db976，详见[裁判配置](ai-gym.md#高保真模拟)。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
 - **模块分工**　`ash_core` 定义状态和动作，`ash_data` 处理版本数据，`ash_sim` 提供仿真环境，`ash_rl` 实现策略、训练与评测。实机接入由独立项目 `arknights-harness` 维护。
 
 <details>
@@ -83,7 +85,7 @@ uv run --no-sync python -m pytest -ra arena/test_open32.py
 
 ## 致谢与来源
 
-- [sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) 及贡献者提供核心规则引擎、战斗模拟、内置 Bot 和数据工具。项目通过固定子模块使用这套裁判。
+- [sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) 及贡献者提供核心规则引擎、战斗模拟、内置 Bot 和数据工具。项目通过两个固定子模块使用这套裁判。
 - [Stardust-minus/Stronghold-RL](https://github.com/Stardust-minus/Stronghold-RL) 启发了 Node 与 Python 的通信、实体建模与布阵打分。
 - [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)、[ArknightsAssets/ArknightsGamedata](https://github.com/ArknightsAssets/ArknightsGamedata)、PRTS Wiki、黑蓑影卫攻略组和社区实测贡献者为版本更新和机制核对提供参考。
 - [arknights-stronghold-ai](https://github.com/bluenight258/arknights-stronghold-ai) 提供了同方向的研究参考。[RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo) 启发了单项任务展示与提交协议。本榜使用本项目生成的离线对局记录。

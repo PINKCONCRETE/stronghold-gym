@@ -971,6 +971,8 @@ def evaluate_tactical_policy_real(
         band_explore_prob=0.0,
         wait_full_match=True,
         exact_engine=True,
+        runtime="fast" if game_version == DEFAULT_GAME_VERSION else None,
+        parallel_fields=2 if game_version == DEFAULT_GAME_VERSION else 0,
         start_round=start_round,
     )
     fingerprint = rule_fingerprint(mode)

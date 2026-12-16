@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import runpy
 import tempfile
 from contextlib import closing, contextmanager
@@ -12,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from panel import SEATS, decide
-from suites import BONDS, OFFICIAL, PANELS, PROTOCOL
+from suites import BONDS, LEGACY_PINS, OFFICIAL, PANELS, PROTOCOL
 from verify import check, unique
 
 from ash_core import tactical_schema as tac
@@ -27,29 +26,22 @@ LIMIT = 4096 * SEATS
 
 
 @contextmanager
-def instrumented():
+def instrumented(profile="fast"):
     """Read the worker's phase counters without adding observations to the policy input."""
     mode, rules, encoding = pinned_competitive_mode()
     with tempfile.TemporaryDirectory(prefix="open32-") as folder:
         events = Path(folder) / "phases.jsonl"
-        original = {k: os.environ.get(k) for k in ("OPEN32_EVENTS", "NODE_OPTIONS")}
-        try:
-            os.environ["OPEN32_EVENTS"] = str(events)
-            options = (original["NODE_OPTIONS"] or "").split()
-            options.append("--import=" + (PATH / "observe.mjs").as_uri())
-            os.environ["NODE_OPTIONS"] = " ".join(options)
-            with closing(
-                StrongholdTacticalEnv(
-                    mode, controlled_seats=ALL, exact_engine=True, wait_full_match=True
-                )
-            ) as env:
-                yield env, events, rules, encoding
-        finally:
-            for k, v in original.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+        with closing(
+            StrongholdTacticalEnv(
+                mode,
+                controlled_seats=ALL,
+                wait_full_match=True,
+                runtime=profile,
+                parallel_fields=2 if profile == "fast" else 0,
+                arena_events=events,
+            )
+        ) as env:
+            yield env, events, rules, encoding
 
 
 def make_seat(policy):
@@ -172,9 +164,12 @@ def read_lines(stream, size):
     return rows
 
 
-def verify(path):
+def verify(path, profile="fast"):
     rows = read(path)
-    with instrumented() as runtime:
+    with instrumented(profile) as runtime:
+        pins = {(r["rules"], r["encoding"]) for r in rows.values()}
+        current = runtime[2:]
+        check(pins == {current} or pins == {LEGACY_PINS}, "Unknown or mixed rule pins")
         for seed, record in sorted(rows.items()):
             result = play(runtime, seed, actions=record["actions"], protocol=record["protocol"])
             # Older Open 32 logs predate per-bond counters. Compare their original fields.
@@ -182,9 +177,15 @@ def verify(path):
                 for actual, claimed in zip(result["phases"], record["phases"], strict=True):
                     if "byBond" not in claimed:
                         actual.pop("byBond", None)
+
+            # The exact pair was checked once for the whole panel above.
+            # Never rewrite either the historical or the measured fingerprints.
+            def payload(row):
+                game = {k: v for k, v in row.items() if k not in ("rules", "encoding")}
+                return json.dumps(game, sort_keys=True, allow_nan=False)
+
             check(
-                json.dumps(result, sort_keys=True, allow_nan=False)
-                == json.dumps(record, sort_keys=True, allow_nan=False),
+                payload(result) == payload(record),
                 f"{seed}: receipt mismatch",
             )
             print(seed, "verified", flush=True)
@@ -201,13 +202,14 @@ def main():
         choices=("quick", "official"),
         help="quick: Open 32 (default), official: Frozen 256 S01",
     )
+    p.add_argument("--runtime", choices=("fast", "reference"), default="fast")
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--out", type=Path)
     args = p.parse_args()
     if args.verify:
         if args.smoke or args.out or args.panel:
             p.error("Use --verify by itself")
-        rows = verify(args.verify)
+        rows = verify(args.verify, args.runtime)
         print(f"Verified {len(rows)} complete teams, {sum(r['victory'] for r in rows)} wins")
         return
     if not args.out:
@@ -216,7 +218,10 @@ def main():
     protocol = OFFICIAL if args.panel == "official" else PROTOCOL
     seeds = PANELS[protocol]
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    with instrumented() as runtime, args.out.open("x", encoding="utf-8", newline="\n") as f:
+    with (
+        instrumented(args.runtime) as runtime,
+        args.out.open("x", encoding="utf-8", newline="\n") as f,
+    ):
         for seed in seeds[:1] if args.smoke else seeds:
             result = play(runtime, seed, lineup, protocol=protocol)
             print(json.dumps(result, separators=(",", ":"), allow_nan=False), file=f, flush=True)

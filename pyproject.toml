@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stronghold-gym"
-version = "0.2.0rc2"
+version = "0.2.0rc3"
 description = "Data-driven pipeline, deterministic simulator, and multi-agent RL environment for Arknights Stronghold Protocol: Regulation."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -56,6 +56,7 @@ dev = [
 [project.scripts]
 ash-data = "ash_data.cli:main"
 ash-check-compute = "ash_rl.diagnostics:main"
+ash-gym-check = "ash_sim.ai_check:main"
 ash-train = "ash_rl.train:main_train"
 ash-bc-collect = "ash_rl.bc_collect:main_bc_collect"
 ash-bc = "ash_rl.bc:main_bc"
@@ -103,5 +104,4 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
 addopts = "-q --strict-markers"

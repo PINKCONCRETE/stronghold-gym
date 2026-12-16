@@ -18,6 +18,7 @@
 
 import { createHash } from 'node:crypto';
 import readline from 'node:readline';
+import { resolveReadyChoices } from './tactical_ready.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -613,20 +614,7 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
   }
   if (primary === READY) {
     // ZERO bot.js arrange() / equipItems() crutch! Only clear mandatory open popups & overflow stash.
-    let guard = 0;
-    while (guard++ < 8 && !ps.ready) {
-      const cur = ps.privateView();
-      if (cur.personalChoice) {
-        match.handle(pid, { t: 'g.choice', idx: 0, choiceId: cur.personalChoice.id });
-      } else if (cur.commandDraft) {
-        match.handle(pid, { t: 'g.commandChoice', choiceId: cur.commandDraft.id, idx: 0 });
-      } else if (cur.shop?.rewardOffer?.slots?.some((s) => s && !s.sold)) {
-        const idx = cur.shop.rewardOffer.slots.findIndex((s) => s && !s.sold);
-        match.handle(pid, { t: 'g.reward', idx });
-      } else {
-        break;
-      }
-    }
+    resolveReadyChoices(match, ps);
     if (ps.tempBlocksReady) {
       ps.resolveTemp();
     }
@@ -1045,6 +1033,8 @@ function decisionState() {
     value instanceof Map || value instanceof Set ? [...value] : value);
   return {
     digest: createHash('sha256').update(encoded).digest('hex'), own, settlement: lastSettlement,
+    mode_id: match.gd.modeId,
+    enemy_scales: Array.from({length: 15}, (_, n) => match.gd.enemyScale(n + 1)),
     stats: match.order.map(ps => ({ seat: ps.seat, lp: ps.lp, ...ps.stats })),
   };
 }

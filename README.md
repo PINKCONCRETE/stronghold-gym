@@ -14,7 +14,11 @@
 
 ---
 
-**Stronghold Gym** 提供离线训练环境和四席评测工具。在 Python 里写一个决策函数，四个席位各自读取观测，打完一局。评测器保存每一步动作，用同一版裁判就能重放。
+**Stronghold Gym** 为《明日方舟》卫戍协议提供高保真 Gymnasium 环境。用 Python 写一个决策函数，就能跑单人规程 20 或四席终极模拟。训练、评测和回放共用固定版本的上游裁判。
+
+**单核 R13 战场吞吐达到第一季原版裁判的 4.98 倍。** Rust 在 4 个战场共 25,842 个 tick 上逐帧核对通过。完整对局使用加速的 Node 裁判，单核实测 100 局节省 44 秒。
+
+[接入自己的 AI](docs/ai-gym.md)　·　[高保真模拟](docs/ai-gym.md#高保真模拟)　·　[实测数据](docs/ai-gym.md#实测数据)
 
 ### 四席评测
 
@@ -40,23 +44,21 @@ uv run --no-sync python arena/team.py --policy custom --smoke --out runs/first.j
 
 [运行正式组与复验](arena/README.md)　·　[训练与回放](docs/START.md#训练一局并复放)　·　[提交记录](https://github.com/PINKCONCRETE/stronghold-gym/issues/new?template=benchmark.yml)
 
-### 战斗模拟性能
-
-第 13 回合高密度战斗，同一战场，4 线程并行。
-
-| 实现 | 场 / 秒 | 相对吞吐 |
-| --- | ---: | ---: |
-| [sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/2d5f166aa2a4bdd10f62f27d9a6ad7c91f196096) · Node.js | 6.61 | 1.00× |
-| Stronghold Gym · Rust | **31.48** | **4.76×** |
-
-i7-13650HX，12 轮交错计时，取批耗时中位数。每场核对终局步数、随机数状态和结算结果。[逐批计时与复测方法](docs/BATTLE_BENCHMARK.md)　·　[模拟覆盖范围](research/v7/COVERAGE.md)
-
 ### 单步实验
 
 [在线对比 22 个候选动作](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)，覆盖朝向、升本、联防和装备四个局面。每个动作都附有复验命令。
 
+### 战斗模拟性能
+
+| R13 战场 | 上游 Node.js | Gym Rust | 吞吐倍率 |
+| --- | ---: | ---: | ---: |
+| [单核混合组 · 第一季裁判 f25db976](docs/ai-gym.md#单核战斗) | 14,657 tick/s | 73,045 tick/s | **4.98×** |
+| [4 线程高密度 · 上游 2d5f166a](docs/BATTLE_BENCHMARK.md) | 6.61 场/s | 31.48 场/s | **4.76×** |
+
+两组均从建场计时到结算，使用相同的战场初值与线程预算，核对终止 tick、随机数终态与结算结果。[整体对局性能](docs/ai-gym.md#整局运行)　·　[模拟覆盖范围](research/v7/COVERAGE.md)
+
 ---
 
-完整对局使用 [Stronghold-Protocol](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) 裁判。[致谢与来源](docs/START.md#致谢与来源)　·　[贡献指南](CONTRIBUTING.md)
+[上游裁判与单人、四席版本](docs/ai-gym.md#高保真模拟)　·　[致谢与来源](docs/START.md#致谢与来源)　·　[贡献指南](CONTRIBUTING.md)
 
 [GPL-3.0-or-later](LICENSE)　·　非官方同人研究项目，游戏相关权利归原权利人所有。[第三方声明](THIRD_PARTY_NOTICES.md)

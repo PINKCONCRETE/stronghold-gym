@@ -162,8 +162,11 @@ function layersOf(boss,strict){
 }
 function summarize(records,spec){
   const n=spec.seeds.length,totals=[0,0,0],rates=[[],[],[],[]],times=[],hidden=[],layers=[];
+  const first = records[0];
+  if(!first || ![[data.rules, data.encoding], data.legacyPins].some(pair =>
+    pair && first.rules===pair[0] && first.encoding===pair[1])) throw Error();
   records.forEach((x,i)=>{
-    if(x.protocol!==spec.protocol||x.seed!==spec.seeds[i]||x.rules!==data.rules||x.encoding!==data.encoding
+    if(x.protocol!==spec.protocol||x.seed!==spec.seeds[i]||x.rules!==first.rules||x.encoding!==first.encoding
       ||JSON.stringify(x.controlled_seats)!=="[0,1,2,3]"||typeof x.victory!=="boolean"
       ||!Array.isArray(x.seats)||x.seats.length!==4||!x.seats.every(s=>typeof s.alive==="boolean"&&number(s.damage))
       ||!Array.isArray(x.actions)||!x.actions.length||x.actions.length>16384
