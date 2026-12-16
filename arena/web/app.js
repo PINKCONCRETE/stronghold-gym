@@ -1,7 +1,7 @@
 "use strict";
 (() => {
 const $ = id => document.getElementById(id);
-const data = window.BENCH, size = data.size;
+const data = window.BENCH;
 const fmt = (x, digits = 1) => x.toLocaleString("en-US", { maximumFractionDigits: digits });
 const pct = n => (n * 100).toFixed(2) + "%";
 const num = n => String(n).padStart(2, "0");
@@ -10,8 +10,8 @@ const pressed = bool => `aria-pressed="${bool}"`;
 const unitName = i => String.fromCharCode(i + 65);
 const number = (n, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 const quick = "uv run --no-sync ";
-const verify = quick + "python arena/verify.py ";
-const run = quick + "python arena/panel.py --policy custom ";
+const verify = quick + "python arena/team.py --verify ";
+const run = quick + "python arena/team.py --policy custom ";
 const commands = {
   setup: [
     "git clone --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git",
@@ -98,145 +98,185 @@ function diagram(id, t, selected, direction = null, gone = -1) {
   $(id).innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 348" role="img" aria-label="${esc(label)}">${defs}${ground}${tokens}</svg>`;
 }
 diagram("banner", data.tasks.r14_equip, 7);
-
-// One displayed contribution per trial, including zero-contribution eliminations.
-function contribution(g) { return g.boss && g.alive && g.total ? g.damage/g.total : 0; }
-function summarize(e) {
-  const mean = fn => e.games.reduce((s,g) => s+Number(fn(g)),0) / size;
-  return {...e, alive:mean(g=>g.alive), share:mean(contribution), win:mean(g=>g.win)};
-}
-function wilson(p) {
-  const z=1.96, denom=1+z*z/size, mid=(p+z*z/(2*size))/denom;
-  const rad=z*Math.sqrt((p*(1-p)+z*z/(4*size))/size)/denom;
-  return pct(Math.max(0,mid-rad))+" – "+pct(Math.min(1,mid+rad));
-}
 const glyph = id => {
   const path = {scan:"M3 5h18M3 12h12M3 19h7",center:"M12 2v20M2 12h20M6 6h12v12H6z",tiny:"M3 15l5-7 5 9 7-13M3 20h18",local:"M4 4h16v16H4zM8 12h8M12 8v8"}[id];
   return `<span class="glyph ${id}"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="${path}"/></svg></span>`;
 };
-const truth = data.entries.map(summarize);
-let local = null, selected = null, index = 0;
-const results = () => local ? [...truth,local] : truth;
-const label = g => `种子 ${g.seed}，座位 ${g.seat+1}，个人${g.alive?"存活":"淘汰"}，团队${g.win?"通关":"未通关"}，Boss 占比 ${pct(contribution(g))}`;
-const bits = (e, big) => e.games.map((g,i) => `<button data-i="${i}" class="${g.alive?'yes ':''}${g.win?'win ':''}${big && i===index?'active':''}" title="${label(g)}" aria-label="${label(g)}" ${big?pressed(i===index):'tabindex="-1"'}>${big ? num(i+1) : ""}</button>`).join("");
-const n = truth.length;
-$("summary").textContent = `${n} 条基线 · ${size*n} 局已复验 · 四席轮换`;
-$("panelinfo").textContent = `公开种子 ${data.start} 至 ${data.start+size-1}，每个种子只跑一局，按顺序轮换 1 至 4 号座位。文件中座位从 0 编号。`;
-$("hash").textContent = "rules "+data.rules+"  /  encoding "+data.encoding;
-function ranking() {
-  const order = $("sort").value;
-  document.querySelectorAll("[data-k]").forEach(th => {
-    th.classList.toggle("lit",th.dataset.k===order);
-    th.setAttribute("aria-sort",th.dataset.k===order ? "descending":"none");
-  });
-  const sorted = [...truth].sort((a,b) => b[order]-a[order]);
-  if(local) sorted.push(local);
-  $("rankingRows").innerHTML = sorted.map(e => {
-    const rank = e.id==="local"?0:sorted.findIndex(t => t[order]===e[order])+1;
-    const cols = ["alive","share","win"].map(k => {
-      const text = k==="share"?"全局平均":Math.round(e[k]*size)+" / "+size+" 局";
-      return `<td class="metric ${order===k?'lit':''}" title="${text}">${pct(e[k])}<span class="bar"><b style="width:${e[k]*100}%"></b></span></td>`;
-    }).join("");
-    return `<tr data-id="${e.id}" class="${rank===1?'first ':''}${e.id===selected?'on':''}">
-      <td class="rank">${rank?num(rank):"—"}</td>
-      <td><button class="policy" aria-controls="details" aria-expanded="${e.id===selected}">${glyph(e.id)}<span>${esc(e.name)}<small>${esc(e.kind)}</small></span></button></td>
-      ${cols}<td><div class="strip">${bits(e,false)}</div></td></tr>`;
-  }).join("");
-  showDetails();
-}
-$("sort").onchange = ranking;
-$("rankingRows").onclick = ev => {
-  const row=ev.target.closest("tr");
-  if(!row) return;
-  const cell=ev.target.closest("[data-i]"), key=row.dataset.id;
-  if(cell) index=Number(cell.dataset.i);
-  else if(selected!==key) index=Math.max(0,results().find(e=>e.id===key).games.findIndex(g=>g.win || g.alive));
-  selected = !cell && selected===key ? null : key;
-  ranking();
-  if(ev.detail===0) $("rankingRows").querySelector('[data-id="'+key+'"] .policy').focus({preventScroll:true});
-  if(selected && $("details").getBoundingClientRect().top>window.innerHeight-150) $("details").scrollIntoView({block:"nearest"});
+
+const panels=data.panels;
+const sum=a=>a.reduce((s,x)=>s+x,0);
+const mean=a=>a.length?sum(a)/a.length:null;
+const med=a=>{a=a.filter(Number.isFinite).sort((x,y)=>x-y);return a.length?(a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2:null;};
+const ratio=x=>x==null?"—":pct(x);
+const value=x=>x==null?"—":fmt(x,2);
+const secs=x=>x==null?"—":fmt(x,2)+" s";
+const charts={
+  team:{groups:["team64","team32"],cols:[["团队通关","win",ratio],["四席到场","all",ratio],["全员通关","clean",ratio]]},
+  solo:{groups:["alphadev","alphagym","solo64"],cols:[["主 Boss","win",ratio],["主战到场","reach",ratio],["隐秘核心","hidden",ratio]]},
+  broadcast:{groups:["mix","expert","vanilla"],cols:[["平均占比","share",ratio],["独占第一","lead",value],["有输出","positive",ratio]]},
+  efficiency:{groups:["alphadev","alphagym"],cols:[["主战击杀率","win",ratio],["击杀中位","time",secs],["隐秘中位","htime",secs]]},
+  layers:{groups:["team32","alphadev","alphagym"],cols:[["主战中位","layers",value],["主战到场","reach",ratio],["最高层数","peak",value]]}
 };
-function showDetails() {
-  if(!selected) { $("details").replaceChildren(); return; }
-  const e=results().find(t=>t.id===selected);
-  const g=e.games[index];
-  const rivals=results().filter(t=>t.id!==selected).map(t=>{
-    const alone=e.games.filter((x,i)=>x.alive&&!t.games[i].alive).length;
-    const other=e.games.filter((x,i)=>!x.alive&&t.games[i].alive).length;
-    return `<div><b>与「${esc(t.name)}」配对</b>仅本策略存活 ${alone} 局 · 仅对方存活 ${other} 局<span>存活结果相同 ${size-alone-other} 局</span></div>`;
+const config={
+  team64:["四席研究组 · 64 局","ABYSS 历史复测 · 同组开局",
+    "每支队伍独立决策四个席位。原生规则与网络使用的观察接口和计算预算不同，开启预演会增加推理耗时。",
+    "研究记录按原始清单逐局核对。到场指进入主 Boss，全员通关还要求四席都存活。","team64"],
+  team32:["Open 32 · 四席自控","终极模拟 · 公开动作可复放",
+    "从第 1 回合开始，四席各用一份独立策略。可上传本地 JSONL 到浏览器预览，文件不会离开设备。",
+    "公开开发集，使用固定的 Node 裁判 f25db976。两条简单规则是接入示例，均已逐步复验。",null],
+  alphadev:["AlphaArk · 作者指定版","单人规程 20 · 8772b8fc",
+    "本项目在 AlphaArk 指定的规则版本复测完整模型。所有 100 个开局均计入，原项目与本项目独立。",
+    "这是指定版本下的模拟成绩。不能外推到其他版本、多人对局或实机。","alpha-dev"],
+  alphagym:["AlphaArk · Gym 版","单人规程 20 · f25db976",
+    "同一套 AlphaArk 模型，在 Gym 固定裁判上独立复测。切换组别可查看作者指定版。",
+    "两个裁判的机制存在差异，仅作同策略跨版本复测。","alpha-gym"],
+  solo64:["历史单人适配 · 64 局","单人 20 难 · confirmC",
+    "叙拉古和维多利亚来自 bluenight258 的 v8.0-2.8.01 单人 ONNX。这里测的是我们做的动作与观测适配，原项目完整部署逻辑没有接入。",
+    "领袖、辅助、早期裁判倍率和动作空间都有差异。这组数据只评价当时的适配方案，不能作为原项目胜率。","solo64"],
+  mix:["四策略混编","64 局 · 每席各 16 局"],
+  expert:["四种原生策略 · 开预演","64 局 · 每席各 16 局"],
+  vanilla:["四种原生策略 · 关预演","64 局 · 每席各 16 局"]
+};
+const fieldNames={coverage:"Coverage",neural_stock:"Neural Stock",student:"Student",market_repeat:"Market Repeat",legacy:"Legacy",adaptive:"Adaptive",ioleta:"Ioleta","ioleta-adaptive":"Ioleta Adaptive"};
+const allMetric={win:"通关",all:"全员到场",clean:"全员通关",share:"占比",lead:"独占第一",positive:"有输出",hidden:"隐秘核心",time:"击杀秒数",htime:"隐秘击杀秒数",layers:"生效层数",peak:"最高层数",reach:"主战到场"};
+const outOf=(games,fn)=>games.filter(fn).length/games.length;
+let view="team", group="team64", current=null, local=null, rows=[], idx=0;
+function metrics(e){
+  const g=e.games, layers=g.map(x=>x.layers).filter(Number.isFinite);
+  return {...e,win:outOf(g,x=>x.win),reach:outOf(g,x=>x.reach>0),all:outOf(g,x=>x.reach===4),
+    clean:outOf(g,x=>x.win&&x.alive===4),hidden:g.some(x=>x.hidden!=null)?outOf(g,x=>x.hidden):null,
+    time:med(g.map(x=>x.seconds)),htime:med(g.map(x=>x.hiddenTime)),layers:med(layers),peak:layers.length?Math.max(...layers):null,
+    share:mean(g.map(x=>x.share??0)),positive:outOf(g,x=>x.own>0),lead:g.filter(x=>x.lead).length};
+}
+function broadcast(key){
+  const team=panels.team64.entries.find(e=>e.id===key);
+  return team.games[0].order.map(id=>{
+    const games=team.games.map(g=>{
+      const slot=g.order.indexOf(id),own=g.damage[slot],total=sum(g.damage);
+      const others=g.damage.filter((_,i)=>i!==slot),rival=Math.max(...others);
+      return {...g,slot,own,total,share:total?own/total:0,lead:rival>0&&own>rival};
+    });
+    return {id,name:fieldNames[id],kind:"四席轮换",games,note:"同一组内每种策略每局只控制一个位置，四种策略一起上场。"};
+  });
+}
+function success(g){
+  return view==="broadcast"?g.lead:view==="layers"?g.reach>0:g.win;
+}
+function hover(g){
+  return `开局 ${g.seed} · ${g.win?"通关":"未通关"}`+(view==="broadcast"?` · ${g.slot+1} 号位 · 占比 ${pct(g.share)}`:view==="team"?` · ${g.reach} 人到场`: ` · ${g.reach?"到场":"未到场"}`)+(g.layers!=null?` · ${g.layers} 层`:"");
+}
+function bars(e,big){
+  return e.games.map((g,i)=>`<button title="${hover(g)}" aria-label="${hover(g)}" class="${success(g)?"yes":""} ${big&&i===idx?"active":""}" data-i="${i}" ${big?pressed(i===idx):'tabindex="-1"'}>${big?num(i+1):""}</button>`).join("");
+}
+function choose(v){
+  view=v;current=null;
+  const groups=charts[v].groups.filter(k=>panels[k]||v==="broadcast");
+  $("group").innerHTML=groups.map(k=>`<option value="${k}">${config[k][0]}</option>`).join("");
+  group=groups[0];
+  $("sort").innerHTML=charts[v].cols.map(([name,k])=>`<option value="${k}">${name}</option>`).join("");
+  document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===view));
+  paint();
+}
+function paint(){
+  const isRadio=view==="broadcast",c=config[group],order=$("sort").value;
+  const club=isRadio?broadcast(group):panels[group].entries;
+  const cfg=charts[view], len=club[0].games.length;
+  const lower=order==="time"||order==="htime";
+  rows=club.map(metrics).sort((a,b)=>a[order]==null?1:b[order]==null?-1:lower?a[order]-b[order]:b[order]-a[order]);
+  const offer=group==="team32"&&view==="team";
+  $("import").hidden=!offer;
+  if(local&&offer)rows.push(metrics(local));
+  $("summary").textContent=c[1]+" · 每项 "+len+" 局";
+  $("explain").textContent=isRadio?"四种策略同场轮换。按全样本平均 Boss 伤害占比排序。至少两席有输出且本席严格最高，才计一次独占第一。":view==="layers"?"以主 Boss 开战时的生效层数结算。四人取全队之和，单人取个人层数。只计算实际到场的局。":view==="efficiency"?"战斗时间按评测程序折算为秒，越短越快。仅对成功击杀的局取中位数，通关率仍以全部开局为分母。":c[2];
+  $("caution").textContent=isRadio?"历史记录按四席结算伤害统计，可能含后续隐藏阶段。零伤害局占比计 0。":c[3];
+  const legend=isRadio?["独占第一","其余对局"]:view==="layers"?["到场","未到场"]:["通关","未通关"];
+  $("legend").innerHTML=`<span><i class="yes"></i>${legend[0]}</span><span><i></i>${legend[1]}</span>`;
+  const src=isRadio?"team64":c[4], project=panels[group]?.external;
+  $("source").innerHTML=(project?`<a class="link" href="${project}">模型出处</a>　`:"")+(src?`<a class="link" href="archive/${src}.json" download>下载数值记录</a>`:'<a class="link" href="#enter">提交四席策略</a>');
+  $("columns").innerHTML=`<tr><th>名次</th><th>策略</th>${cfg.cols.map(([name,k])=>`<th class="${k===order?"lit":""}">${name}</th>`).join("")}<th class="stripcol">逐局结果</th></tr>`;
+  $("rankingRows").innerHTML=rows.map((e,i)=>{
+    const rank=e.id==="local"||e[order]==null?0:1+rows.findIndex(t=>t[order]===e[order]);
+    const cols=cfg.cols.map(([name,k,f])=>{
+      const x=e[k],isRate=f===ratio;
+      return `<td class="metric ${k===order?"lit":""}">${f(x)}${x===null?"":isRate?`<small>${Math.round(x*len)}/${len}</small>`:k==="lead"?`<small>共 ${len} 局</small>`:""}</td>`;
+    }).join("");
+    return `<tr data-id="${e.id}" class="${rank===1?"first":""} ${current===e.id?"on":""}"><td class="rank">${rank?num(rank):"—"}</td><td><button class="policy" aria-expanded="${current===e.id}" aria-controls="details">${glyph(["scan","center","tiny"][i%3])}<span>${esc(e.name)}<small>${esc(e.kind)}</small></span></button></td>${cols}<td><div class="strip n${len}">${bars(e,false)}</div></td></tr>`;
   }).join("");
-  const perSeat=[0,1,2,3].map(i=>e.games.filter(x=>x.seat===i && x.alive).length+"/8").join(" · ");
-  $("details").innerHTML=`
-    <div class="rowflex"><h3>${esc(e.name)} · 逐局详情</h3><button class="link" id="closeDetails">收起</button></div>
-    <p>${esc(e.note)}终局存活 ${e.alive*size}/${size}，团队通关 ${e.win*size}/${size}。<br>各席存活（1 至 4）　${perSeat}<br>存活率 Wilson 95% 区间　${wilson(e.alive)}</p>
-    <div class="comparison pairs">${rivals}</div><div class="squares">${bits(e,true)}</div>
-    <div class="rowflex"><b>第 ${num(index+1)} 局 · ${g.seat+1} 号座位</b><span class="mono">SEED ${g.seed}</span></div>
-    <div class="comparison">${results().map(t=>{
-      const x=t.games[index];
-      return `<div><b>${esc(t.name)}</b>${x.alive?"个人存活":"个人淘汰"} · ${x.win?"团队通关":"未通关"}<span>Boss 占比 ${pct(contribution(x))} · ${x.actions} 步</span><span>本席 / 全队伤害　${fmt(x.damage)} / ${fmt(x.total)}</span></div>`;
+  $("feedback").hidden=!offer;
+  detail();
+}
+
+function detail(){
+  const e=rows.find(t=>t.id===current);
+  if(!e){$("details").replaceChildren();return;}
+  const g=e.games[idx], n=e.games.length;
+  const head=view==="broadcast"?`独占第一 ${e.lead} / ${n} 局，平均占比 ${ratio(e.share)}。`:`主战到场 ${Math.round(e.reach*n)} 局，主 Boss 通关 ${Math.round(e.win*n)} 局。`;
+  $("details").innerHTML=`<div class="rowflex"><h3>${esc(e.name)}</h3><button class="link" id="closeDetails">收起</button></div>
+    <p>${esc(e.note)}${head}</p>
+    <div class="squares">${bars(e,true)}</div>
+    <div class="rowflex"><b>第 ${num(idx+1)} 局 · 逐项对照</b><span class="mono">SEED ${g.seed}</span></div>
+    <div class="comparison">${rows.map(t=>{
+      const x=t.games[idx];
+      let info=view==="broadcast"?`${x.slot+1} 号位 · 个人占比 ${ratio(x.share)}<span>${fmt(x.own)} / ${fmt(x.total)} 伤害</span>`:
+       `${x.win?"主 Boss 通关":"主 Boss 未通关"}<span>${view==="team"||group==="team32"?x.reach+" 人到场 · "+x.alive+" 人存活":x.reach?"主战到场":"未到场"}</span>`;
+      if(x.seconds!=null)info+=`<span>主战 ${secs(x.seconds)} · 隐秘 ${secs(x.hiddenTime)}</span>`;
+      if(x.layers!=null)info+=`<span>主战生效层数 ${x.layers}</span>`;
+      if(x.damage && view!=="broadcast") info+=`<span>结算伤害 ${fmt(sum(x.damage))}</span>`;
+      return `<div><b>${esc(t.name)}</b>${info}</div>`;
     }).join("")}</div>
-    ${e.id==="local"?'<p>本地结果未经引擎复验，不参与公开排名。</p>':`<div class="idline"><a class="link" href="results/${e.id}.jsonl" download>下载 32 局动作记录</a><span class="mono" title="${e.sha256}">SHA-256 · ${e.sha256.slice(0,16)}…</span></div><div id="recheck"></div>`}
-  `;
-  if(e.id!=="local") showCode("recheck",verify+"arena/web/results/"+e.id+".jsonl");
-  $("closeDetails").onclick=()=>{const k=selected;selected=null;ranking();$("rankingRows").querySelector('[data-id="'+k+'"] .policy').focus({preventScroll:true});};
+    ${group==="team32" && e.id!=="local"?`<div class="idline"><a class="link" href="results/team-${e.id}.jsonl" download>下载 32 局动作记录</a></div><div id="recheck"></div>`:""}`;
+  if($("recheck"))showCode("recheck",verify+"arena/web/results/team-"+e.id+".jsonl");
+  $("closeDetails").onclick=()=>{current=null;paint()};
   $("details").querySelector(".squares").onclick=ev=>{
-    const cell=ev.target.closest("[data-i]");
-    if(!cell) return;
-    index=Number(cell.dataset.i);showDetails();
-    $("details").querySelector(".squares .active").focus({preventScroll:true});
+    const b=ev.target.closest("[data-i]");if(!b)return;
+    idx=Number(b.dataset.i);detail();
+    if(ev.detail===0)$("details").querySelector(".active").focus({preventScroll:true});
   };
 }
-ranking();
-
-// This is a local preview, never a substitute for arena/verify.py.
-async function preview(file) {
-  if(!file) return;
-  if(file.size>4*1024*1024) throw Error("文件超过 4 MiB。");
-  const lines=(await file.text()).trim().split(/\r?\n/);
-  if(lines.length!==size) throw Error("需要完整的 32 局 JSONL，每局一行。");
-  const seen = new Set();
-  const games=lines.map((line,i)=>{
-    const check=ok=>{if(!ok)throw Error("第 "+(i+1)+" 行不符合 Open 32 的记录格式。");};
-    let r;
-    try { r=JSON.parse(line); } catch { check(false); }
-    check(r && number(r.seed) && r.seed>=data.start && r.seed<data.start+size && !seen.has(r.seed));
-    seen.add(r.seed);
-    const seat=(r.seed-data.start)%4;
-    check(r.learner_seat===seat && r.opponent==="bot" && Array.isArray(r.controlled_seats)
-      && r.controlled_seats.length===1 && r.controlled_seats[0]===seat
-      && r.rules===data.rules && r.encoding===data.encoding);
-    check(Array.isArray(r.actions) && r.actions.length===r.decisions && r.decisions>0 && r.decisions<=4096
-      && r.actions.every(a=>Array.isArray(a) && a.length===4 && a[0]===seat && number(a[1],127) && number(a[2],35) && number(a[3],3)));
-    check(typeof r.victory==="boolean" && Array.isArray(r.seats) && r.seats.length===4 && r.seats.every(s=>s && typeof s.alive==="boolean" && typeof s.reached_boss==="boolean" && number(s.damage) && number(s.total_damage) && s.damage<=s.total_damage));
-    const t=r.seats[seat];
-    check(r.seats.every(x=>x.total_damage===t.total_damage) && r.seats.reduce((s,x)=>s+x.damage,0)===t.total_damage);
-    return {seed:r.seed,seat,alive:t.alive,boss:t.reached_boss,damage:t.damage,total:t.total_damage,win:r.victory,actions:r.decisions};
-  }).sort((a,b)=>a.seed-b.seed);
-  return summarize({id:"local",name:"我的策略",kind:"本地预览",games,note:"仅浏览器初检。"});
-}
-async function readFile(file) {
-  if(!file) return;
-  try {
-    local = await preview(file);
-    selected = "local";index=0;ranking();
-    $("feedback").textContent="已在浏览器读取 32 局。仅供对比，未上传、未复验。";
-  } catch(err) {
-    $("feedback").textContent = err instanceof Error ? err.message : "无法读取该文件。";
-  }
-  if(local) {
-    const btn=document.createElement("button");
-    btn.className="link";btn.textContent="移除本地记录";
-    btn.onclick=()=>{local=null;selected=null;ranking();$("feedback").replaceChildren();};
-    $("feedback").append(btn);
-  }
+$("rankingRows").onclick=ev=>{
+  const tr=ev.target.closest("tr");if(!tr)return;
+  const key=tr.dataset.id,b=ev.target.closest("[data-i]");
+  const e=rows.find(t=>t.id===key);
+  idx=b?Number(b.dataset.i):Math.max(0,e.games.findIndex(success));
+  current=!b&&key===current?null:key;
+  paint();
+  if(ev.detail===0) $("rankingRows").querySelector('[data-id="'+key+'"] .policy').focus({preventScroll:true});
+  if(current&&$("details").getBoundingClientRect().top>window.innerHeight-120)$("details").scrollIntoView({block:"nearest"});
+};
+$("sort").onchange=paint;
+$("group").onchange=()=>{current=null;group=$("group").value;paint();};
+$("division").onclick=ev=>{const b=ev.target.closest("[data-view]");if(b)choose(b.dataset.view);};
+async function loadLocal(file){
+  if(!file)return;
+  try{
+    if(file.size>16*1024*1024)throw Error();
+    const records=(await file.text()).trim().split(/\r?\n/).map(s=>JSON.parse(s)).sort((a,b)=>a.seed-b.seed);
+    if(records.length!==32)throw Error();
+    const games=records.map((x,i)=>{
+      if(x.protocol!=="open32-team-v1"||x.seed!==data.start+i||x.rules!==data.rules||x.encoding!==data.encoding
+        ||JSON.stringify(x.controlled_seats)!=="[0,1,2,3]" || typeof x.victory!=="boolean" || x.seats.length!==4
+        || !Array.isArray(x.actions)||!x.actions.length||x.actions.length>16384
+        || !x.actions.every(a=>Array.isArray(a)&&a.length===4&&number(a[0],3)&&number(a[1],127)&&number(a[2],35)&&number(a[3],3))
+        || !x.seats.every(s=>typeof s.alive==="boolean"&&number(s.damage)) || !Array.isArray(x.phases))throw Error();
+      const start=x.phases.find(p=>p.kind==="boss");
+      if(start && (!Array.isArray(start.active)||start.active.length!==4||!number(start.gate)||!start.active.every(v=>v===null||number(v))))throw Error();
+      return {seed:x.seed,win:x.victory,reach:start?start.active.filter(n=>n!==null).length:0,alive:x.seats.filter(s=>s.alive).length,
+        damage:x.seats.map(s=>s.damage),layers:start?.gate};
+    });
+    local={id:"local",name:"我的策略",kind:"本地预览",note:"未经裁判复验，不参与排名。",games};
+    current="local";idx=0;paint();
+    $("feedback").textContent="本地对比完成，未上传。";
+  }catch{$("feedback").textContent="请使用 Open 32 四席协议的完整 32 局 JSONL，最大 16 MiB。"}
+  if(local){const b=document.createElement("button");b.className="link";b.textContent="移除本地记录";
+    b.onclick=()=>{local=null;current=null;$("feedback").replaceChildren();paint()};$("feedback").append(b);}
   $("file").value="";
 }
-$("import").title="选择或拖入 32 局 JSONL，仅在本地读取";
 $("import").onclick=()=>$("file").click();
-$("file").onchange=()=>readFile($("file").files[0]);
-$("ranking").ondragover=ev=>{if(ev.dataTransfer.types.includes("Files"))ev.preventDefault();};
-$("ranking").ondrop=ev=>{ev.preventDefault();readFile(ev.dataTransfer.files[0]);};
-
+$("file").onchange=()=>loadLocal($("file").files[0]);
+$("ranking").ondragover=ev=>{if(group==="team32")ev.preventDefault()};
+$("ranking").ondrop=ev=>{ev.preventDefault();if(group==="team32"&&view==="team")loadLocal(ev.dataTransfer.files[0]);};
+function route(){const key=location.hash.slice(1);if(charts[key]){choose(key);$("ranking").scrollIntoView();}}
+choose("team");route();window.addEventListener("hashchange",route);
 // Exact, precomputed, one-decision alternatives. Never interpolate unplayed actions.
 const catalog={
   facing:["朝向","换个朝向，伤害能差多少？","两人原本都朝右。选择一名干员原地转向，另一人不动。比较本席在这一波造成的总伤害。"],

@@ -1,0 +1,198 @@
+"""Open 32 Team. Four policy seats from R1 to the exact match settlement."""
+
+import argparse
+import json
+import os
+import runpy
+import tempfile
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from panel import GAMES, SEATS, START, decide
+from verify import check, unique
+
+from ash_core import tactical_schema as tac
+from ash_rl.competitive_rollout import pinned_competitive_mode
+from ash_rl.personal_outcome import score_terminal
+from ash_rl.stronghold_bench import _legal
+from ash_sim.tactical_env import StrongholdTacticalEnv
+
+ALL = tuple(range(SEATS))
+PATH = Path(__file__).resolve().parent
+LIMIT = 4096 * SEATS
+PROTOCOL = "open32-team-v1"
+
+
+@contextmanager
+def instrumented():
+    """Read the worker's phase counters without adding observations to the policy input."""
+    mode, rules, encoding = pinned_competitive_mode()
+    with tempfile.TemporaryDirectory(prefix="open32-") as folder:
+        events = Path(folder) / "phases.jsonl"
+        original = {k: os.environ.get(k) for k in ("OPEN32_EVENTS", "NODE_OPTIONS")}
+        try:
+            os.environ["OPEN32_EVENTS"] = str(events)
+            options = (original["NODE_OPTIONS"] or "").split()
+            options.append("--import=" + (PATH / "observe.mjs").as_uri())
+            os.environ["NODE_OPTIONS"] = " ".join(options)
+            with closing(
+                StrongholdTacticalEnv(
+                    mode, controlled_seats=ALL, exact_engine=True, wait_full_match=True
+                )
+            ) as env:
+                yield env, events, rules, encoding
+        finally:
+            for k, v in original.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def make_seat(policy):
+    if policy == "custom":
+        module = runpy.run_path(str(PATH / "agent.py"))
+        if "reset" in module:
+            module["reset"]()
+        return module["act"]
+    return lambda obs: decide(obs, policy)
+
+
+def checked(action):
+    a = tuple(action)
+    check(
+        len(a) == 3 and all(type(n) is int or isinstance(n, np.integer) for n in a),
+        "Expect exactly three integer action fields",
+    )
+    p, slot, direction = map(int, a)
+    check(0 <= p < 128 and 0 <= slot < 36 and 0 <= direction < 4, "Bad action range")
+    return p, slot, direction
+
+
+def read_events(events, seed):
+    check(events.exists(), "Node worker did not supply round counters")
+    timeline = [json.loads(s) for s in events.read_bytes().splitlines()]
+    check(timeline and all(t["seed"] == seed for t in timeline), "Invalid phase log")
+    for t in timeline:
+        if t["kind"] == "boss":
+            check(sum(x for x in t["active"] if x is not None) == t["gate"], "Wrong layer total")
+        if "seconds" in t:
+            check(t["seconds"] > 0 and len(t["damage"]) == 4, "Missing battle time")
+            t["seconds"] = round(t["seconds"], 6)
+        del t["seed"]
+    return timeline
+
+
+def play(runtime, seed, lineup=None, actions=None):
+    env, events, rules, encoding = runtime
+    events.write_bytes(b"")
+    frame, actor, info = env.reset(seed)
+    check(info["seed"] == seed and info["start_round"] == 1, "Bad start")
+    agents = [make_seat(p) for p in lineup] if lineup else []
+    log = []
+    for i in range(LIMIT):
+        if actions is not None:
+            check(i < len(actions) and actions[i][0] == actor, f"{seed}:{i} wrong actor")
+            action = checked(actions[i][1:])
+        else:
+            fields = tac.unpack_tactical_binary_batch(frame[None], torch.device("cpu"))
+            obs = {k: v[0].numpy().copy() for k, v in fields.items()}
+            action = checked(agents[actor](obs))
+        check(_legal(frame, action), f"{seed}:{i} masked action")
+        log.append([actor, *action])
+        frame, next_actor, _, done, info = env.step(*action)
+        check(info["exec_ok"], f"{seed}:{i} execution failed")
+        if done:
+            check(actions is None or len(log) == len(actions), "Trailing actions")
+            seats = [asdict(o) for o in score_terminal(frame, actor, info, SEATS)]
+            phases = read_events(events, seed)
+            final = next((p for p in phases if p["kind"] == "bossEnd"), None)
+            check(bool(final and final["killed"]) == info["victory"], "Inconsistent victory")
+            return dict(
+                protocol=PROTOCOL,
+                seed=seed,
+                rules=rules,
+                encoding=encoding,
+                controlled_seats=list(ALL),
+                actions=log,
+                seats=seats,
+                victory=info["victory"],
+                phases=phases,
+            )
+        actor = next_actor
+    raise ValueError("Decision limit exceeded")
+
+
+def read(path):
+    check(path.stat().st_size <= 16 * 1024 * 1024, "Max 16 MiB")
+    rows = {}
+    for line in path.read_bytes().splitlines():
+        check(0 < len(line) <= 1024 * 1024, "Max 1 MiB per record")
+        row = json.loads(line, object_pairs_hook=unique)
+        seed = row["seed"]
+        check(row["protocol"] == PROTOCOL and row["controlled_seats"] == list(ALL), "Not Team")
+        check(
+            type(seed) is int and START <= seed < START + GAMES and seed not in rows, "Wrong seed"
+        )
+        check(isinstance(row["actions"], list) and 1 <= len(row["actions"]) <= LIMIT, "Wrong size")
+        for a in row["actions"]:
+            check(
+                isinstance(a, list) and len(a) == 4 and type(a[0]) is int and a[0] in ALL,
+                "Wrong actor",
+            )
+            checked(a[1:])
+        rows[seed] = row
+    check(len(rows) == GAMES, "Need all 32 distinct seeds")
+    return rows
+
+
+def verify(path):
+    rows = read(path)
+    with instrumented() as runtime:
+        for seed, record in sorted(rows.items()):
+            result = play(runtime, seed, actions=record["actions"])
+            check(
+                json.dumps(result, sort_keys=True, allow_nan=False)
+                == json.dumps(record, sort_keys=True, allow_nan=False),
+                f"{seed}: receipt mismatch",
+            )
+            print(seed, "verified", flush=True)
+    return list(rows.values())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--verify", type=Path)
+    g.add_argument("--policy", choices=["scan", "center", "mixed", "custom"])
+    p.add_argument("--smoke", action="store_true")
+    p.add_argument("--out", type=Path)
+    args = p.parse_args()
+    if args.verify:
+        if args.smoke or args.out:
+            p.error("Use --verify by itself")
+        rows = verify(args.verify)
+        print(f"Verified {len(rows)} complete teams, {sum(r['victory'] for r in rows)} wins")
+        return
+    if not args.out:
+        p.error("--policy requires --out")
+    lineup = ["center", "scan"] * 2 if args.policy == "mixed" else [args.policy] * SEATS
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with instrumented() as runtime, args.out.open("x", encoding="utf-8", newline="\n") as f:
+        for i in range(1 if args.smoke else GAMES):
+            result = play(runtime, START + i, lineup)
+            print(json.dumps(result, separators=(",", ":"), allow_nan=False), file=f, flush=True)
+            print(
+                START + i,
+                len(result["actions"]),
+                result["victory"],
+                result["phases"][-1],
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    main()

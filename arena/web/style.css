@@ -70,3 +70,30 @@ footer{border-top:1px solid var(--line)}footer .wrap{justify-content:space-betwe
   section.wrap{padding:34px 0}.chooser{width:100%;gap:7px}.chooser .outline{margin-left:auto}.chooser select{padding-left:6px}.chooser label{font-size:14px}th,td{padding:13px 2px}.tablebox{border-radius:8px}th{font-size:13px;text-align:center}th:nth-child(2){width:26%;text-align:left}th:nth-child(3),th:nth-child(4),th:nth-child(5){width:21%}.glyph{display:none}.policy,.metric,.rank{font-size:14px}.metric{letter-spacing:-.06em;text-align:center}.bar{width:78%;margin-inline:auto}.policy small{font-size:12px}.keyline{font-size:13px;gap:8px}.legend{gap:12px}.tabs{gap:5px}.tabs button{flex:1;font-size:14px;padding:8px 4px;white-space:nowrap}.question{padding:18px}.question h3{font-size:19px}#condition,#answer{font-size:15px}#options button{padding:9px 6px;font-size:14px}#options span,#options.eight button,#options.five button{font-size:14px}.boardarea{padding:12px 8px}#boardmeta,#boardfoot{font-size:13px}#details:not(:empty){padding:15px}.codebox{gap:8px;padding:12px}code{font-size:14px}.steps{margin:24px 0}.steps article{padding-right:0;gap:4px}.steps p{font-size:15px}.steps h3{font-size:18px}details p{margin-right:4px;font-size:15px}
 }
 @media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
+
+[hidden]{display:none!important}
+.context{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:15px 0 6px;color:#b5c6cb;font-size:15px}
+.context select{color:var(--bright);max-width:100%}
+.note{font-size:15px;color:var(--weak);margin:10px 0 20px}
+#division{border-bottom:1px solid var(--line);padding-bottom:16px}
+#division button{font-size:16px}
+.strip.n64{grid-template-columns:repeat(32,1fr);gap:3px}
+.strip.n100{grid-template-columns:repeat(25,1fr);gap:2px 3px}
+.strip.n64 button{height:13px}.strip.n100 button{height:8px}
+.metric small{font:14px var(--mono);margin-top:3px;letter-spacing:0}
+#source{margin-left:auto}
+#group{padding:9px 12px;font-size:15px}
+#ranking table .policy,.metric{overflow-wrap:anywhere}
+@media(max-width:820px){
+  #division button{font-size:14px;padding:8px 10px}
+  .context{gap:7px;font-size:14px}.note{font-size:14px}
+  #ranking table th{white-space:normal}
+}
+@media(max-width:620px){
+  #division button{padding:8px 12px;flex:1 0 27%;font-size:14px}
+  #ranking table th,#ranking .metric{font-size:13px}
+  #ranking table .policy{font-size:14px}
+  #ranking .metric small{font-size:12px}
+  .context #group{font-size:14px}
+  #ranking #summary{display:block;width:100%}
+}

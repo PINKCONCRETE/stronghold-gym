@@ -1,19 +1,6 @@
-"""Stronghold Gym public 32-game panel. Run with the pinned CPU environment."""
-
-import argparse
-import json
-from contextlib import closing
-from dataclasses import asdict
-from pathlib import Path
+"""Common visible-observation heuristics for four-seat Open 32."""
 
 import numpy as np
-import torch
-
-from ash_core import tactical_schema as tac
-from ash_rl.competitive_rollout import pinned_competitive_mode
-from ash_rl.personal_outcome import score_terminal
-from ash_rl.stronghold_bench import _legal
-from ash_sim.tactical_env import StrongholdTacticalEnv
 
 START = 2_061_216_000
 GAMES = 32
@@ -78,88 +65,3 @@ def decide(obs, formation):
     if 5 in legal and g[10] >= 0.08 and g[28] < 0.6:
         return 5, 0, 0
     return (63 if 63 in legal else legal[0]), 0, 0
-
-
-def episode(env, seed, seat, rules, encoding, policy):
-    frame, actor, info = env.reset(seed)
-    if info["seed"] != seed or info["start_round"] != 1:
-        raise ValueError("Expected an exact R1 start")
-    if policy == "custom":
-        import agent
-
-        if hasattr(agent, "reset"):
-            agent.reset()
-    actions = []
-    for _ in range(4096):
-        fields = tac.unpack_tactical_binary_batch(frame[None], torch.device("cpu"))
-        obs = {k: v[0].numpy() for k, v in fields.items()}
-        if policy == "custom":
-            candidate = tuple(agent.act(obs))
-            if len(candidate) != 3 or not all(
-                type(n) is int or isinstance(n, np.integer) for n in candidate
-            ):
-                raise ValueError("Expected three integer action fields")
-            action = tuple(map(int, candidate))
-            if not (0 <= action[1] < 36 and 0 <= action[2] < 4):
-                raise ValueError("slot or direction out of bounds")
-        else:
-            action = decide(obs, policy)
-        if actor != seat or not _legal(frame, action):
-            raise RuntimeError((seed, actor, action, "not in action mask"))
-        actions.append([actor, *action])
-        frame, actor, _, done, info = env.step(*action)
-        if not info["exec_ok"]:
-            raise RuntimeError((seed, action, info.get("exec_error")))
-        if done:
-            outcomes = score_terminal(frame, seat, info, SEATS)
-            return dict(
-                seed=seed,
-                learner_seat=seat,
-                opponent="bot",
-                seats=[asdict(o) for o in outcomes],
-                victory=info["victory"],
-                decisions=len(actions),
-                actions=actions,
-                controlled_seats=[seat],
-                rules=rules,
-                encoding=encoding,
-            )
-    raise RuntimeError("Decision limit exceeded")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy", choices=["center", "scan", "custom"], default="center")
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--smoke", action="store_true", help="One match, not eligible for ranking")
-    args = parser.parse_args()
-    mode, rules, encoding = pinned_competitive_mode()
-    args.out.parent.mkdir(exist_ok=True, parents=True)
-    with args.out.open("x", encoding="utf-8", newline="\n") as stream:
-        for seat in range(1 if args.smoke else SEATS):
-            with closing(
-                StrongholdTacticalEnv(
-                    mode, controlled_seats=(seat,), exact_engine=True, wait_full_match=True
-                )
-            ) as env:
-                for offset in range(seat, 1 if args.smoke else GAMES, SEATS):
-                    record = episode(env, START + offset, seat, rules, encoding, args.policy)
-                    print(
-                        json.dumps(record, separators=(",", ":"), allow_nan=False),
-                        file=stream,
-                        flush=True,
-                    )
-                    row = record["seats"][seat]
-                    print(
-                        record["seed"],
-                        seat,
-                        record["decisions"],
-                        row["alive"],
-                        row["damage"],
-                        record["victory"],
-                        flush=True,
-                    )
-
-
-if __name__ == "__main__":
-    main()

@@ -1,5 +1,5 @@
 name: Open 32 成绩提交
-description: 申请复验单席策略的 32 局动作记录。
+description: 申请复验四席策略的 32 局动作记录。
 title: "[Open 32] "
 body:
   - type: markdown
@@ -32,14 +32,14 @@ body:
     id: receipt
     attributes:
       label: 32 局 JSONL 公开链接
-      description: 请提供固定版本的可下载文本文件，最多 4 MiB。无需提交任何权重。
+      description: 请提供固定版本的可下载文本文件，最多 16 MiB。无需提交任何权重。
     validations:
       required: true
   - type: textarea
     id: results
     attributes:
       label: 本机复验结果
-      description: 粘贴 verify.py 输出中的存活、Boss 占比、团队通关与 SHA-256。
+      description: 粘贴 team.py --verify 的复验输出，并说明四席编队与团队通关数。
       render: text
     validations:
       required: true
