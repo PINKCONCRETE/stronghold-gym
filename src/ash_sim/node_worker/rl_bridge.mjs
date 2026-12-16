@@ -14,6 +14,7 @@
 // License: GNU GPL-3.0-or-later (derived integration over sganggs/Stronghold-Protocol).
 
 import readline from 'node:readline';
+import { resolveReadyChoices } from './tactical_ready.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -48,7 +49,8 @@ const {
   planLayout,
   REHEARSAL_VARIANTS,
 } = await import(modUrl('server/match/bot.js'));
-const { commandSkill, commandView } = await import(modUrl('server/match/bandCommands.js'));
+const { commandView } = await import(modUrl('server/match/bandCommands.js'));
+const { commandIntent } = await import('./command_intent.mjs');
 const { getBotStrategy } = await import(modUrl('server/match/botStrategies.js'));
 const { defineBotStrategy } = await import(modUrl('server/match/botStrategyContract.js'));
 const { diySlot } = await import(modUrl('shared/diy.js'));
@@ -586,9 +588,7 @@ function canUseRegulationCommand(ps) {
   try {
     if (!ps?.command || match.phase !== PHASE.PREP) return false;
     if (commandBlockedStateBySeat.get(ps.playerId) === seatStateKey(ps)) return false;
-    const skill = commandSkill(ps);
-    const view = commandView(ps);
-    return Boolean(skill && view?.usable && view.targets?.length);
+    return Boolean(commandIntent(match, ps));
   } catch {
     return false;
   }
@@ -1344,7 +1344,9 @@ function buildRichObservation(pid, kind) {
       bandRec?.skills?.length ? 1.0 : 0.0,
       bandDisabled,
       Number(card?.price || 0) / 10.0,
-      Number(diyOpt?.tier || card?.tier || rewardSlot?.tier || 1) / 6.0,
+      // The public slot has an ID. The offer's target tier can differ from
+      // the actual roll when stock runs out or an effect mixes tiers.
+      Number(rewardSlot?.id ? match.gd.tierOf(rewardSlot.id) : (diyOpt?.tier || card?.tier || 1)) / 6.0,
       Number(card?.killChance ?? 0.5),
       card?.kind === 'bounty' ? 1.0 : 0.0,
       card?.kind === 'item' ? 1.0 : 0.0,
@@ -1627,20 +1629,7 @@ function executeRichAction(pid, actionId) {
     return match.handle(pid, moveAct.intent);
   }
   if (actionId === ACTION_END_PREP_READY) {
-    let guard = 0;
-    while (guard++ < 8 && !ps.ready) {
-      const cur = ps.privateView();
-      if (cur.personalChoice) {
-        match.handle(pid, { t: 'g.choice', idx: 0, choiceId: cur.personalChoice.id });
-      } else if (cur.commandDraft) {
-        match.handle(pid, { t: 'g.commandChoice', choiceId: cur.commandDraft.id, idx: 0 });
-      } else if (cur.shop?.rewardOffer?.slots?.some((s) => s && !s.sold)) {
-        const idx = cur.shop.rewardOffer.slots.findIndex((s) => s && !s.sold);
-        match.handle(pid, { t: 'g.reward', idx });
-      } else {
-        break;
-      }
-    }
+    resolveReadyChoices(match, ps);
     if (currentModeCfg?.auto_assist_on_ready !== false) {
       try {
         const hasAnyChess =

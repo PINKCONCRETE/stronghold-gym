@@ -31,6 +31,12 @@ uv run --no-sync python arena/team.py --verify runs/s01.jsonl
 
 [观测编码](../src/ash_core/tactical_schema.py) · [示例规则](panel.py) · [评测入口](team.py) · [阶段记录](observe.mjs)
 
+### 裁判与兼容性
+
+四席默认运行加速版。用 `--runtime reference` 复验同一份记录可直接对照原版。RC3 在准备前检查领奖所需的格子和费用，并保留第一季的奖励选项编码。两组均可复验 RC2 的完整记录，一份文件使用同一组规则与编码指纹。
+
+单人规程 20 使用 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 的单人敌人倍率。[接入与实测](../docs/ai-gym.md)
+
 ### 开局与复验
 
 | 分组 | 协议 | 种子 | JSONL 上限 |

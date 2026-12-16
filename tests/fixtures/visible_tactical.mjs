@@ -39,7 +39,8 @@ function sample(ps, visibility) {
 const rows = [];
 try {
   m.start();
-  for (const round of [1,14]) {
+  const offers = process.argv.includes('--rewards');
+  for (const round of (offers ? [1] : [1,14])) {
     while (!m.ended && !(m.phase === 'PREP' && m.round === round)) {
       if (!m.sched.runNext()) throw new Error('scheduler exhausted at '+m.round);
     }
@@ -47,6 +48,28 @@ try {
     const alive = m.alivePlayers();
     if (round === 1) {
       const p = alive[0];
+      if (offers) {
+        // A real promotion can fall back to lower-tier stock. Special offers
+        // may mix tiers too. Slot records only expose the identity.
+        const chess = m.gd.visibleChess.filter(id => !m.chessExcluded(m.gd.chess(id)));
+        const ids = [6,4,2].map(t => chess.find(id => m.gd.tierOf(id) === t));
+        const items = Object.keys(data.items).filter(id => m.itemPool.canGain(id));
+        const gear = [1,3].map(t => items.find(id => m.gd.tierOf(id) === t));
+        for (const [ps, candidates, item] of [[p,ids,false],[alive[1],gear,true]]) {
+          if (!candidates.every(Boolean)) throw new Error('missing offer candidates');
+          if (item) ps.pushItemOffer(candidates, { tier: 6 });
+          else ps.pushRewardOffer('merge', { tier: 6, ids: candidates });
+          const slots = ps.privateView().shop.rewardOffer.slots;
+          if (slots.length !== candidates.length || slots.some(s => 'tier' in s)) {
+            throw new Error('unexpected public offer structure');
+          }
+          for (const mode of ['visible','blind','full']) {
+            const { obs } = sample(ps,mode);
+            rows.push({ obs, expected: slots.map(s => m.gd.tierOf(s.id)) });
+          }
+        }
+        continue;
+      }
       const shop = p.privateView().shop;
       const slot = shop.slots.findIndex(s => s?.kind === 'chess' && s.price <= p.funds);
       if (!p.buy(slot).ok) throw new Error('fixture buy failed');

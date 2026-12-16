@@ -68,3 +68,17 @@ def test_bridge_logs_observed_missing_and_unreported_provenance(
             assert event["policy_version"] == event["surrogate_version"] == "heuristic_fallback"
             assert "boss_side" in event["missing_wire_fields"]
             assert "hp" not in event["missing_wire_fields"]
+
+
+def test_each_reward_uses_its_own_public_tier() -> None:
+    fixture = Path(__file__).parent / "fixtures/visible_tactical.mjs"
+    samples = json.loads(subprocess.check_output(["node", str(fixture), "--rewards"]))
+    expected = [[6, 4, 2]] * 3 + [[1, 3]] * 3
+    assert [r["expected"] for r in samples] == expected
+    for row in samples:
+        raw = np.frombuffer(base64.b64decode(row["obs"]), dtype=np.uint8)[None]
+        frame = unpack_tactical_binary_batch(raw, torch.device("cpu"))
+        choices = frame["choice_tokens"][0]
+        mask = choices[:, 3].bool()
+        assert (choices[mask, 11] * 6).round().tolist() == row["expected"]
+        assert frame["primary_mask"][0, 64:][mask].all()

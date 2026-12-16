@@ -10,15 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 from numpy.typing import NDArray
 from pydantic import BaseModel, Field
 
 from ash_core import tactical_schema as tac
-from ash_core.config import ModeConfig
+from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_rl.tactical_eval import rule_fingerprint
-from ash_rl.tactical_model import load_tactical_policy
-from ash_sim.tactical_env import StrongholdTacticalEnv, tactical_mode
+from ash_sim.tactical_env import ExactRuntime, StrongholdTacticalEnv, tactical_mode
 
 Action = tuple[int, int, int]
 SUITE = Path(__file__).with_name("stronghold_bench.json")
@@ -37,10 +35,13 @@ class DecisionPoint(BaseModel):
     rule_fingerprint: str
     state_hash: str
 
-    def environment(self) -> StrongholdTacticalEnv:
+    def environment(self, runtime: ExactRuntime = "fast") -> StrongholdTacticalEnv:
+        supported = self.mode.game_version == DEFAULT_GAME_VERSION
         return StrongholdTacticalEnv(
             mode=self.mode,
             exact_engine=True,
+            runtime=runtime if supported else None,
+            parallel_fields=2 if supported and runtime == "fast" and self.mode.num_seats > 1 else 0,
             controlled_seats=self.seats,
             wait_full_match=True,
             start_round=self.start_round,
@@ -55,18 +56,18 @@ def _state_hash(obs: NDArray[np.uint8], state: dict[str, Any]) -> str:
 
 def _legal(obs: NDArray[np.uint8], action: Action) -> bool:
     p, slot, direction = action
-    fields = tac.unpack_tactical_binary_batch(obs[None], torch.device("cpu"))
-    if not 0 <= p < tac.TACTICAL_NUM_PRIMARY or not fields["primary_mask"][0, p]:
+    fields = tac.unpack_tactical_observation(obs)
+    if not 0 <= p < tac.TACTICAL_NUM_PRIMARY or not fields["primary_mask"][p]:
         return False
     if tac.is_place_primary(p):
         return (
             0 <= direction < tac.TACTICAL_NUM_DIRS
             and 0 <= slot < tac.TACTICAL_NUM_TILES
-            and bool(fields["place_tile_mask"][0, p - tac.TACTICAL_PLACE_BASE, slot])
+            and bool(fields["place_tile_mask"][p - tac.TACTICAL_PLACE_BASE, slot])
         )
     if tac.is_equip_primary(p):
         return 0 <= slot < tac.TACTICAL_NUM_PLACE_UNITS and bool(
-            fields["equip_target_mask"][0, p - tac.TACTICAL_EQUIP_BASE, slot]
+            fields["equip_target_mask"][p - tac.TACTICAL_EQUIP_BASE, slot]
         )
     return True
 
@@ -130,9 +131,9 @@ def _advance_wave(
             if info.get("match_errors") or info.get("sim_errors") or info.get("handler_errors"):
                 raise RuntimeError("Engine fault during scoring")
             return info
-        mask = tac.unpack_tactical_binary_batch(obs[None], torch.device("cpu"))["primary_mask"][0]
+        mask = tac.unpack_tactical_observation(obs)["primary_mask"]
         # Clear each remaining seat with READY, resolving mandatory drafts in index order.
-        p = tac.TACTICAL_READY if mask[tac.TACTICAL_READY] else int(torch.nonzero(mask)[0].item())
+        p = tac.TACTICAL_READY if mask[tac.TACTICAL_READY] else int(np.flatnonzero(mask)[0])
         obs, _, _, done, info = env.step(p)
         if not info["exec_ok"]:
             raise RuntimeError(f"Invalid scoring continuation: {info['exec_error']}")
@@ -205,19 +206,26 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     suite = json.loads(SUITE.read_bytes())
     parser.add_argument("--puzzle", choices=suite)
+    parser.add_argument("--runtime", choices=("fast", "reference"), default="fast")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--action", type=int, nargs=3, metavar=("PRIMARY", "SLOT", "DIR"))
     group.add_argument("--checkpoint", type=Path)
     args = parser.parse_args(argv)
     if args.action and not args.puzzle:
         parser.error("--action requires --puzzle")
-    device = torch.device("cpu")
-    model = load_tactical_policy(args.checkpoint, device).eval() if args.checkpoint else None
+    model = None
+    if args.checkpoint:
+        import torch
+
+        from ash_rl.tactical_model import load_tactical_policy
+
+        device = torch.device("cpu")
+        model = load_tactical_policy(args.checkpoint, device).eval()
     for name, entry in suite.items():
         if args.puzzle and args.puzzle != name:
             continue
         point = DecisionPoint.model_validate(entry["point"])
-        with closing(point.environment()) as env:
+        with closing(point.environment(args.runtime)) as env:
             obs, seat = replay(env, point)
             a = args.action or entry["reference"]
             if model is not None:

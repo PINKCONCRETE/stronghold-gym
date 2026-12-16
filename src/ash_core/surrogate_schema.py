@@ -8,9 +8,13 @@ in a compact 9,790-byte zero-copy frame shared between Node.js and PyTorch.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import torch
 from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    import torch
 
 SURROGATE_GLOBAL_DIM = 32
 SURROGATE_NUM_GLOBAL_IDS = 4  # [stage_id, boss_id, band_id, wave_id]
@@ -84,6 +88,8 @@ def unpack_surrogate_binary_batch(
     device: torch.device,
 ) -> dict[str, torch.Tensor]:
     """Zero-loop unpack of ``(B, SURROGATE_BIN_BYTES)`` uint8 buffer onto ``device``."""
+    import torch
+
     if raw_batch.ndim != 2 or int(raw_batch.shape[1]) != SURROGATE_BIN_BYTES:
         msg = f"Expected shape (B, {SURROGATE_BIN_BYTES}), got {tuple(raw_batch.shape)}"
         raise ValueError(msg)

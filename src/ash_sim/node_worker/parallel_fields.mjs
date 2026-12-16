@@ -50,7 +50,11 @@ export function installParallelFields({threads = 2} = {}) {
       const signal = new Int32Array(new SharedArrayBuffer(4));
       const worker = new Worker(new URL('./normal_field_worker.mjs', import.meta.url), {
         workerData:{port:channel.port2, flag:signal.buffer, measure:measured.hasSubscribers},
-        transferList:[channel.port2], execArgv:[],
+        transferList:[channel.port2],
+        // Only forward the verified Gym loader. Never inherit unrelated hooks,
+        // inspector flags or the parallel match runner in a field worker.
+        execArgv:process.execArgv.filter(arg =>
+          arg === '--import=' + new URL('./ai_runtime.mjs', import.meta.url).href),
       });
       worker.on('error', () => {}); // A missing receipt falls back to the local field.
       worker.unref();

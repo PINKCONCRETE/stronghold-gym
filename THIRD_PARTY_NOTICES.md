@@ -2,8 +2,10 @@
 
 `stronghold-gym` is licensed under the GNU General Public License v3.0 or later (see `LICENSE`).
 
-1. **Stronghold-Protocol** (Pinned Submodule & Simulation Backend)
+1. **Stronghold-Protocol** (Pinned Submodules & Simulation Backend)
    - Source: https://github.com/sganggs/Stronghold-Protocol
+   - Solo 20: 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4
+   - Alliance S01: f25db97670dc3562e12d36600449f99dc8d8e020 (PINKCONCRETE mirror)
    - License: GNU GPL-3.0-or-later
 
 2. **Stronghold-RL** (Algorithmic & IPC Architecture Reference)

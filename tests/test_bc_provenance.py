@@ -55,9 +55,14 @@ def test_release_formatting_preserves_only_verified_sources(
 
     from ash_rl import run_manifest as manifest
 
-    assert encoding_hash() == "4307070f5a848711aeb405664289340ed30bc7c6a2ccaf2cba108b7be4f52bf9"
+    # RC3 uses actual reward-slot tiers and forwards the verified field preload.
+    # Old checkpoints must not silently share their rollout hashes with RC3.
+    assert encoding_hash() == "8a7b716c0ee89d675bb8d7b679b60d00f9594dd36a375a448a6be6a401aa1a21"
+    assert encoding_hash(True) == (
+        "f8515cfc1994868018c2c9f584a14a676f375f61f0c6239be5fc1825c1ba459f"
+    )
     assert manifest.parallel_fields_hash() == (
-        "7571054e5248324e7cf42f74ca85ee9f0e780265f0bf526970c130248b92436a"
+        "5ec13dbd65d999e3aa50f12ff31b001d5ec32973c1616207d031e9bcefc166e9"
     )
     original = manifest.ROOT
     monkeypatch.setattr(manifest, "ROOT", tmp_path)

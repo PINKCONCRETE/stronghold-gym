@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from panel import START
-from suites import BONDS, FROZEN, OFFICIAL
+from suites import BONDS, FROZEN, LEGACY_PINS, OFFICIAL
 from tasks import capture
 
 from ash_rl.competitive_rollout import pinned_competitive_mode
@@ -19,6 +19,7 @@ def write(tasks):
         entries=[],
         rules=rules,
         encoding=encoding,
+        legacyPins=LEGACY_PINS,
         start=START,
         frozen=FROZEN,
         official=OFFICIAL,

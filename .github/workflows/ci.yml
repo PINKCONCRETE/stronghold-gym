@@ -39,9 +39,18 @@ jobs:
       - name: Set up Python 3.11
         run: uv python install 3.11
 
-      - name: Sync dependencies (data + sim + dev + CPU PyTorch)
+      - name: Sync Gym dependencies
         run: |
           uv sync --locked --python 3.11 --extra data --extra sim --extra dev
+      - name: Verify the CPU-only Gym and action semantics before installing PyTorch
+        run: |
+          node --test tests/check_ai_runtime.mjs tests/check_steps.mjs
+          .venv/bin/ash-gym-check --scenario solo --start 57 --games 1 --count-work
+          .venv/bin/python examples/gym_agent.py
+          .venv/bin/ash-stronghold-bench --puzzle economy
+
+      - name: Install CPU PyTorch and logging
+        run: |
           uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
           uv pip install --python .venv/bin/python tensorboard
 
@@ -49,10 +58,10 @@ jobs:
         run: .venv/bin/python scripts/check_release_files.py
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check src tests
+        run: uv run --no-sync ruff check src tests examples/gym_agent.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check src tests
+        run: uv run --no-sync ruff format --check src tests examples/gym_agent.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
 
       - name: Mypy strict check
         run: uv run --no-sync mypy src tests
@@ -65,4 +74,4 @@ jobs:
           echo "ASH_FIELD_TEST_BINARY=$GITHUB_WORKSPACE/target/release/ash-field" >> "$GITHUB_ENV"
 
       - name: Pytest (including native Gym against the pinned Node referee)
-        run: .venv/bin/python -m pytest -ra --durations=15
+        run: .venv/bin/python -m pytest tests arena/test_open32.py -ra --durations=15

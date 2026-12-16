@@ -7,8 +7,9 @@ with zero ``bot.js`` assistance at combat start.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import torch
 from numpy.typing import NDArray
 
 from ash_core.surrogate_schema import (
@@ -21,6 +22,9 @@ from ash_core.surrogate_schema import (
     SURROGATE_UNIT_FEAT_DIM,
     SURROGATE_WAVE_FEAT_DIM,
 )
+
+if TYPE_CHECKING:
+    import torch
 
 # Entity token sequence (174 tokens total):
 #   1 global + 36 tiles + 26 bonds + 5 shop + 23 units + 64 choices + 3 teammates + 16 waves
@@ -162,55 +166,53 @@ def describe_tactical_action(primary: int, arg_slot: int = 0, arg_dir: int = 0) 
     return f"unknown_{primary}"
 
 
+# One little-endian, unaligned view for NumPy agents. The GPU batch decoder
+# below copies three contiguous segments before transfer and keeps the same order.
+TACTICAL_DTYPE = np.dtype(
+    [
+        ("global_vec", "<f4", (TACTICAL_GLOBAL_DIM,)),
+        ("tile_tokens", "<f4", (TACTICAL_NUM_TILES, TACTICAL_TILE_FEAT_DIM)),
+        ("bond_tokens", "<f4", (TACTICAL_NUM_BONDS, TACTICAL_BOND_FEAT_DIM)),
+        ("shop_tokens", "<f4", (TACTICAL_NUM_SHOP, TACTICAL_SHOP_FEAT_DIM)),
+        ("unit_tokens", "<f4", (TACTICAL_NUM_UNITS, TACTICAL_UNIT_FEAT_DIM)),
+        ("choice_tokens", "<f4", (TACTICAL_NUM_CHOICES, TACTICAL_CHOICE_FEAT_DIM)),
+        ("teammate_tokens", "<f4", (TACTICAL_NUM_TEAMMATES, TACTICAL_TEAMMATE_FEAT_DIM)),
+        ("wave_tokens", "<f4", (TACTICAL_NUM_WAVES, TACTICAL_WAVE_FEAT_DIM)),
+        ("global_ids", "<i4", (TACTICAL_NUM_GLOBAL_IDS,)),
+        ("tile_ids", "<i4", (TACTICAL_NUM_TILES,)),
+        ("bond_ids", "<i4", (TACTICAL_NUM_BONDS,)),
+        ("shop_ids", "<i4", (TACTICAL_NUM_SHOP,)),
+        ("unit_ids", "<i4", (TACTICAL_NUM_UNITS,)),
+        ("unit_item_ids", "<i4", (TACTICAL_NUM_UNITS, TACTICAL_MAX_UNIT_ITEMS)),
+        ("choice_ids", "<i4", (TACTICAL_NUM_CHOICES,)),
+        ("teammate_ids", "<i4", (TACTICAL_NUM_TEAMMATES,)),
+        ("wave_ids", "<i4", (TACTICAL_NUM_WAVES,)),
+        ("bond_mask", "i1", (TACTICAL_NUM_BONDS,)),
+        ("shop_mask", "i1", (TACTICAL_NUM_SHOP,)),
+        ("unit_mask", "i1", (TACTICAL_NUM_UNITS,)),
+        ("choice_mask", "i1", (TACTICAL_NUM_CHOICES,)),
+        ("teammate_mask", "i1", (TACTICAL_NUM_TEAMMATES,)),
+        ("wave_mask", "i1", (TACTICAL_NUM_WAVES,)),
+        ("primary_mask", "i1", (TACTICAL_NUM_PRIMARY,)),
+        ("place_tile_mask", "i1", (TACTICAL_NUM_PLACE_UNITS, TACTICAL_NUM_TILES)),
+        ("equip_target_mask", "i1", (TACTICAL_NUM_EQUIP, TACTICAL_NUM_PLACE_UNITS)),
+    ]
+)
+
+
+def unpack_tactical_observation(raw: NDArray[np.uint8]) -> dict[str, NDArray[np.generic]]:
+    """View a single contiguous observation without copying or importing PyTorch."""
+    if raw.shape != (TACTICAL_BIN_BYTES,) or raw.dtype != np.uint8 or not raw.flags.c_contiguous:
+        raise ValueError(f"Expected one contiguous uint8 frame of {TACTICAL_BIN_BYTES} bytes")
+    record = raw.view(TACTICAL_DTYPE)[0]
+    return {name: record[name] for name in TACTICAL_DTYPE.names or ()}
+
+
 def pack_tactical_binary_obs(obs: dict[str, torch.Tensor]) -> bytes:
     """Pack one live encoder observation in the Node collector's little-endian field order."""
-    sections = (
-        (
-            "<f4",
-            (
-                "global_vec",
-                "tile_tokens",
-                "bond_tokens",
-                "shop_tokens",
-                "unit_tokens",
-                "choice_tokens",
-                "teammate_tokens",
-                "wave_tokens",
-            ),
-        ),
-        (
-            "<i4",
-            (
-                "global_ids",
-                "tile_ids",
-                "bond_ids",
-                "shop_ids",
-                "unit_ids",
-                "unit_item_ids",
-                "choice_ids",
-                "teammate_ids",
-                "wave_ids",
-            ),
-        ),
-        (
-            "i1",
-            (
-                "bond_mask",
-                "shop_mask",
-                "unit_mask",
-                "choice_mask",
-                "teammate_mask",
-                "wave_mask",
-                "primary_mask",
-                "place_tile_mask",
-                "equip_target_mask",
-            ),
-        ),
-    )
     raw = b"".join(
-        obs[name].detach().cpu().numpy().astype(dtype, copy=False).tobytes()
-        for dtype, names in sections
-        for name in names
+        obs[name].detach().cpu().numpy().astype(TACTICAL_DTYPE[name].base, copy=False).tobytes()
+        for name in TACTICAL_DTYPE.names or ()
     )
     if len(raw) != TACTICAL_BIN_BYTES:
         raise ValueError(f"Expected one tactical observation ({TACTICAL_BIN_BYTES} bytes)")
@@ -222,6 +224,8 @@ def unpack_tactical_binary_batch(
     device: torch.device,
 ) -> dict[str, torch.Tensor]:
     """Zero-loop unpack of ``(B, TACTICAL_BIN_BYTES)`` uint8 buffer onto ``device``."""
+    import torch
+
     if raw_batch.ndim != 2 or int(raw_batch.shape[1]) != TACTICAL_BIN_BYTES:
         msg = f"Expected shape (B, {TACTICAL_BIN_BYTES}), got {tuple(raw_batch.shape)}"
         raise ValueError(msg)

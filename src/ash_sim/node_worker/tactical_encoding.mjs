@@ -1187,7 +1187,11 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
       bandRec?.skills?.length ? 1.0 : 0.0,
       bandDisabled,
       Number(card?.price || 0) / 10.0,
-      Number(card?.tier || rewardSlot?.tier || 1) / 6.0,
+      // The public slot has an ID. The offer's target tier can differ from
+      // the actual roll when stock runs out or an effect mixes tiers.
+      Number(mObj[Symbol.for('ash.arena.s01')]
+        ? (card?.tier || rewardSlot?.tier || 1)
+        : rewardSlot?.id ? gd.tierOf(rewardSlot.id) : (card?.tier || 1)) / 6.0,
       Number(card?.killChance ?? 0.5),
       card?.kind === 'bounty' ? 1.0 : 0.0,
       rewardMerge,

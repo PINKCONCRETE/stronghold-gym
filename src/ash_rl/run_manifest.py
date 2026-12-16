@@ -22,28 +22,28 @@ def file_hash(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _source_root() -> Path:
+    directory = ROOT / "src"
+    return directory if directory.is_dir() else Path(__file__).resolve().parents[1]
+
+
 def headless_hash() -> str:
-    loader = ROOT / "src/ash_sim/node_worker/headless_exact.mjs"
+    loader = _source_root() / "ash_sim/node_worker/headless_exact.mjs"
     return hashlib.sha256(loader.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-# The V7.5 training files predate two formatting-only edits for the source release.
-# These exact source pairs have identical Python ASTs or differ by one trailing
-# newline in the worker. Never normalize a new edit or an unrelated file.
+# Only this original release formatting change preserves the Python AST.
+# The RC3 field worker changes its preload behavior and must retain a new hash.
 _FORMAT_EQUIVALENTS = {
     (
         "ash_rl/live_observation.py",
         "8d2ff705540e2127438b2420b2dd5cf1c0ae8d6e03ff2fdbe7ddb1e0bac95f86",
     ): "3f310de7f66e281135768223f7f22f085400bf7ad03d3dcb8bcafc1a723493e5",
-    (
-        "ash_sim/node_worker/parallel_fields.mjs",
-        "ad6de7dd0966fd24a7cc1c1fe1a0c3849850f26f2eb19c6d37e3953aed7f3291",
-    ): "d8f1f7480b50b9d54d42f537faa9fc7b6c40f5d670a4ff1d8a56680c6891aede",
 }
 
 
 def _compatible_source_hash(relative: str) -> str:
-    raw = (ROOT / "src" / relative).read_bytes().replace(b"\r\n", b"\n")
+    raw = (_source_root() / relative).read_bytes().replace(b"\r\n", b"\n")
     actual = hashlib.sha256(raw).hexdigest()
     return _FORMAT_EQUIVALENTS.get((relative, actual), actual)
 
@@ -81,6 +81,7 @@ def encoding_hash(command_actions: bool = False) -> str:
     if command_actions:
         paths += (
             "ash_sim/node_worker/command_actions.mjs",
+            "ash_sim/node_worker/command_intent.mjs",
             "ash_sim/node_worker/command_loader.mjs",
         )
     return digest(

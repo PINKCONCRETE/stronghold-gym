@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from ash_core.config import DEFAULT_GAME_VERSION, ModeConfig
 from ash_core.schema import ActionKind, GamePhase, StrongholdAction, StrongholdState
+from ash_sim.referees import installed_protocol, solo_twenty
 
 
 class SimBackend(Protocol):
@@ -48,6 +49,7 @@ class NodeIpcBackend:
         game_version: str = DEFAULT_GAME_VERSION,
     ) -> None:
         self._worker_script = worker_script or default_rl_bridge_script()
+        self._solo_twenty = False
         self._node_binary = node_binary
         self._game_version = game_version
         self._proc: subprocess.Popen[bytes] | None = None
@@ -60,8 +62,13 @@ class NodeIpcBackend:
             raise FileNotFoundError(msg)
         env = os.environ.copy()
         env["ASH_GAME_VERSION"] = self._game_version
+        command = [self._node_binary]
+        if self._solo_twenty and self._worker_script == default_rl_bridge_script():
+            env["ASH_SOLO_PROTOCOL_ROOT"] = str(installed_protocol(True))
+            loader = self._worker_script.with_name("solo_rules.mjs")
+            command.append("--import=" + loader.resolve().as_uri())
         self._proc = subprocess.Popen(
-            [self._node_binary, str(self._worker_script)],
+            [*command, str(self._worker_script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -88,9 +95,11 @@ class NodeIpcBackend:
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         # Upstream binds kits and sim data at import time, once per Node process.
         game_version = payload.get("mode", {}).get("game_version", self._game_version)
-        if game_version != self._game_version:
+        solo = solo_twenty(payload["mode"]) if "mode" in payload else self._solo_twenty
+        if game_version != self._game_version or solo != self._solo_twenty:
             self.close()
             self._game_version = game_version
+            self._solo_twenty = solo
         proc = self._ensure_started()
         assert proc.stdin is not None
         assert proc.stdout is not None

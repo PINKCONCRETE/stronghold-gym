@@ -12,8 +12,8 @@ Match.prototype.start = function (...args) {
   return start.apply(this, args);
 };
 
-// These settings are private to the child. The field worker uses an empty
-// execArgv, so it cannot recursively install the parallel runner.
+// Only the optional simulator preload is inherited by field workers.
+// Never recursively install this parallel runner.
 process.env.ASH_V5_LEARNER_FIELDS = '1';
 process.env.ASH_V5_FIELD_GROUP = 'balanced';
 installParallelFields({threads:Number(process.env.ASH_EXACT_FIELD_THREADS || 2)});
