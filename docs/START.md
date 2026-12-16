@@ -39,12 +39,11 @@ uv run --no-sync python -m ash_rl.competitive_ppo --run-dir runs/preview-cpu --m
 uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1.jsonl
 ```
 
-复放器核对动作合法性、四席结算和终局。成功时显示 `Verified 1 complete exact matches`。该例用于验证安装和训练流程。策略强弱请用独立种子评测，参见[小规模对照结果](../research/v7/LEARNING.md)。
+复放器核对动作合法性、四席结算和终局。成功时显示 `Verified 1 complete exact matches`。该例用于验证安装和训练流程。策略强弱请用独立种子评测。
 
 ## 研究与开发
 
 - **裁判和加速**　完整对局按 [Stronghold-Protocol 固定提交](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) 结算。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
-- **训练记录**　此前的[单席 BC 与 PPO 对照](../research/v7/LEARNING.md)使用另一组 64 局协议，留出集存活从 23/64 变为 16/64，结论为 `HOLD`。两套评测分别报告。
 - **模块分工**　`ash_core` 定义状态和动作，`ash_data` 处理版本数据，`ash_sim` 提供仿真环境，`ash_rl` 实现策略、训练与评测。实机接入由独立项目 `arknights-harness` 维护。
 
 <details>

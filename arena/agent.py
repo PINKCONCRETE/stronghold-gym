@@ -1,4 +1,4 @@
-"""Your local entry point for: python arena/panel.py --policy custom --out my.jsonl."""
+"""Your local entry point for: python arena/team.py --policy custom --out my.jsonl."""
 
 
 def act(obs):

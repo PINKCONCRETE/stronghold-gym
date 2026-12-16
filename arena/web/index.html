@@ -8,9 +8,9 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a1014">
   <link rel="icon" type="image/svg+xml" href="mark.svg">
-  <link rel="stylesheet" href="style.css?v=2">
-  <script defer src="board.js?v=2"></script>
-  <script defer src="app.js?v=2"></script>
+  <link rel="stylesheet" href="style.css?v=3">
+  <script defer src="board.js?v=3"></script>
+  <script defer src="app.js?v=3"></script>
 </head>
 <body id="top">
   <header><div class="wrap head">
@@ -31,21 +31,21 @@
         <a href="#lab" id="teaser"><span class="tag">R14</span> 同一件装备，给谁更好？<span class="cap">试一试</span></a>
       </div>
     </div></div>
-    <noscript>启用 JavaScript 可查看逐局成绩和互动题。也可直接<a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">阅读评测协议</a>。</noscript>
+    <noscript>启用 JavaScript 可查看赛道和互动题。也可直接<a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">阅读评测协议</a>。</noscript>
     <section class="wrap" id="ranking">
-      <div class="sectiontop"><div><h2>策略排行榜</h2><p class="sub">同赛道、同规则、同一组开局。点开任一行查看结果。</p></div>
-        <div class="chooser"><label for="sort">排序依据</label>
-        <select id="sort"></select><button id="import" class="outline" hidden>本地对比</button><input type="file" hidden id="file" accept=".jsonl,application/json,text/plain"></div>
+      <div class="sectiontop"><div><h2>策略排行榜</h2><p class="sub">按规则版本和对局模式分组。只收录通过审核的公开结果。</p></div>
+        <button class="outline" id="import">导入本地记录</button><input type="file" hidden id="file" accept=".jsonl,application/json,text/plain">
       </div>
       <div id="division" class="tabs" role="group" aria-label="选择赛道">
         <button data-view="team">四人协作</button><button data-view="solo">单人挑战</button><button data-view="broadcast">播报榜</button><button data-view="efficiency">击杀效率</button><button data-view="layers">叠层</button>
       </div>
-      <div class="context"><select id="group" aria-label="选择同条件对照组"></select><span id="summary"></span></div>
+      <div class="context"><b id="groupTitle"></b><span id="summary"></span></div>
       <p class="note" id="explain"></p><div id="feedback" role="status"></div>
-      <div class="tablebox"><table aria-label="各策略在同一组开局的成绩"><thead id="columns"></thead><tbody id="rankingRows"></tbody></table></div>
-      <div class="keyline"><div class="legend" id="legend"></div><span id="source"></span></div>
-      <div id="details"></div>
-      <p class="caption" id="caution"></p>
+      <div class="tablebox">
+        <table aria-label="各策略在同一组开局的成绩"><thead id="columns"></thead><tbody id="rankingRows"></tbody></table>
+        <div id="blank"><svg width="58" height="42" viewBox="0 0 58 42" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 37V22H16V37M22 37V8H36V37M42 37V16H55V37"/><path d="M0 37H58M29 1V5M24 3L26 6M34 3L32 6" /></svg>
+        <h3 id="blankTitle"></h3><p id="blankDesc"></p><a href="#enter" class="link">查看参赛步骤</a></div>
+      </div>
     </section>
     <section class="wrap" id="lab">
       <div class="sectiontop">
@@ -83,8 +83,8 @@
     </section>
     <section class="wrap" id="rules">
       <h2>评测规则</h2>
-      <details open><summary>哪些结果可以比较？</summary><p>只比较同一组里的结果。四席策略共同控制整队。单人按模型、裁判版本和开局分组，历史复测独立呈现。所有失败局都保留，未记录的指标显示为缺失。公开种子用于开发调试，不能证明对未见局面的泛化。</p></details>
-      <details><summary>播报榜怎样计算？</summary><p>同组策略在相同 64 局中同时上场，每种策略在每个座位各打 16 局。逐局按本席结算伤害除以全队结算伤害，全队为零时记 0，再对 64 局取均值。至少两席有输出且本席伤害严格大于其余各席，才记一次独占第一。历史结算可能包含隐藏阶段。</p></details>
+      <details open><summary>哪些结果可以比较？</summary><p>只比较同一组里的结果。四席策略共同控制整队。单人按模型、裁判版本和开局分组，各项成绩经审核后展示。所有失败局都保留，未记录的指标显示为缺失。公开种子用于开发调试，不能证明对未见局面的泛化。</p></details>
+      <details><summary>播报榜怎样计算？</summary><p>同组策略在相同 64 局中同时上场，每种策略在每个座位各打 16 局。逐局按本席结算伤害除以全队结算伤害，全队为零时记 0，再对 64 局取均值。至少两席有输出且本席伤害严格大于其余各席，才记一次独占第一。主战和后续阶段应分开报告。</p></details>
       <details><summary>击杀效率和叠层记录在哪个时刻？</summary><p>效率只报告有明确战斗计时的场次。击杀中位时间仅统计击杀成功的局，并列出全样本击杀率。叠层取主 Boss 开战时存活席位的生效羁绊层数之和，仅对到场局求中位数。两项都需要结合到场率解读。</p></details>
       <details><summary>Open 32 如何复验？</summary><p>每种策略从第 1 回合打满 32 个固定种子，独立决策四席。网页本地对比只读取文件结构，不上传。正式提交需方法说明和完整记录，经原版裁判复放与人工审核后更新。复放能验证结果一致性，不能单独证明未使用隐藏信息。</p>
         <a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">完整协议与复验步骤</a></details>

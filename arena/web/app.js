@@ -98,184 +98,65 @@ function diagram(id, t, selected, direction = null, gone = -1) {
   $(id).innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 348" role="img" aria-label="${esc(label)}">${defs}${ground}${tokens}</svg>`;
 }
 diagram("banner", data.tasks.r14_equip, 7);
-const glyph = id => {
-  const path = {scan:"M3 5h18M3 12h12M3 19h7",center:"M12 2v20M2 12h20M6 6h12v12H6z",tiny:"M3 15l5-7 5 9 7-13M3 20h18",local:"M4 4h16v16H4zM8 12h8M12 8v8"}[id];
-  return `<span class="glyph ${id}"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="${path}"/></svg></span>`;
-};
 
-const panels=data.panels;
-const sum=a=>a.reduce((s,x)=>s+x,0);
-const mean=a=>a.length?sum(a)/a.length:null;
-const med=a=>{a=a.filter(Number.isFinite).sort((x,y)=>x-y);return a.length?(a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2:null;};
-const ratio=x=>x==null?"—":pct(x);
-const value=x=>x==null?"—":fmt(x,2);
-const secs=x=>x==null?"—":fmt(x,2)+" s";
-const charts={
-  team:{groups:["team64","team32"],cols:[["团队通关","win",ratio],["四席到场","all",ratio],["全员通关","clean",ratio]]},
-  solo:{groups:["alphadev","alphagym","solo64"],cols:[["主 Boss","win",ratio],["主战到场","reach",ratio],["隐秘核心","hidden",ratio]]},
-  broadcast:{groups:["mix","expert","vanilla"],cols:[["平均占比","share",ratio],["独占第一","lead",value],["有输出","positive",ratio]]},
-  efficiency:{groups:["alphadev","alphagym"],cols:[["主战击杀率","win",ratio],["击杀中位","time",secs],["隐秘中位","htime",secs]]},
-  layers:{groups:["team32","alphadev","alphagym"],cols:[["主战中位","layers",value],["主战到场","reach",ratio],["最高层数","peak",value]]}
+const fields={
+  team:["四人协作","团队通关率","四席到场率","全员通关率","四个座位均由提交策略独立控制。用固定 32 局比较整队通关和减员。"],
+  solo:["单人挑战","主 Boss","隐秘核心","主战到场率","按难度与裁判版本分组，单独记录主 Boss 与隐秘核心的结果。"],
+  broadcast:["播报榜","平均占比","独占第一","有输出率","四种策略同场轮换座位，比较各自的 Boss 伤害贡献。"],
+  efficiency:["击杀效率","主战击杀率","主战中位时间","隐秘中位时间","只计成功击杀局的战斗时长，另列全部开局的击杀率。"],
+  layers:["叠层","主战中位层数","主战到场率","最高层数","仅统计主 Boss 开战时的生效层数。四席模式使用全队总和。"]
 };
-const config={
-  team64:["四席研究组 · 64 局","ABYSS 历史复测 · 同组开局",
-    "每支队伍独立决策四个席位。原生规则与网络使用的观察接口和计算预算不同，开启预演会增加推理耗时。",
-    "研究记录按原始清单逐局核对。到场指进入主 Boss，全员通关还要求四席都存活。","team64"],
-  team32:["Open 32 · 四席自控","终极模拟 · 公开动作可复放",
-    "从第 1 回合开始，四席各用一份独立策略。可上传本地 JSONL 到浏览器预览，文件不会离开设备。",
-    "公开开发集，使用固定的 Node 裁判 f25db976。两条简单规则是接入示例，均已逐步复验。",null],
-  alphadev:["AlphaArk · 作者指定版","单人规程 20 · 8772b8fc",
-    "本项目在 AlphaArk 指定的规则版本复测完整模型。所有 100 个开局均计入，原项目与本项目独立。",
-    "这是指定版本下的模拟成绩。不能外推到其他版本、多人对局或实机。","alpha-dev"],
-  alphagym:["AlphaArk · Gym 版","单人规程 20 · f25db976",
-    "同一套 AlphaArk 模型，在 Gym 固定裁判上独立复测。切换组别可查看作者指定版。",
-    "两个裁判的机制存在差异，仅作同策略跨版本复测。","alpha-gym"],
-  solo64:["历史单人适配 · 64 局","单人 20 难 · confirmC",
-    "叙拉古和维多利亚来自 bluenight258 的 v8.0-2.8.01 单人 ONNX。这里测的是我们做的动作与观测适配，原项目完整部署逻辑没有接入。",
-    "领袖、辅助、早期裁判倍率和动作空间都有差异。这组数据只评价当时的适配方案，不能作为原项目胜率。","solo64"],
-  mix:["四策略混编","64 局 · 每席各 16 局"],
-  expert:["四种原生策略 · 开预演","64 局 · 每席各 16 局"],
-  vanilla:["四种原生策略 · 关预演","64 局 · 每席各 16 局"]
-};
-const fieldNames={coverage:"Coverage",neural_stock:"Neural Stock",student:"Student",market_repeat:"Market Repeat",legacy:"Legacy",adaptive:"Adaptive",ioleta:"Ioleta","ioleta-adaptive":"Ioleta Adaptive"};
-const allMetric={win:"通关",all:"全员到场",clean:"全员通关",share:"占比",lead:"独占第一",positive:"有输出",hidden:"隐秘核心",time:"击杀秒数",htime:"隐秘击杀秒数",layers:"生效层数",peak:"最高层数",reach:"主战到场"};
-const outOf=(games,fn)=>games.filter(fn).length/games.length;
-let view="team", group="team64", current=null, local=null, rows=[], idx=0;
-function metrics(e){
-  const g=e.games, layers=g.map(x=>x.layers).filter(Number.isFinite);
-  return {...e,win:outOf(g,x=>x.win),reach:outOf(g,x=>x.reach>0),all:outOf(g,x=>x.reach===4),
-    clean:outOf(g,x=>x.win&&x.alive===4),hidden:g.some(x=>x.hidden!=null)?outOf(g,x=>x.hidden):null,
-    time:med(g.map(x=>x.seconds)),htime:med(g.map(x=>x.hiddenTime)),layers:med(layers),peak:layers.length?Math.max(...layers):null,
-    share:mean(g.map(x=>x.share??0)),positive:outOf(g,x=>x.own>0),lead:g.filter(x=>x.lead).length};
-}
-function broadcast(key){
-  const team=panels.team64.entries.find(e=>e.id===key);
-  return team.games[0].order.map(id=>{
-    const games=team.games.map(g=>{
-      const slot=g.order.indexOf(id),own=g.damage[slot],total=sum(g.damage);
-      const others=g.damage.filter((_,i)=>i!==slot),rival=Math.max(...others);
-      return {...g,slot,own,total,share:total?own/total:0,lead:rival>0&&own>rival};
-    });
-    return {id,name:fieldNames[id],kind:"四席轮换",games,note:"同一组内每种策略每局只控制一个位置，四种策略一起上场。"};
-  });
-}
-function success(g){
-  return view==="broadcast"?g.lead:view==="layers"?g.reach>0:g.win;
-}
-function hover(g){
-  return `开局 ${g.seed} · ${g.win?"通关":"未通关"}`+(view==="broadcast"?` · ${g.slot+1} 号位 · 占比 ${pct(g.share)}`:view==="team"?` · ${g.reach} 人到场`: ` · ${g.reach?"到场":"未到场"}`)+(g.layers!=null?` · ${g.layers} 层`:"");
-}
-function bars(e,big){
-  return e.games.map((g,i)=>`<button title="${hover(g)}" aria-label="${hover(g)}" class="${success(g)?"yes":""} ${big&&i===idx?"active":""}" data-i="${i}" ${big?pressed(i===idx):'tabindex="-1"'}>${big?num(i+1):""}</button>`).join("");
-}
-function choose(v){
-  view=v;current=null;
-  const groups=charts[v].groups.filter(k=>panels[k]||v==="broadcast");
-  $("group").innerHTML=groups.map(k=>`<option value="${k}">${config[k][0]}</option>`).join("");
-  group=groups[0];
-  $("sort").innerHTML=charts[v].cols.map(([name,k])=>`<option value="${k}">${name}</option>`).join("");
+let view="team",local=null;
+const val=x=>x==null?"—":Number.isFinite(x)?fmt(x,2):esc(x);
+function board(){
+  const f=fields[view];
+  const approved=data.entries.filter(x=>x.view===view);
+  $("summary").textContent="已公开 "+approved.length+" 项";
+  $("groupTitle").textContent=view==="team"?"OPEN 32  /  四席自控":f[0];
+  $("explain").textContent=f[4];
+  $("import").hidden=view!=="team";
+  $("feedback").hidden=view!=="team";
+  $("columns").innerHTML=`<tr><th>名次</th><th>策略</th><th>${f[1]}</th><th>${f[2]}</th><th>${f[3]}</th></tr>`;
   document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===view));
-  paint();
+  $("rankingRows").innerHTML=approved.map(e=>`<tr><td class="rank">${val(e.rank)}</td><td>${esc(e.name)}</td>${e.metrics.map(v=>`<td class="metric">${val(v)}</td>`).join("")}</tr>`).join("");
+  $("blank").hidden=approved.length>0;
+  if(view==="team"&&local) $("rankingRows").innerHTML+=`<tr><td>—</td><td>本地预览<small>未复验</small></td>${local.map(r=>`<td class="metric">${pct(r)}</td>`).join("")}</tr>`;
+  $("blankTitle").textContent=local&&view==="team"?"本地结果仅你可见":"首批成绩待发布";
+  $("blankDesc").textContent=view==="team"?"运行示例策略，导入完整记录，或提交自己的四席方案。":"本赛道还没有公开成绩。不同版本和模式分开发布。";
 }
-function paint(){
-  const isRadio=view==="broadcast",c=config[group],order=$("sort").value;
-  const club=isRadio?broadcast(group):panels[group].entries;
-  const cfg=charts[view], len=club[0].games.length;
-  const lower=order==="time"||order==="htime";
-  rows=club.map(metrics).sort((a,b)=>a[order]==null?1:b[order]==null?-1:lower?a[order]-b[order]:b[order]-a[order]);
-  const offer=group==="team32"&&view==="team";
-  $("import").hidden=!offer;
-  if(local&&offer)rows.push(metrics(local));
-  $("summary").textContent=c[1]+" · 每项 "+len+" 局";
-  $("explain").textContent=isRadio?"四种策略同场轮换。按全样本平均 Boss 伤害占比排序。至少两席有输出且本席严格最高，才计一次独占第一。":view==="layers"?"以主 Boss 开战时的生效层数结算。四人取全队之和，单人取个人层数。只计算实际到场的局。":view==="efficiency"?"战斗时间按评测程序折算为秒，越短越快。仅对成功击杀的局取中位数，通关率仍以全部开局为分母。":c[2];
-  $("caution").textContent=isRadio?"历史记录按四席结算伤害统计，可能含后续隐藏阶段。零伤害局占比计 0。":c[3];
-  const legend=isRadio?["独占第一","其余对局"]:view==="layers"?["到场","未到场"]:["通关","未通关"];
-  $("legend").innerHTML=`<span><i class="yes"></i>${legend[0]}</span><span><i></i>${legend[1]}</span>`;
-  const src=isRadio?"team64":c[4], project=panels[group]?.external;
-  $("source").innerHTML=(project?`<a class="link" href="${project}">模型出处</a>　`:"")+(src?`<a class="link" href="archive/${src}.json" download>下载数值记录</a>`:'<a class="link" href="#enter">提交四席策略</a>');
-  $("columns").innerHTML=`<tr><th>名次</th><th>策略</th>${cfg.cols.map(([name,k])=>`<th class="${k===order?"lit":""}">${name}</th>`).join("")}<th class="stripcol">逐局结果</th></tr>`;
-  $("rankingRows").innerHTML=rows.map((e,i)=>{
-    const rank=e.id==="local"||e[order]==null?0:1+rows.findIndex(t=>t[order]===e[order]);
-    const cols=cfg.cols.map(([name,k,f])=>{
-      const x=e[k],isRate=f===ratio;
-      return `<td class="metric ${k===order?"lit":""}">${f(x)}${x===null?"":isRate?`<small>${Math.round(x*len)}/${len}</small>`:k==="lead"?`<small>共 ${len} 局</small>`:""}</td>`;
-    }).join("");
-    return `<tr data-id="${e.id}" class="${rank===1?"first":""} ${current===e.id?"on":""}"><td class="rank">${rank?num(rank):"—"}</td><td><button class="policy" aria-expanded="${current===e.id}" aria-controls="details">${glyph(["scan","center","tiny"][i%3])}<span>${esc(e.name)}<small>${esc(e.kind)}</small></span></button></td>${cols}<td><div class="strip n${len}">${bars(e,false)}</div></td></tr>`;
-  }).join("");
-  $("feedback").hidden=!offer;
-  detail();
-}
-
-function detail(){
-  const e=rows.find(t=>t.id===current);
-  if(!e){$("details").replaceChildren();return;}
-  const g=e.games[idx], n=e.games.length;
-  const head=view==="broadcast"?`独占第一 ${e.lead} / ${n} 局，平均占比 ${ratio(e.share)}。`:`主战到场 ${Math.round(e.reach*n)} 局，主 Boss 通关 ${Math.round(e.win*n)} 局。`;
-  $("details").innerHTML=`<div class="rowflex"><h3>${esc(e.name)}</h3><button class="link" id="closeDetails">收起</button></div>
-    <p>${esc(e.note)}${head}</p>
-    <div class="squares">${bars(e,true)}</div>
-    <div class="rowflex"><b>第 ${num(idx+1)} 局 · 逐项对照</b><span class="mono">SEED ${g.seed}</span></div>
-    <div class="comparison">${rows.map(t=>{
-      const x=t.games[idx];
-      let info=view==="broadcast"?`${x.slot+1} 号位 · 个人占比 ${ratio(x.share)}<span>${fmt(x.own)} / ${fmt(x.total)} 伤害</span>`:
-       `${x.win?"主 Boss 通关":"主 Boss 未通关"}<span>${view==="team"||group==="team32"?x.reach+" 人到场 · "+x.alive+" 人存活":x.reach?"主战到场":"未到场"}</span>`;
-      if(x.seconds!=null)info+=`<span>主战 ${secs(x.seconds)} · 隐秘 ${secs(x.hiddenTime)}</span>`;
-      if(x.layers!=null)info+=`<span>主战生效层数 ${x.layers}</span>`;
-      if(x.damage && view!=="broadcast") info+=`<span>结算伤害 ${fmt(sum(x.damage))}</span>`;
-      return `<div><b>${esc(t.name)}</b>${info}</div>`;
-    }).join("")}</div>
-    ${group==="team32" && e.id!=="local"?`<div class="idline"><a class="link" href="results/team-${e.id}.jsonl" download>下载 32 局动作记录</a></div><div id="recheck"></div>`:""}`;
-  if($("recheck"))showCode("recheck",verify+"arena/web/results/team-"+e.id+".jsonl");
-  $("closeDetails").onclick=()=>{current=null;paint()};
-  $("details").querySelector(".squares").onclick=ev=>{
-    const b=ev.target.closest("[data-i]");if(!b)return;
-    idx=Number(b.dataset.i);detail();
-    if(ev.detail===0)$("details").querySelector(".active").focus({preventScroll:true});
-  };
-}
-$("rankingRows").onclick=ev=>{
-  const tr=ev.target.closest("tr");if(!tr)return;
-  const key=tr.dataset.id,b=ev.target.closest("[data-i]");
-  const e=rows.find(t=>t.id===key);
-  idx=b?Number(b.dataset.i):Math.max(0,e.games.findIndex(success));
-  current=!b&&key===current?null:key;
-  paint();
-  if(ev.detail===0) $("rankingRows").querySelector('[data-id="'+key+'"] .policy').focus({preventScroll:true});
-  if(current&&$("details").getBoundingClientRect().top>window.innerHeight-120)$("details").scrollIntoView({block:"nearest"});
-};
-$("sort").onchange=paint;
-$("group").onchange=()=>{current=null;group=$("group").value;paint();};
-$("division").onclick=ev=>{const b=ev.target.closest("[data-view]");if(b)choose(b.dataset.view);};
+function choose(v){view=v;board();}
+$("division").onclick=ev=>{const b=ev.target.closest("[data-view]");if(b)choose(b.dataset.view)};
 async function loadLocal(file){
   if(!file)return;
   try{
     if(file.size>16*1024*1024)throw Error();
     const records=(await file.text()).trim().split(/\r?\n/).map(s=>JSON.parse(s)).sort((a,b)=>a.seed-b.seed);
     if(records.length!==32)throw Error();
-    const games=records.map((x,i)=>{
+    const totals=[0,0,0];
+    records.forEach((x,i)=>{
       if(x.protocol!=="open32-team-v1"||x.seed!==data.start+i||x.rules!==data.rules||x.encoding!==data.encoding
         ||JSON.stringify(x.controlled_seats)!=="[0,1,2,3]" || typeof x.victory!=="boolean" || x.seats.length!==4
         || !Array.isArray(x.actions)||!x.actions.length||x.actions.length>16384
         || !x.actions.every(a=>Array.isArray(a)&&a.length===4&&number(a[0],3)&&number(a[1],127)&&number(a[2],35)&&number(a[3],3))
         || !x.seats.every(s=>typeof s.alive==="boolean"&&number(s.damage)) || !Array.isArray(x.phases))throw Error();
-      const start=x.phases.find(p=>p.kind==="boss");
-      if(start && (!Array.isArray(start.active)||start.active.length!==4||!number(start.gate)||!start.active.every(v=>v===null||number(v))))throw Error();
-      return {seed:x.seed,win:x.victory,reach:start?start.active.filter(n=>n!==null).length:0,alive:x.seats.filter(s=>s.alive).length,
-        damage:x.seats.map(s=>s.damage),layers:start?.gate};
+      const boss=x.phases.find(p=>p.kind==="boss");
+      if(boss&&(!Array.isArray(boss.active)||boss.active.length!==4||!boss.active.every(v=>v===null||number(v))))throw Error();
+      totals[0]+=Number(x.victory);totals[1]+=Number(!!boss&&boss.active.every(v=>v!==null));
+      totals[2]+=Number(x.victory&&x.seats.every(s=>s.alive));
     });
-    local={id:"local",name:"我的策略",kind:"本地预览",note:"未经裁判复验，不参与排名。",games};
-    current="local";idx=0;paint();
-    $("feedback").textContent="本地对比完成，未上传。";
-  }catch{$("feedback").textContent="请使用 Open 32 四席协议的完整 32 局 JSONL，最大 16 MiB。"}
+    local=totals.map(n=>n/32);
+    $("feedback").textContent="已在本机读取。文件未上传，结果不计入公开榜。";
+  }catch{local=null;$("feedback").textContent="请使用完整的 Open 32 四席 JSONL，最大 16 MiB。";}
+  board();
   if(local){const b=document.createElement("button");b.className="link";b.textContent="移除本地记录";
-    b.onclick=()=>{local=null;current=null;$("feedback").replaceChildren();paint()};$("feedback").append(b);}
+    b.onclick=()=>{local=null;$("feedback").replaceChildren();board()};$("feedback").append(b);}
   $("file").value="";
 }
 $("import").onclick=()=>$("file").click();
 $("file").onchange=()=>loadLocal($("file").files[0]);
-$("ranking").ondragover=ev=>{if(group==="team32")ev.preventDefault()};
-$("ranking").ondrop=ev=>{ev.preventDefault();if(group==="team32"&&view==="team")loadLocal(ev.dataTransfer.files[0]);};
-function route(){const key=location.hash.slice(1);if(charts[key]){choose(key);$("ranking").scrollIntoView();}}
+$("ranking").ondragover=ev=>ev.preventDefault();
+$("ranking").ondrop=ev=>{ev.preventDefault();if(view==="team")loadLocal(ev.dataTransfer.files[0]);};
+function route(){const key=location.hash.slice(1);if(Object.hasOwn(fields,key)){choose(key);$("ranking").scrollIntoView();}}
 choose("team");route();window.addEventListener("hashchange",route);
 // Exact, precomputed, one-decision alternatives. Never interpolate unplayed actions.
 const catalog={

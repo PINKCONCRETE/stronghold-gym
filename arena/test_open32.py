@@ -1,43 +1,46 @@
-"""Quick protocol checks. Full replay: python arena/render.py."""
+"""Protocol checks and a self-contained four-seat replay."""
 
 import json
-from collections import Counter
 
 import pytest
 from panel import GAMES, START
-from render import ENTRIES, WEB, summary
-from team import instrumented, play, read
+from render import WEB
+from team import PROTOCOL, instrumented, play, read
 
 
-def board():
+def test_public_bundle():
     js = (WEB / "board.js").read_text(encoding="utf-8").strip()
-    return json.loads(js.removeprefix("window.BENCH = ").removesuffix(";"))
+    data = json.loads(js.removeprefix("window.BENCH = ").removesuffix(";"))
+    assert data["entries"] == []
+    assert data["start"] == START
+    assert {k: len(v["options"]) for k, v in data["tasks"].items()} == {
+        "facing": 6,
+        "economy": 3,
+        "alliance_defense": 5,
+        "r14_equip": 8,
+    }
+    assert not (WEB / "results").exists()
+    assert not (WEB / "archive").exists()
 
 
-def test_bundle_matches_receipts():
-    data = board()
-    entries = data["panels"]["team32"]["entries"]
-    assert {row["id"] for row in entries} == set(ENTRIES)
-    for item in entries:
-        rows = read(WEB / "results" / ("team-" + item["id"] + ".jsonl"))
-        assert list(rows) == list(range(START, START + GAMES))
-        assert item["games"] == [summary(r) for r in rows.values()]
-        assert all(set(a[0] for a in r["actions"]) == set(range(4)) for r in rows.values())
-
-
-def test_archives_are_balanced():
-    panels = board()["panels"]
-    for source in (WEB / "archive").glob("*.json"):
-        d = json.loads(source.read_bytes())
-        assert d == panels[d["id"]]
-        for entry in d["entries"]:
-            assert len(set(g["seed"] for g in entry["games"])) in (64, 100)
-    for entry in panels["team64"]["entries"]:
-        if entry["id"] in ("mix", "expert", "vanilla"):
-            assert all(
-                set(Counter(g["order"][seat] for g in entry["games"]).values()) == {16}
-                for seat in range(4)
+def protocol_lines():
+    return [
+        json.dumps(
+            dict(
+                seed=seed,
+                controlled_seats=list(range(4)),
+                protocol=PROTOCOL,
+                actions=[[0, 63, 0, 0]],
             )
+        ).encode()
+        for seed in range(START, START + GAMES)
+    ]
+
+
+def test_complete_seed_panel(tmp_path):
+    path = tmp_path / "panel.jsonl"
+    path.write_bytes(b"\n".join(protocol_lines()))
+    assert list(read(path)) == list(range(START, START + GAMES))
 
 
 @pytest.mark.parametrize(
@@ -56,7 +59,7 @@ def test_archives_are_balanced():
     ],
 )
 def test_reject_bad_inputs(tmp_path, change):
-    lines = (WEB / "results/team-scan.jsonl").read_bytes().splitlines()
+    lines = protocol_lines()
     r = json.loads(lines[0])
     if change == "partial":
         lines.pop()
@@ -86,8 +89,9 @@ def test_reject_bad_inputs(tmp_path, change):
 
 
 def test_replay_does_not_trust_claimed_outcome():
-    r = read(WEB / "results/team-center.jsonl")[START]
     with instrumented() as runtime:
+        r = play(runtime, START, lineup=["custom"] * 4)
+        assert {a[0] for a in r["actions"]} == set(range(4))
         with pytest.raises(ValueError, match="wrong actor"):
             play(runtime, START, actions=r["actions"][:1])
         assert play(runtime, START, actions=r["actions"]) == r
