@@ -513,6 +513,9 @@ function executeTacticalAction(pid, primary, argSlot, argDir) {
   const kind = decisionKind(match, ps);
   if (!kind) return { ok: false, error: 'NO_DECISION' };
   const meta = lastObsMetaBySeat.get(pid);
+  if (primary === READY && meta?.options.some(a => a.intent?.t === 'g.commandChoice')) {
+    return { ok: false, error: 'COMMAND_CHOICE_PENDING' };
+  }
   if (kind === 'prep') {
     prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
   }

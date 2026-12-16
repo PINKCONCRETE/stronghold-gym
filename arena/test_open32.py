@@ -155,7 +155,42 @@ def test_published_pins_and_legacy_contract():
     raw = (WEB / "board.js").read_text(encoding="utf-8").strip()
     data = json.loads(raw.removeprefix("window.BENCH = ").removesuffix(";"))
     assert (data["rules"], data["encoding"]) == pinned_competitive_mode()[1:]
-    assert tuple(data["legacyPins"]) == LEGACY_PINS
+    assert tuple(map(tuple, data["legacyPins"])) == LEGACY_PINS
+    assert len(set(LEGACY_PINS)) == 2
+    assert (data["rules"], data["encoding"]) not in LEGACY_PINS
+    for pins in LEGACY_PINS:
+        with pytest.raises(ValueError, match="Unknown or mixed rule pins"):
+            with instrumented(replay_pins=(pins[0], data["encoding"])):
+                pytest.fail("Historical rules accepted with a different encoder")
+
+
+def test_only_historical_receipts_restore_the_omitted_skill_choice(monkeypatch):
+    import numpy as np
+    from suites import LEGACY_PINS
+
+    from ash_core.tactical_schema import TACTICAL_DTYPE
+    from ash_rl.live_state import hash_entity_id
+
+    # A host environment variable must not change a new run's observation.
+    monkeypatch.setenv("OPEN32_LEGACY_DRAFTS", "1")
+    for pins in (None, *LEGACY_PINS):
+        with instrumented(replay_pins=pins) as (env, *_):
+            frame, actor, _ = env.reset(57)
+            for _ in range(4):
+                obs = frame.view(TACTICAL_DTYPE)[0]
+                action = 64
+                if actor == 0:
+                    action += int(
+                        np.flatnonzero(obs["choice_ids"] == hash_entity_id("band_random")).item()
+                    )
+                frame, actor, _, _, info = env.step(action)
+                assert info["exec_ok"]
+            assert env.decision_state()["own"]["commandDraft"]["choiceId"] == "skill_change_2"
+            mask = frame.view(TACTICAL_DTYPE)[0]["primary_mask"]
+            if pins is None:
+                assert np.flatnonzero(mask).tolist() == [64, 65]
+            else:
+                assert not mask[64:].any()
 
 
 def test_accelerated_stage_log_matches_reference():

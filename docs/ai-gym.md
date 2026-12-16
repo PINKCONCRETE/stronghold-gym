@@ -53,7 +53,8 @@ with gym.make("ash_sim:Stronghold-v0", scenario="solo") as env:
 - 已有多动作头模型可直接使用 `primary_mask`、`place_tile_mask` 和 `equip_target_mask`。[完整字段布局](../src/ash_core/tactical_schema.py)与训练时的 20,303 字节观测对应。
 - 合法整数范围内的屏蔽动作返回 `exec_error="MASKED_ACTION"` 和零奖励，保留当前局面与操作预算。改选合法动作后可继续。上游拒绝请求时检查 `info["exec_error"]`，例如隐藏库存耗尽。越界动作会抛出异常。
 - `reward` 归属于刚行动的 `info["acting_seat"]`，返回的下一份观测属于 `active_seat`。终局用 `info["victory"]` 统计通关，用 `team_boss_damage` 统计全队伤害。
-- 每席每轮最多 28 步准备操作，同一单位每轮最多移动 2 次。选择准备时会依次处理尚未完成的选择，领奖先核对容量和费用。站位、朝向和装备留给策略。
+- 每席每轮最多 28 步准备操作，同一单位每轮最多移动 2 次。准备时领奖先核对容量和费用。站位、朝向和装备留给策略。
+- 「追随者们」或「投机骰子」触发换指令后，`choice_tokens[i, 6] == 1` 标出候选，`choice_ids[i]` 编码对应指令。用 `encode_action(64 + i)` 提交第 `i` 项，下标从 0 开始。选完才可准备，达到 28 步上限后仍可选择。连续触发时每次读取最新观测。
 - 默认开启主动指令宏，目标由上游选择器给出，`command_actions=False` 可关闭。被动指令由裁判自动结算。第一季四席榜保留既有的动作和观测口径，提交时使用 [Arena 入口](../arena/README.md)。
 
 ## 高保真模拟

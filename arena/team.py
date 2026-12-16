@@ -26,9 +26,11 @@ LIMIT = 4096 * SEATS
 
 
 @contextmanager
-def instrumented(profile="fast"):
+def instrumented(profile="fast", *, replay_pins=None):
     """Read the worker's phase counters without adding observations to the policy input."""
     mode, rules, encoding = pinned_competitive_mode()
+    if replay_pins is not None:
+        check(replay_pins in ((rules, encoding), *LEGACY_PINS), "Unknown or mixed rule pins")
     with tempfile.TemporaryDirectory(prefix="open32-") as folder:
         events = Path(folder) / "phases.jsonl"
         with closing(
@@ -39,6 +41,7 @@ def instrumented(profile="fast"):
                 runtime=profile,
                 parallel_fields=2 if profile == "fast" else 0,
                 arena_events=events,
+                arena_legacy_drafts=replay_pins in LEGACY_PINS,
             )
         ) as env:
             yield env, events, rules, encoding
@@ -166,10 +169,9 @@ def read_lines(stream, size):
 
 def verify(path, profile="fast"):
     rows = read(path)
-    with instrumented(profile) as runtime:
-        pins = {(r["rules"], r["encoding"]) for r in rows.values()}
-        current = runtime[2:]
-        check(pins == {current} or pins == {LEGACY_PINS}, "Unknown or mixed rule pins")
+    pins = {(r["rules"], r["encoding"]) for r in rows.values()}
+    check(len(pins) == 1, "Unknown or mixed rule pins")
+    with instrumented(profile, replay_pins=pins.pop()) as runtime:
         for seed, record in sorted(rows.items()):
             result = play(runtime, seed, actions=record["actions"], protocol=record["protocol"])
             # Older Open 32 logs predate per-bond counters. Compare their original fields.

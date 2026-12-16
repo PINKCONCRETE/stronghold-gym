@@ -33,7 +33,9 @@ uv run --no-sync python arena/team.py --verify runs/s01.jsonl
 
 ### 裁判与兼容性
 
-四席默认运行加速版。用 `--runtime reference` 复验同一份记录可直接对照原版。RC3 在准备前检查领奖所需的格子和费用，并保留第一季的奖励选项编码。两组均可复验 RC2 的完整记录，一份文件使用同一组规则与编码指纹。
+四席默认运行加速版。用 `--runtime reference` 复验同一份记录可直接对照原版。新对局会显示本席换指令的候选，用 `(64 + i, 0, 0)` 选择第 `i` 项，下标从 0 开始。第一季的领奖编码保持不变。
+
+两组均可复验 RC2 和 RC3 的完整记录。复验器根据规则与编码指纹恢复历史版本的换指令行为，每份文件只能使用同一对指纹。
 
 单人规程 20 使用 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 的单人敌人倍率。[接入与实测](../docs/ai-gym.md)
 

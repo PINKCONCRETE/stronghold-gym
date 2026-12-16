@@ -55,11 +55,11 @@ def test_release_formatting_preserves_only_verified_sources(
 
     from ash_rl import run_manifest as manifest
 
-    # RC3 uses actual reward-slot tiers and forwards the verified field preload.
-    # Old checkpoints must not silently share their rollout hashes with RC3.
-    assert encoding_hash() == "8a7b716c0ee89d675bb8d7b679b60d00f9594dd36a375a448a6be6a401aa1a21"
+    # Visible command drafts change the options in both policy interfaces.
+    # Rollouts made before this change must keep their original fingerprints.
+    assert encoding_hash() == "94ea3b50e39bebf975392c853c16216382c342bedc47c166a71a02622bab2499"
     assert encoding_hash(True) == (
-        "f8515cfc1994868018c2c9f584a14a676f375f61f0c6239be5fc1825c1ba459f"
+        "56bc9a5a06510c1351cf3e84709281abdf13e3e330891be0c3f7c238d2dd22e9"
     )
     assert manifest.parallel_fields_hash() == (
         "5ec13dbd65d999e3aa50f12ff31b001d5ec32973c1616207d031e9bcefc166e9"

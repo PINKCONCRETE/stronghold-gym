@@ -81,6 +81,7 @@ class TacticalNodeBackend:
         runtime: ExactRuntime | None = None,
         protocol_root: Path | None = None,
         arena_events: Path | None = None,
+        arena_legacy_drafts: bool = False,
     ) -> None:
         self._node_bin = node_bin or shutil.which("node") or "node"
         self._game_version = game_version
@@ -99,7 +100,10 @@ class TacticalNodeBackend:
         self._protocol_root = protocol_root
         if arena_events is not None and (runtime is None or command_actions):
             raise ValueError("S01 requires a verified four-seat runtime without command macros")
+        if arena_legacy_drafts and arena_events is None:
+            raise ValueError("Historical draft masks require an S01 replay")
         self._arena_events = arena_events
+        self._arena_legacy_drafts = arena_legacy_drafts
         self.work_report: Path | None = None
         self.runtime_info: dict[str, Any] = {}
         if parallel_fields is True:
@@ -129,9 +133,12 @@ class TacticalNodeBackend:
             env.pop("ASH_MATCH_LIBRARY", None)
             env.pop("NODE_OPTIONS", None)
             env.pop("OPEN32_EVENTS", None)
+            env.pop("OPEN32_LEGACY_DRAFTS", None)
             if self._arena_events is not None:
                 env["OPEN32_EVENTS"] = str(self._arena_events.resolve())
                 env["ASH_EXPECTED_PIN"] = "f25db976"
+                if self._arena_legacy_drafts:
+                    env["OPEN32_LEGACY_DRAFTS"] = "1"
             env.pop("ASH_WORK_REPORT", None)
             if self.work_report is not None:
                 env["ASH_WORK_REPORT"] = str(self.work_report.resolve())
@@ -365,6 +372,7 @@ class StrongholdTacticalEnv:
         runtime: ExactRuntime | None = None,
         protocol_root: Path | None = None,
         arena_events: Path | None = None,
+        arena_legacy_drafts: bool = False,
     ) -> None:
         if runtime is not None:
             exact_engine = True
@@ -416,6 +424,7 @@ class StrongholdTacticalEnv:
                 runtime=runtime,
                 protocol_root=protocol_root,
                 arena_events=arena_events,
+                arena_legacy_drafts=arena_legacy_drafts,
             )
 
     @property

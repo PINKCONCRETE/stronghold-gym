@@ -12,6 +12,9 @@ if (output && path.basename(worker) === 'tactical_bridge.mjs') {
   const { Match } = await import(pathToFileURL(file));
   // Preserve the original published reward feature for both evaluation and replay.
   Object.defineProperty(Match.prototype, Symbol.for('ash.arena.s01'), { value: true });
+  if (process.env.OPEN32_LEGACY_DRAFTS === '1') {
+    Object.defineProperty(Match.prototype, Symbol.for('ash.arena.legacyDrafts'), { value: true });
+  }
   const record = (match, values) => fs.appendFileSync(output, JSON.stringify({
     seed: match.seed, round: match.round, ...values
   })+'\n');

@@ -163,7 +163,7 @@ function layersOf(boss,strict){
 function summarize(records,spec){
   const n=spec.seeds.length,totals=[0,0,0],rates=[[],[],[],[]],times=[],hidden=[],layers=[];
   const first = records[0];
-  if(!first || ![[data.rules, data.encoding], data.legacyPins].some(pair =>
+  if(!first || ![[data.rules, data.encoding], ...data.legacyPins].some(pair =>
     pair && first.rules===pair[0] && first.encoding===pair[1])) throw Error();
   records.forEach((x,i)=>{
     if(x.protocol!==spec.protocol||x.seed!==spec.seeds[i]||x.rules!==first.rules||x.encoding!==first.encoding

@@ -76,6 +76,7 @@ def encoding_hash(command_actions: bool = False) -> str:
         "ash_core/tactical_schema.py",
         "ash_core/tactical_visibility.json",
         "ash_sim/node_worker/tactical_encoding.mjs",
+        "ash_sim/node_worker/tactical_options.mjs",
         "ash_rl/live_observation.py",
     )
     if command_actions:

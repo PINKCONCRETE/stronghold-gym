@@ -28,11 +28,11 @@ def pinned_competitive_mode(command_actions: bool = False) -> tuple[ModeConfig, 
     mode = evaluation_mode(DEFAULT_GAME_VERSION)
     rules = rule_fingerprint(mode)
     encoding = encoding_hash()
-    # f25db976 with per-slot reward tiers and capacity-aware Ready requests.
+    # f25db976 with visible command drafts and capacity-aware Ready requests.
     # Keep old rollout caches and run manifests separate.
-    if rules != "3c442f9cc95eafc16b020853e7790c9659b2ff350fb9ce1c859f67e6fcddec92":
+    if rules != "d0596fe4f677219c07ac07c359d128d996f9f4a49e0e1323cd68c966645ec674":
         raise ValueError("Competitive rules differ from the pinned f25db976 Node referee")
-    if encoding != "8a7b716c0ee89d675bb8d7b679b60d00f9594dd36a375a448a6be6a401aa1a21":
+    if encoding != "94ea3b50e39bebf975392c853c16216382c342bedc47c166a71a02622bab2499":
         raise ValueError("Competitive observations or tactical action encoding changed")
     return mode, rules, encoding_hash(True) if command_actions else encoding
 
