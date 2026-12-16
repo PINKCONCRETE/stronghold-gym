@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>卫戍协议策略榜 · Stronghold Gym</title>
-  <meta name="description" content="明日方舟卫戍协议离线 AI 评测。单人挑战、四人协作、Boss 伤害占比、击杀时间与叠层。试玩决策题，复放公开基线。">
+  <meta name="description" content="明日方舟卫戍协议离线 AI 评测。单人挑战、四人协作、Boss DPS、击杀用时与叠层。试玩决策题，复验本地记录。">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a1014">
   <link rel="icon" type="image/svg+xml" href="mark.svg">
-  <link rel="stylesheet" href="style.css?v=3">
-  <script defer src="board.js?v=3"></script>
-  <script defer src="app.js?v=3"></script>
+  <link rel="stylesheet" href="style.css?v=4">
+  <script defer src="board.js?v=4"></script>
+  <script defer src="app.js?v=4"></script>
 </head>
 <body id="top">
   <header><div class="wrap head">
@@ -23,7 +23,7 @@
       <div class="intro">
         <div class="eyebrow"><span class="light"></span>STRONGHOLD BENCH <span class="slash">/</span> AI ARENA</div>
         <h1>卫戍协议<span>策略榜</span></h1>
-        <p>在《明日方舟》卫戍协议的离线模拟里，比较单人通关、四人协作与 Boss 伤害。也可以回到同一个局面，亲手试试另一种决策。</p>
+        <p>在《明日方舟》卫戍协议的离线模拟里，比较单人通关、四人协作与 Boss DPS、击杀用时。也可以回到同一个局面，亲手试试另一种决策。</p>
         <div class="flex"><a class="button primary" href="#enter">提交成绩</a><a class="button" href="#lab">试玩决策题</a></div>
       </div>
       <div class="feature">
@@ -84,7 +84,7 @@
     <section class="wrap" id="rules">
       <h2>评测规则</h2>
       <details open><summary>哪些结果可以比较？</summary><p>只比较同一组里的结果。四席策略共同控制整队。单人按模型、裁判版本和开局分组，各项成绩经审核后展示。所有失败局都保留，未记录的指标显示为缺失。公开种子用于开发调试，不能证明对未见局面的泛化。</p></details>
-      <details><summary>播报榜怎样计算？</summary><p>同组策略在相同 64 局中同时上场，每种策略在每个座位各打 16 局。逐局按本席结算伤害除以全队结算伤害，全队为零时记 0，再对 64 局取均值。至少两席有输出且本席伤害严格大于其余各席，才记一次独占第一。主战和后续阶段应分开报告。</p></details>
+      <details><summary>播报榜怎样计算？</summary><p>主 Boss 阶段，个人 DPS 取逐局本席 Boss 伤害除以该场战斗秒数，再对有记录的场次求平均，含未击杀局。团队速杀看成功击杀用时的中位数，越短越好，同时列出全部开局的击杀率。缺少计时或时间为零时不计算 DPS 和用时，无有效样本显示「—」。同一场的击杀用时属于全队，隐秘核心另计。正式组在 64 局中轮换四种策略，每种策略在各位置出现 16 次。本地预览按 32 局分别展示四席，不计入公开排名。</p></details>
       <details><summary>击杀效率和叠层记录在哪个时刻？</summary><p>效率只报告有明确战斗计时的场次。击杀中位时间仅统计击杀成功的局，并列出全样本击杀率。叠层取主 Boss 开战时存活席位的生效羁绊层数之和，仅对到场局求中位数。两项都需要结合到场率解读。</p></details>
       <details><summary>Open 32 如何复验？</summary><p>每种策略从第 1 回合打满 32 个固定种子，独立决策四席。网页本地对比只读取文件结构，不上传。正式提交需方法说明和完整记录，经原版裁判复放与人工审核后更新。复放能验证结果一致性，不能单独证明未使用隐藏信息。</p>
         <a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">完整协议与复验步骤</a></details>

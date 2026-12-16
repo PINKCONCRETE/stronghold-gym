@@ -102,11 +102,37 @@ diagram("banner", data.tasks.r14_equip, 7);
 const fields={
   team:["四人协作","团队通关率","四席到场率","全员通关率","四个座位均由提交策略独立控制。用固定 32 局比较整队通关和减员。"],
   solo:["单人挑战","主 Boss","隐秘核心","主战到场率","按难度与裁判版本分组，单独记录主 Boss 与隐秘核心的结果。"],
-  broadcast:["播报榜","平均占比","独占第一","有输出率","四种策略同场轮换座位，比较各自的 Boss 伤害贡献。"],
+  broadcast:["播报榜","个人 DPS ↑","击杀用时 ↓","团队击杀率","主 Boss 个人秒伤越高越好，团队击杀用时取成功局中位数（秒）。导入 Open 32 可按席位预览。"],
   efficiency:["击杀效率","主战击杀率","主战中位时间","隐秘中位时间","只计成功击杀局的战斗时长，另列全部开局的击杀率。"],
   layers:["叠层","主战中位层数","主战到场率","最高层数","仅统计主 Boss 开战时的生效层数。四席模式使用全队总和。"]
 };
 let view="team",local=null;
+const canPreview=()=>view==="team"||view==="broadcast";
+function broadcastStats(records){
+  const rates=[[],[],[],[]],times=[];
+  let kills=0;
+  for(const x of records){
+    const finals=x.phases.filter(p=>p.kind==="bossEnd");
+    if(!finals.length&&!x.victory)continue;
+    if(finals.length!==1||typeof finals[0].killed!=="boolean"||finals[0].killed!==x.victory)throw Error();
+    const end=finals[0];
+    if(end.killed)kills++;
+    if(end.seconds==null||end.seconds===0)continue;
+    if(!Number.isFinite(end.seconds)||end.seconds<0)throw Error();
+    if(end.killed)times.push(end.seconds);
+    if(end.damage==null)continue;
+    if(!Array.isArray(end.damage)||end.damage.length!==4)throw Error();
+    end.damage.forEach((d,i)=>{
+      if(d==null)return;
+      if(!number(d)||!Number.isFinite(d/end.seconds))throw Error();
+      rates[i].push(d/end.seconds);
+    });
+  }
+  times.sort((a,b)=>a-b);
+  const mid=times.length>>1;
+  const median=times.length?(times.length%2?times[mid]:times[mid-1]/2+times[mid]/2):null;
+  return {dps:rates.map(a=>a.length?a.reduce((s,v)=>s+v/a.length,0):null),counts:rates.map(a=>a.length),median,timed:times.length,kills};
+}
 const val=x=>x==null?"—":Number.isFinite(x)?fmt(x,2):esc(x);
 function board(){
   const f=fields[view];
@@ -114,15 +140,19 @@ function board(){
   $("summary").textContent="已公开 "+approved.length+" 项";
   $("groupTitle").textContent=view==="team"?"OPEN 32  /  四席自控":f[0];
   $("explain").textContent=f[4];
-  $("import").hidden=view!=="team";
-  $("feedback").hidden=view!=="team";
+  $("import").hidden=!canPreview();
+  $("feedback").hidden=!canPreview();
   $("columns").innerHTML=`<tr><th>名次</th><th>策略</th><th>${f[1]}</th><th>${f[2]}</th><th>${f[3]}</th></tr>`;
   document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===view));
   $("rankingRows").innerHTML=approved.map(e=>`<tr><td class="rank">${val(e.rank)}</td><td>${esc(e.name)}</td>${e.metrics.map(v=>`<td class="metric">${val(v)}</td>`).join("")}</tr>`).join("");
   $("blank").hidden=approved.length>0;
-  if(view==="team"&&local) $("rankingRows").innerHTML+=`<tr><td>—</td><td>本地预览<small>未复验</small></td>${local.map(r=>`<td class="metric">${pct(r)}</td>`).join("")}</tr>`;
-  $("blankTitle").textContent=local&&view==="team"?"本地结果仅你可见":"首批成绩待发布";
-  $("blankDesc").textContent=view==="team"?"运行示例策略，导入完整记录，或提交自己的四席方案。":"本赛道还没有公开成绩。不同版本和模式分开发布。";
+  if(view==="team"&&local) $("rankingRows").innerHTML+=`<tr><td>—</td><td>本地预览<small>未复验</small></td>${local.team.map(r=>`<td class="metric">${pct(r)}</td>`).join("")}</tr>`;
+  if(view==="broadcast"&&local){
+    const {dps,counts,median,timed,kills}=local.broadcast;
+    $("rankingRows").innerHTML+=dps.map((v,i)=>`<tr><td>—</td><td>本地席位 ${i+1}<small>未复验</small></td><td class="metric">${val(v)}<small>${counts[i]} 局</small></td><td class="metric">${median===null?"—":val(median)+" s"}<small>${timed} 局</small></td><td class="metric">${pct(kills/32)}<small>${kills}/32</small></td></tr>`).join("");
+  }
+  $("blankTitle").textContent=local&&canPreview()?"本地结果仅你可见":"首批成绩待发布";
+  $("blankDesc").textContent=view==="broadcast"?(local?"按席位预览同队记录。击杀用时和击杀率由四席共享。":"可导入 Open 32 记录预览四席 DPS 和团队击杀速度。"):view==="team"?"运行示例策略，导入完整记录，或提交自己的四席方案。":"本赛道还没有公开成绩。不同版本和模式分开发布。";
 }
 function choose(v){view=v;board();}
 $("division").onclick=ev=>{const b=ev.target.closest("[data-view]");if(b)choose(b.dataset.view)};
@@ -144,7 +174,7 @@ async function loadLocal(file){
       totals[0]+=Number(x.victory);totals[1]+=Number(!!boss&&boss.active.every(v=>v!==null));
       totals[2]+=Number(x.victory&&x.seats.every(s=>s.alive));
     });
-    local=totals.map(n=>n/32);
+    local={team:totals.map(n=>n/32),broadcast:broadcastStats(records)};
     $("feedback").textContent="已在本机读取。文件未上传，结果不计入公开榜。";
   }catch{local=null;$("feedback").textContent="请使用完整的 Open 32 四席 JSONL，最大 16 MiB。";}
   board();
@@ -155,7 +185,7 @@ async function loadLocal(file){
 $("import").onclick=()=>$("file").click();
 $("file").onchange=()=>loadLocal($("file").files[0]);
 $("ranking").ondragover=ev=>ev.preventDefault();
-$("ranking").ondrop=ev=>{ev.preventDefault();if(view==="team")loadLocal(ev.dataTransfer.files[0]);};
+$("ranking").ondrop=ev=>{ev.preventDefault();if(canPreview())loadLocal(ev.dataTransfer.files[0]);};
 function route(){const key=location.hash.slice(1);if(Object.hasOwn(fields,key)){choose(key);$("ranking").scrollIntoView();}}
 choose("team");route();window.addEventListener("hashchange",route);
 // Exact, precomputed, one-decision alternatives. Never interpolate unplayed actions.
