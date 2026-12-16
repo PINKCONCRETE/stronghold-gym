@@ -8,9 +8,9 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a1014">
   <link rel="icon" type="image/svg+xml" href="mark.svg">
-  <link rel="stylesheet" href="style.css?v=4">
-  <script defer src="board.js?v=4"></script>
-  <script defer src="app.js?v=4"></script>
+  <link rel="stylesheet" href="style.css?v=5">
+  <script defer src="board.js?v=5"></script>
+  <script defer src="app.js?v=5"></script>
 </head>
 <body id="top">
   <header><div class="wrap head">
@@ -23,7 +23,7 @@
       <div class="intro">
         <div class="eyebrow"><span class="light"></span>STRONGHOLD BENCH <span class="slash">/</span> AI ARENA</div>
         <h1>卫戍协议<span>策略榜</span></h1>
-        <p>在《明日方舟》卫戍协议的离线模拟里，比较单人通关、四人协作与 Boss DPS、击杀用时。也可以回到同一个局面，亲手试试另一种决策。</p>
+        <p>《明日方舟》卫戍协议 AI 评测基准。用同一组开局比较通关率、Boss 秒伤和盟约层数。</p>
         <div class="flex"><a class="button primary" href="#enter">提交成绩</a><a class="button" href="#lab">试玩决策题</a></div>
       </div>
       <div class="feature">
@@ -37,7 +37,14 @@
         <button class="outline" id="import">导入本地记录</button><input type="file" hidden id="file" accept=".jsonl,application/json,text/plain">
       </div>
       <div id="division" class="tabs" role="group" aria-label="选择赛道">
-        <button data-view="team">四人协作</button><button data-view="solo">单人挑战</button><button data-view="broadcast">播报榜</button><button data-view="efficiency">击杀效率</button><button data-view="layers">叠层</button>
+        <button data-view="team">四人协作</button><button data-view="solo">单人挑战</button><button data-view="broadcast">播报榜</button><button data-view="efficiency">击杀效率</button><button data-view="layers">叠层榜</button>
+      </div>
+      <div id="switches" aria-label="种子组">
+        <div class="seedtabs" role="group" aria-label="对局规模">
+          <button data-suite="official">正式组 · 256 局</button>
+          <button data-suite="quick">快测 · 32 局</button>
+        </div>
+        <label id="bondbox" hidden>盟约 <select id="bond"><option value="total">总层数</option></select></label>
       </div>
       <div class="context"><b id="groupTitle"></b><span id="summary"></span></div>
       <p class="note" id="explain"></p><div id="feedback" role="status"></div>
@@ -67,26 +74,26 @@
       <p class="caption">棋子和场地为示意图。网页读取预先结算的动作结果，完整合法动作及原始状态以本地裁判为准。单题分数不计入整局排名。</p>
     </section>
     <section class="wrap" id="enter">
-      <h2>参加 Open 32 四席挑战</h2>
-      <p class="sub">独立控制四个座位，先在本机跑满 32 局。无需服务器或模型权重。</p>
+      <h2>运行四席评测</h2>
+      <p class="sub">快测用 32 个固定开局。正式组从种子池随机抽取 256 个开局，第一季所有策略使用同一份清单。</p>
       <div class="steps">
         <article><div class="number">01</div><h3>装好环境</h3><p>准备 Git、Node.js 22 和 uv。在新目录克隆仓库，保留规则子模块。</p>
           <a href="https://github.com/PINKCONCRETE/stronghold-gym/blob/main/docs/START.md">安装指南</a></article>
         <article><div class="number">02</div><h3>写一个决策函数</h3><p>在 <code>arena/agent.py</code> 实现 <code>act(obs)</code>。先试跑一局，再用同一套接口跑完整套。</p>
           <a href="https://github.com/PINKCONCRETE/stronghold-gym/blob/main/arena/agent.py">查看示例</a></article>
-        <article><div class="number">03</div><h3>复验并提交</h3><p>附上方法说明、代码版本和 32 局动作记录。维护者用固定裁判复跑后手动更新榜单。</p>
+        <article><div class="number">03</div><h3>复验并提交</h3><p>附上方法说明、代码版本和正式组的 256 局动作记录。维护者用固定裁判复跑后手动更新榜单。</p>
           <a href="https://github.com/PINKCONCRETE/stronghold-gym/issues/new?template=benchmark.yml">在 GitHub 提交</a></article>
       </div>
       <div class="codehead"><label for="snippet">运行命令</label>
-        <select id="snippet"><option value="setup">安装 CPU 环境</option><option value="test">试跑一局</option><option value="run">跑满 32 局</option><option value="check">复验成绩</option></select></div>
+        <select id="snippet"><option value="setup">安装 CPU 环境</option><option value="test">试跑一局</option><option value="run">32 局快测</option><option value="check">复验快测</option><option value="official">256 局正式组</option><option value="certify">复验正式组</option></select></div>
       <div id="terminal"></div>
     </section>
     <section class="wrap" id="rules">
       <h2>评测规则</h2>
-      <details open><summary>哪些结果可以比较？</summary><p>只比较同一组里的结果。四席策略共同控制整队。单人按模型、裁判版本和开局分组，各项成绩经审核后展示。所有失败局都保留，未记录的指标显示为缺失。公开种子用于开发调试，不能证明对未见局面的泛化。</p></details>
-      <details><summary>播报榜怎样计算？</summary><p>主 Boss 阶段，个人 DPS 取逐局本席 Boss 伤害除以该场战斗秒数，再对有记录的场次求平均，含未击杀局。团队速杀看成功击杀用时的中位数，越短越好，同时列出全部开局的击杀率。缺少计时或时间为零时不计算 DPS 和用时，无有效样本显示「—」。同一场的击杀用时属于全队，隐秘核心另计。正式组在 64 局中轮换四种策略，每种策略在各位置出现 16 次。本地预览按 32 局分别展示四席，不计入公开排名。</p></details>
-      <details><summary>击杀效率和叠层记录在哪个时刻？</summary><p>效率只报告有明确战斗计时的场次。击杀中位时间仅统计击杀成功的局，并列出全样本击杀率。叠层取主 Boss 开战时存活席位的生效羁绊层数之和，仅对到场局求中位数。两项都需要结合到场率解读。</p></details>
-      <details><summary>Open 32 如何复验？</summary><p>每种策略从第 1 回合打满 32 个固定种子，独立决策四席。网页本地对比只读取文件结构，不上传。正式提交需方法说明和完整记录，经原版裁判复放与人工审核后更新。复放能验证结果一致性，不能单独证明未使用隐藏信息。</p>
+      <details open><summary>两组开局怎么选？</summary><p>Open 32 用于调试。正式组 Frozen 256 第一季的 256 个种子从正 31 位整数中随机抽取，互不重复，与快测无交集。两组单独统计，整局评测保留所有开局。<a href="https://github.com/PINKCONCRETE/stronghold-gym/blob/main/arena/frozen256.json">查看种子清单</a></p></details>
+      <details><summary>播报榜怎样计算？</summary><p>个人 DPS 取主 Boss 阶段本席伤害除以战斗秒数，再对有记录的场次求平均，包含未击杀局。团队击杀用时取成功局中位数，击杀率以全部开局为分母。四席共享团队用时。缺计时或时间为零的场次跳过秒伤和用时统计。</p></details>
+      <details><summary>总层数和盟约层数在哪个时刻记录？</summary><p>主 Boss 开战时，把存活席位的生效层数相加。选择一个盟约可单独看它的层数。已到场但未激活的盟约记 0，未到场的对局只影响到场率。缺少明细的旧记录仅用于总层数。</p></details>
+      <details><summary>如何复验？</summary><p>网页在浏览器中预览对局记录。提交后，维护者用固定版本裁判重放每个动作，核对版本、席位顺序和结算。</p>
         <a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">完整协议与复验步骤</a></details>
     </section>
   </main>

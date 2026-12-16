@@ -5,13 +5,19 @@ import json
 import pytest
 from panel import GAMES, START
 from render import WEB
-from team import PROTOCOL, instrumented, play, read
+from suites import BONDS, FROZEN, OFFICIAL, QUICK
+from team import PROTOCOL, instrumented, play, read, read_events
 
 
 def test_public_bundle():
     js = (WEB / "board.js").read_text(encoding="utf-8").strip()
     data = json.loads(js.removeprefix("window.BENCH = ").removesuffix(";"))
     assert data["entries"] == []
+    assert data["frozen"] == list(FROZEN)
+    assert data["bonds"] == BONDS
+    assert data["official"] == OFFICIAL
+    assert len(FROZEN) == 256 and not set(FROZEN).intersection(QUICK)
+    assert len(BONDS) == 26 and sum(v[1] for v in BONDS.values()) == 10
     assert data["start"] == START
     assert {k: len(v["options"]) for k, v in data["tasks"].items()} == {
         "facing": 6,
@@ -95,3 +101,48 @@ def test_replay_does_not_trust_claimed_outcome():
         with pytest.raises(ValueError, match="wrong actor"):
             play(runtime, START, actions=r["actions"][:1])
         assert play(runtime, START, actions=r["actions"]) == r
+
+
+def test_frozen_seed_panel(tmp_path):
+    path = tmp_path / "official.jsonl"
+    rows = [
+        dict(seed=seed, controlled_seats=list(range(4)), protocol=OFFICIAL, actions=[[0, 63, 0, 0]])
+        for seed in FROZEN
+    ]
+
+    def save(items):
+        path.write_text("\n".join(json.dumps(r) for r in items), encoding="utf-8")
+
+    save(reversed(rows))
+    assert set(read(path)) == set(FROZEN)
+    for bad in (
+        rows[:-1],
+        rows[:-1] + rows[:1],
+        [dict(rows[0], seed=START), *rows[1:]],
+        [*rows[:-1], dict(rows[-1], protocol=PROTOCOL)],
+    ):
+        save(bad)
+        with pytest.raises(ValueError):
+            read(path)
+
+
+def test_active_layer_counts(tmp_path):
+    path = tmp_path / "counters.jsonl"
+    row = dict(
+        seed=START,
+        kind="boss",
+        active=[12, None, 0, 7],
+        gate=19,
+        byBond=[{"victoriaShip": 8, "skillfulShip": 4}, None, {}, {"yanShip": 7}],
+    )
+    path.write_text(json.dumps(row), encoding="utf-8")
+    assert read_events(path, START)[0]["gate"] == 19
+    for bad in (
+        dict(row, gate=18),
+        dict(row, byBond=[{}, None, {}, {}]),
+        dict(row, byBond=[{"yanShip": 12}, {}, {}, {"yanShip": 7}]),
+        dict(row, byBond=[{"wrongShip": 12}, None, {}, {"yanShip": 7}]),
+    ):
+        path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError):
+            read_events(path, START)

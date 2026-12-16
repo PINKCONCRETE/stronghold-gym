@@ -1,4 +1,4 @@
-"""Open 32 Team. Four policy seats from R1 to the exact match settlement."""
+"""Open 32 quick checks and Frozen 256 season 1 with four independent policy seats."""
 
 import argparse
 import json
@@ -11,7 +11,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from panel import GAMES, SEATS, START, decide
+from panel import SEATS, decide
+from suites import BONDS, OFFICIAL, PANELS, PROTOCOL
 from verify import check, unique
 
 from ash_core import tactical_schema as tac
@@ -23,7 +24,6 @@ from ash_sim.tactical_env import StrongholdTacticalEnv
 ALL = tuple(range(SEATS))
 PATH = Path(__file__).resolve().parent
 LIMIT = 4096 * SEATS
-PROTOCOL = "open32-team-v1"
 
 
 @contextmanager
@@ -78,6 +78,14 @@ def read_events(events, seed):
     check(timeline and all(t["seed"] == seed for t in timeline), "Invalid phase log")
     for t in timeline:
         if t["kind"] == "boss":
+            check(len(t["active"]) == len(t["byBond"]) == SEATS, "Missing player layers")
+            for total, bonds in zip(t["active"], t["byBond"], strict=True):
+                if total is None:
+                    check(bonds is None, "Eliminated seat has layers")
+                    continue
+                check(isinstance(bonds, dict) and set(bonds) <= set(BONDS), "Unknown bond")
+                check(all(type(v) is int and v >= 0 for v in bonds.values()), "Bad bond count")
+                check(sum(bonds.values()) == total, "Per-bond sum mismatch")
             check(sum(x for x in t["active"] if x is not None) == t["gate"], "Wrong layer total")
         if "seconds" in t:
             check(t["seconds"] > 0 and len(t["damage"]) == 4, "Missing battle time")
@@ -86,7 +94,7 @@ def read_events(events, seed):
     return timeline
 
 
-def play(runtime, seed, lineup=None, actions=None):
+def play(runtime, seed, lineup=None, actions=None, protocol=PROTOCOL):
     env, events, rules, encoding = runtime
     events.write_bytes(b"")
     frame, actor, info = env.reset(seed)
@@ -112,7 +120,7 @@ def play(runtime, seed, lineup=None, actions=None):
             final = next((p for p in phases if p["kind"] == "bossEnd"), None)
             check(bool(final and final["killed"]) == info["victory"], "Inconsistent victory")
             return dict(
-                protocol=PROTOCOL,
+                protocol=protocol,
                 seed=seed,
                 rules=rules,
                 encoding=encoding,
@@ -127,16 +135,31 @@ def play(runtime, seed, lineup=None, actions=None):
 
 
 def read(path):
-    check(path.stat().st_size <= 16 * 1024 * 1024, "Max 16 MiB")
+    size = path.stat().st_size
+    check(size <= 128 * 1024 * 1024, "Max 128 MiB")
+    with path.open("rb") as stream:
+        return read_lines(stream, size)
+
+
+def read_lines(stream, size):
     rows = {}
-    for line in path.read_bytes().splitlines():
+    panel = None
+    expected = set()
+    for line in stream:
         check(0 < len(line) <= 1024 * 1024, "Max 1 MiB per record")
         row = json.loads(line, object_pairs_hook=unique)
         seed = row["seed"]
-        check(row["protocol"] == PROTOCOL and row["controlled_seats"] == list(ALL), "Not Team")
+        if panel is None:
+            panel = row["protocol"]
+            check(isinstance(panel, str) and panel in PANELS, "Unknown panel")
+            expected = set(PANELS[panel])
+            check(size <= len(expected) * 512 * 1024, "Panel file too large")
+        seats = row["controlled_seats"]
         check(
-            type(seed) is int and START <= seed < START + GAMES and seed not in rows, "Wrong seed"
+            row["protocol"] == panel and seats == list(ALL) and all(type(n) is int for n in seats),
+            "Wrong panel or seats",
         )
+        check(type(seed) is int and seed in expected and seed not in rows, "Wrong seed")
         check(isinstance(row["actions"], list) and 1 <= len(row["actions"]) <= LIMIT, "Wrong size")
         for a in row["actions"]:
             check(
@@ -145,7 +168,7 @@ def read(path):
             )
             checked(a[1:])
         rows[seed] = row
-    check(len(rows) == GAMES, "Need all 32 distinct seeds")
+    check(bool(expected) and rows.keys() == expected, "Need the complete seed panel")
     return rows
 
 
@@ -153,7 +176,12 @@ def verify(path):
     rows = read(path)
     with instrumented() as runtime:
         for seed, record in sorted(rows.items()):
-            result = play(runtime, seed, actions=record["actions"])
+            result = play(runtime, seed, actions=record["actions"], protocol=record["protocol"])
+            # Older Open 32 logs predate per-bond counters. Compare their original fields.
+            if record["protocol"] == PROTOCOL:
+                for actual, claimed in zip(result["phases"], record["phases"], strict=True):
+                    if "byBond" not in claimed:
+                        actual.pop("byBond", None)
             check(
                 json.dumps(result, sort_keys=True, allow_nan=False)
                 == json.dumps(record, sort_keys=True, allow_nan=False),
@@ -168,11 +196,16 @@ def main():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--verify", type=Path)
     g.add_argument("--policy", choices=["scan", "center", "mixed", "custom"])
+    p.add_argument(
+        "--panel",
+        choices=("quick", "official"),
+        help="quick: Open 32 (default), official: Frozen 256 S01",
+    )
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--out", type=Path)
     args = p.parse_args()
     if args.verify:
-        if args.smoke or args.out:
+        if args.smoke or args.out or args.panel:
             p.error("Use --verify by itself")
         rows = verify(args.verify)
         print(f"Verified {len(rows)} complete teams, {sum(r['victory'] for r in rows)} wins")
@@ -180,13 +213,15 @@ def main():
     if not args.out:
         p.error("--policy requires --out")
     lineup = ["center", "scan"] * 2 if args.policy == "mixed" else [args.policy] * SEATS
+    protocol = OFFICIAL if args.panel == "official" else PROTOCOL
+    seeds = PANELS[protocol]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with instrumented() as runtime, args.out.open("x", encoding="utf-8", newline="\n") as f:
-        for i in range(1 if args.smoke else GAMES):
-            result = play(runtime, START + i, lineup)
+        for seed in seeds[:1] if args.smoke else seeds:
+            result = play(runtime, seed, lineup, protocol=protocol)
             print(json.dumps(result, separators=(",", ":"), allow_nan=False), file=f, flush=True)
             print(
-                START + i,
+                seed,
                 len(result["actions"]),
                 result["victory"],
                 result["phases"][-1],

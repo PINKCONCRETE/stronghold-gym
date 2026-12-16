@@ -2,10 +2,10 @@
   <a href="https://stronghold-gym.orange-plum-1707.chatgpt.site/"><img src="arena/cover.svg" width="100%" alt="Stronghold Gym · AI benchmark for strategy and cooperation"></a>
 </p>
 
-<h3 align="center">卫戍协议的离线 AI 训练环境与可复现实验平台</h3>
+<h3 align="center">《明日方舟》卫戍协议 AI Benchmark</h3>
 <p align="center">
   <a href="https://stronghold-gym.orange-plum-1707.chatgpt.site/"><b>公开榜单</b></a>　·　
-  <a href="https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab"><b>在线挑战</b></a>　·　
+  <a href="https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab"><b>单步实验</b></a>　·　
   <a href="docs/START.md">快速开始</a>　·　
   <a href="arena/README.md">评测协议</a>　·　
   <a href="https://github.com/PINKCONCRETE/stronghold-gym/releases">Releases</a>　·　
@@ -14,44 +14,48 @@
 
 ---
 
-**Stronghold Gym** 为《明日方舟》卫戍协议提供固定版本的无头模拟器、强化学习接口与逐步复验工具。用同一局面比较一次转向，或让四个独立策略协作打完整局。CPU 即可开始。
+**Stronghold Gym** 提供离线训练环境和四席评测工具。在 Python 里写一个决策函数，四个席位各自读取观测，打完一局。评测器保存每一步动作，用同一版裁判就能重放。
 
-### 如果只改一次朝向
+### 四席评测
 
-让角峰保持原位，把灰喉从朝左改成朝上。第二回合，这一波能打出多少伤害？[打开在线挑战](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)，再把动作带回本地逐步复验。网页提供 4 个固定局面和 22 个预先结算的选择，单题不计入排名。
+| 分组 | 开局 | 用途 |
+| --- | --- | --- |
+| Open 32 | 32 个固定种子 | 调试策略、回归测试 |
+| Frozen 256 · S01 | [256 个随机抽取的种子](arena/frozen256.json)，整季固定 | 正式提交、同组比较 |
 
-### 同一批战斗，快了多少
+[四人协作](https://stronghold-gym.orange-plum-1707.chatgpt.site/#ranking)　·　[单人挑战](https://stronghold-gym.orange-plum-1707.chatgpt.site/#solo)　·　[播报榜](https://stronghold-gym.orange-plum-1707.chatgpt.site/#broadcast)　·　[击杀效率](https://stronghold-gym.orange-plum-1707.chatgpt.site/#efficiency)　·　[叠层榜](https://stronghold-gym.orange-plum-1707.chatgpt.site/#layers)
 
-| 第 13 回合混合场景 | V7.4 基线 | V7.5 通用构建 | V7.5 本机优化 |
-| --- | ---: | ---: | ---: |
-| 战斗吞吐（场/秒） | 10.12 | 30.08 | **38.54** |
-| 相对基线 | 1.00× | 2.97× | **3.81×** |
-
-[本机测量与复验](research/v7/PERFORMANCE.md#固定属性位置后的安装版)　i7-13650HX，4 线程，10 轮交错测试。从构造战场计时到返回结算。Rust 支持批量模拟，策略推理可用 CUDA。完整对局由固定版本的 Node 裁判结算，训练速度取决于环境、策略和更新开销。
-
-### Open 32 四席挑战
-
-用 32 个固定开局检验整支队伍。每个席位独立观察、独立决策。提交动作记录后，由维护者复放并审核，首批成绩待发布。
-
-[四人协作](https://stronghold-gym.orange-plum-1707.chatgpt.site/#ranking)　·　[单人挑战](https://stronghold-gym.orange-plum-1707.chatgpt.site/#solo)　·　[播报榜](https://stronghold-gym.orange-plum-1707.chatgpt.site/#broadcast)　·　[击杀效率](https://stronghold-gym.orange-plum-1707.chatgpt.site/#efficiency)　·　[叠层](https://stronghold-gym.orange-plum-1707.chatgpt.site/#layers)
-
-### 写下第一个策略
+### 运行
 
 ```sh
 git clone --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git
 cd stronghold-gym
 ```
 
-按[安装指南](docs/START.md)准备环境。在 [agent.py](arena/agent.py) 实现 `act(obs)`，返回动作、目标和方向三个整数。先跑一局，再提交完整记录。
+按[安装指南](docs/START.md)配置环境。可以先跑一局示例，再把 [agent.py](arena/agent.py) 的 `act(obs)` 换成自己的策略。
 
 ```sh
 uv run --no-sync python arena/team.py --policy custom --smoke --out runs/first.jsonl
 ```
 
-[训练与回放](docs/START.md#训练一局并复放)　·　[模拟器覆盖](research/v7/STATUS.md)　·　[性能报告](research/v7/PERFORMANCE.md)　·　[贡献指南](CONTRIBUTING.md)
+[运行正式组与复验](arena/README.md)　·　[训练与回放](docs/START.md#训练一局并复放)　·　[提交记录](https://github.com/PINKCONCRETE/stronghold-gym/issues/new?template=benchmark.yml)
+
+### 战斗模拟性能
+
+| 场景 | V7.4（场/秒） | V7.5（场/秒） | 相对吞吐 |
+| --- | ---: | ---: | ---: |
+| 第 1 回合 · 开局 | 515.28 | 1,338.61 | 2.60× |
+| 第 13 回合 · 混合 | 10.12 | 30.08 | **2.97×** |
+| 第 13 回合 · 高密度 | 9.37 | 27.68 | 2.95× |
+
+Rust 通用构建，i7-13650HX，4 线程。从战场构造计时到结算返回，取 10 轮交错测试的耗时中位数。[测量方法](research/v7/PERFORMANCE.md#固定属性位置后的安装版)　·　[原生模拟覆盖范围](research/v7/COVERAGE.md)
+
+### 单步实验
+
+第 2 回合，角峰不动，把灰喉从朝左换成朝上。这一波能多打多少伤害？[在网页上试一遍](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)。朝向、升本、联防和装备四个局面共有 22 种可选动作，每项都附带复验命令。
 
 ---
 
-**研究预览**　完整对局使用固定版 [Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) 裁判。评测按版本与模式分组。详见[复验说明](arena/README.md)与[致谢](docs/START.md#致谢与来源)。
+完整对局使用 [Stronghold-Protocol](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) 裁判。[致谢与来源](docs/START.md#致谢与来源)　·　[贡献指南](CONTRIBUTING.md)
 
-[GPL-3.0-or-later](LICENSE)　·　非官方同人研究项目，与游戏官方无关。游戏相关权利归原权利人所有。[第三方声明](THIRD_PARTY_NOTICES.md)
+[GPL-3.0-or-later](LICENSE)　·　非官方同人研究项目，游戏相关权利归原权利人所有。[第三方声明](THIRD_PARTY_NOTICES.md)

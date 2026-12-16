@@ -23,7 +23,9 @@ const commands = {
   ].join("\n"),
   test: run + "--smoke --out runs/smoke.jsonl",
   run: run + "--out runs/open32.jsonl",
-  check: verify + "runs/open32.jsonl"
+  check: verify + "runs/open32.jsonl",
+  official: run + "--panel official --out runs/s01.jsonl",
+  certify: verify + "runs/s01.jsonl"
 };
 function showCode(id, cmd) {
   $(id).innerHTML = `<div class="codebox"><pre><code>${esc(cmd)}</code></pre><button class="copy" type="button">复制命令</button></div>`;
@@ -100,86 +102,161 @@ function diagram(id, t, selected, direction = null, gone = -1) {
 diagram("banner", data.tasks.r14_equip, 7);
 
 const fields={
-  team:["四人协作","团队通关率","四席到场率","全员通关率","四个座位均由提交策略独立控制。用固定 32 局比较整队通关和减员。"],
-  solo:["单人挑战","主 Boss","隐秘核心","主战到场率","按难度与裁判版本分组，单独记录主 Boss 与隐秘核心的结果。"],
-  broadcast:["播报榜","个人 DPS ↑","击杀用时 ↓","团队击杀率","主 Boss 个人秒伤越高越好，团队击杀用时取成功局中位数（秒）。导入 Open 32 可按席位预览。"],
-  efficiency:["击杀效率","主战击杀率","主战中位时间","隐秘中位时间","只计成功击杀局的战斗时长，另列全部开局的击杀率。"],
-  layers:["叠层","主战中位层数","主战到场率","最高层数","仅统计主 Boss 开战时的生效层数。四席模式使用全队总和。"]
+  team:["四人协作","团队通关率","四席到场率","全员通关率","四席独立决策，每局记录全队胜负、到场和存活情况。"],
+  solo:["单人挑战","主 Boss","隐秘核心","主战到场率","按难度与裁判版本分组，分别记录主 Boss 与隐秘核心。"],
+  broadcast:["播报榜","个人 DPS ↑","击杀用时 ↓","团队击杀率","按席位统计主 Boss 秒伤。团队击杀用时取成功局中位数，单位为秒。"],
+  efficiency:["击杀效率","主战击杀率","主战用时","隐秘用时","分别统计主战与隐秘核心的击杀用时中位数，单位为秒。"],
+  layers:["叠层榜","中位层数","最高层数","主战到场率","主 Boss 开战时，统计所有存活席位的生效层数。"]
 };
-let view="team",local=null;
-const canPreview=()=>view==="team"||view==="broadcast";
-function broadcastStats(records){
-  const rates=[[],[],[],[]],times=[];
-  let kills=0;
-  for(const x of records){
-    const finals=x.phases.filter(p=>p.kind==="bossEnd");
-    if(!finals.length&&!x.victory)continue;
-    if(finals.length!==1||typeof finals[0].killed!=="boolean"||finals[0].killed!==x.victory)throw Error();
-    const end=finals[0];
-    if(end.killed)kills++;
-    if(end.seconds==null||end.seconds===0)continue;
+const suites={
+  official:{name:"正式组 · Frozen 256",protocol:data.official,seeds:data.frozen,limit:128},
+  quick:{name:"快测 · Open 32",protocol:"open32-team-v1",seeds:Array.from({length:32},(_,i)=>data.start+i),limit:16}
+};
+let view="team",panel="official",bond="total";
+const loaded=new Map();
+const canPreview=()=>view!=="solo";
+for(const core of [true,false]){
+  const group=document.createElement("optgroup");
+  group.label=core?"核心盟约":"其他羁绊";
+  for(const [id,[label,main]] of Object.entries(data.bonds)){
+    if(main===core)group.append(new Option(label,id));
+  }
+  $("bond").append(group);
+}
+function median(a){
+  if(!a.length)return null;
+  const v=a.slice().sort((a,b)=>a-b),n=v.length>>1;
+  return v.length%2?v[n]:v[n-1]/2+v[n]/2;
+}
+function phases(x,kind){
+  const matches=x.phases.filter(p=>p.kind===kind);
+  if(matches.length>1)throw Error();
+  return matches[0];
+}
+function counter(x){
+  if(!number(x))throw Error();
+  return x;
+}
+function layersOf(boss,strict){
+  if(!Array.isArray(boss.active)||boss.active.length!==4)throw Error();
+  const total=boss.active.reduce((s,v)=>s+(v===null?0:counter(v)),0);
+  if(!number(total)||total!==boss.gate)throw Error();
+  if(!Object.hasOwn(boss,"byBond")&&!strict)return {total,detail:null};
+  if(!Array.isArray(boss.byBond)||boss.byBond.length!==4)throw Error();
+  const detail=Object.create(null);
+  boss.byBond.forEach((parts,i)=>{
+    if(boss.active[i]===null){
+      if(parts!==null)throw Error();
+      return;
+    }
+    if(!parts||typeof parts!=="object"||Array.isArray(parts))throw Error();
+    let sub=0;
+    for(const [key,value] of Object.entries(parts)){
+      if(!Object.hasOwn(data.bonds,key))throw Error();
+      sub+=counter(value);
+      detail[key]=(detail[key]??0)+value;
+    }
+    if(sub!==boss.active[i])throw Error();
+  });
+  return {total,detail};
+}
+function summarize(records,spec){
+  const n=spec.seeds.length,totals=[0,0,0],rates=[[],[],[],[]],times=[],hidden=[],layers=[];
+  records.forEach((x,i)=>{
+    if(x.protocol!==spec.protocol||x.seed!==spec.seeds[i]||x.rules!==data.rules||x.encoding!==data.encoding
+      ||JSON.stringify(x.controlled_seats)!=="[0,1,2,3]"||typeof x.victory!=="boolean"
+      ||!Array.isArray(x.seats)||x.seats.length!==4||!x.seats.every(s=>typeof s.alive==="boolean"&&number(s.damage))
+      ||!Array.isArray(x.actions)||!x.actions.length||x.actions.length>16384
+      ||!x.actions.every(a=>Array.isArray(a)&&a.length===4&&number(a[0],3)&&number(a[1],127)&&number(a[2],35)&&number(a[3],3))
+      ||!Array.isArray(x.phases))throw Error();
+    const boss=phases(x,"boss"),end=phases(x,"bossEnd"),extra=phases(x,"hiddenEnd");
+    if(boss)layers.push(layersOf(boss,spec===suites.official));
+    totals[0]+=Number(x.victory);
+    totals[1]+=Number(!!boss&&boss.active.every(v=>v!==null));
+    totals[2]+=Number(x.victory&&x.seats.every(s=>s.alive));
+    if(!end&&!x.victory&&!boss&&!extra)return;
+    if(!end||typeof end.killed!=="boolean"||end.killed!==x.victory)throw Error();
+    if(extra){
+      if(!end.killed||typeof extra.killed!=="boolean")throw Error();
+      if(extra.seconds!=null&&(!Number.isFinite(extra.seconds)||extra.seconds<0))throw Error();
+      if(extra.killed&&extra.seconds>0)hidden.push(extra.seconds);
+    }
+    if(end.seconds==null||end.seconds===0)return;
     if(!Number.isFinite(end.seconds)||end.seconds<0)throw Error();
     if(end.killed)times.push(end.seconds);
-    if(end.damage==null)continue;
+    if(end.damage==null)return;
     if(!Array.isArray(end.damage)||end.damage.length!==4)throw Error();
-    end.damage.forEach((d,i)=>{
+    end.damage.forEach((d,j)=>{
       if(d==null)return;
       if(!number(d)||!Number.isFinite(d/end.seconds))throw Error();
-      rates[i].push(d/end.seconds);
+      rates[j].push(d/end.seconds);
     });
-  }
-  times.sort((a,b)=>a-b);
-  const mid=times.length>>1;
-  const median=times.length?(times.length%2?times[mid]:times[mid-1]/2+times[mid]/2):null;
-  return {dps:rates.map(a=>a.length?a.reduce((s,v)=>s+v/a.length,0):null),counts:rates.map(a=>a.length),median,timed:times.length,kills};
+  });
+  return {n,team:totals.map(v=>v/n),kills:totals[0],layers,times,hidden,rates};
 }
 const val=x=>x==null?"—":Number.isFinite(x)?fmt(x,2):esc(x);
+const metric=(v,sub="")=>'<td class="metric">'+v+(sub?'<small>'+sub+'</small>':'')+'</td>';
+const timed=a=>metric(a.length?val(median(a))+" s":"—",a.length+" 局");
+function preview(local){
+  const {team,n,kills,rates,times,hidden,layers}=local;
+  const row=(name,body)=>'<tr><td>—</td><td>'+esc(name)+'<small>本地预览</small></td>'+body+'</tr>';
+  const killRate=metric(pct(kills/n),kills+"/"+n);
+  if(view==="team")return row("四人协作",team.map(v=>metric(pct(v))).join(""));
+  if(view==="broadcast")return rates.map((a,i)=>row("席位 "+(i+1),metric(a.length?val(a.reduce((s,x)=>s+x/a.length,0)):"—",a.length+" 局")+timed(times)+killRate)).join("");
+  if(view==="efficiency")return row("击杀效率",killRate+timed(times)+timed(hidden));
+  if(view==="layers"){
+    const values=bond==="total"?layers.map(l=>l.total):layers.filter(l=>l.detail!==null).map(l=>l.detail[bond]??0);
+    return row(bond==="total"?"总层数":data.bonds[bond][0],metric(val(median(values)),values.length+" 局")+metric(values.length?val(Math.max(...values)):"—")+metric(pct(layers.length/n),layers.length+"/"+n));
+  }
+  return "";
+}
 function board(){
-  const f=fields[view];
-  const approved=data.entries.filter(x=>x.view===view);
+  const f=fields[view],local=canPreview()?loaded.get(panel):null;
+  const approved=data.entries.filter(x=>x.view===view&&(view==="solo"||x.panel===panel)&&(view!=="layers"||x.bond===bond));
   $("summary").textContent="已公开 "+approved.length+" 项";
-  $("groupTitle").textContent=view==="team"?"OPEN 32  /  四席自控":f[0];
+  $("groupTitle").textContent=view==="layers"?(bond==="total"?"全队总层数":data.bonds[bond][0]+" · 全队层数"):f[0];
   $("explain").textContent=f[4];
+  $("switches").hidden=!canPreview();
+  $("bondbox").hidden=view!=="layers";
   $("import").hidden=!canPreview();
   $("feedback").hidden=!canPreview();
-  $("columns").innerHTML=`<tr><th>名次</th><th>策略</th><th>${f[1]}</th><th>${f[2]}</th><th>${f[3]}</th></tr>`;
+  $("columns").innerHTML='<tr><th>名次</th><th>策略</th><th>'+f.slice(1,4).join('</th><th>')+'</th></tr>';
   document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.view===view));
-  $("rankingRows").innerHTML=approved.map(e=>`<tr><td class="rank">${val(e.rank)}</td><td>${esc(e.name)}</td>${e.metrics.map(v=>`<td class="metric">${val(v)}</td>`).join("")}</tr>`).join("");
-  $("blank").hidden=approved.length>0;
-  if(view==="team"&&local) $("rankingRows").innerHTML+=`<tr><td>—</td><td>本地预览<small>未复验</small></td>${local.team.map(r=>`<td class="metric">${pct(r)}</td>`).join("")}</tr>`;
-  if(view==="broadcast"&&local){
-    const {dps,counts,median,timed,kills}=local.broadcast;
-    $("rankingRows").innerHTML+=dps.map((v,i)=>`<tr><td>—</td><td>本地席位 ${i+1}<small>未复验</small></td><td class="metric">${val(v)}<small>${counts[i]} 局</small></td><td class="metric">${median===null?"—":val(median)+" s"}<small>${timed} 局</small></td><td class="metric">${pct(kills/32)}<small>${kills}/32</small></td></tr>`).join("");
+  document.querySelectorAll("[data-suite]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.suite===panel));
+  $("rankingRows").innerHTML=approved.map(e=>'<tr><td class="rank">'+val(e.rank)+'</td><td>'+esc(e.name)+'</td>'+e.metrics.map(v=>metric(val(v))).join("")+'</tr>').join("")+(local?preview(local):"");
+  $("blank").hidden=approved.length>0||!!local;
+  $("blankTitle").textContent="首批成绩待发布";
+  $("blankDesc").textContent=view==="team"?"导入一份完整的对局记录，预览你的队伍表现。":view==="solo"?"按规则版本与难度分组。":"可以导入四席记录，预览这一项的统计。";
+  $("feedback").replaceChildren();
+  if(local){
+    let msg=suites[panel].name+" · "+local.n+" 局，仅自己可见。";
+    if(view==="layers"&&bond!=="total"&&local.layers.some(l=>!l.detail))msg+=" 旧记录缺少盟约明细，已从分项统计中跳过。";
+    if(view==="broadcast")msg+=" 四席共享团队击杀时间。";
+    const b=document.createElement("button");b.className="link";b.textContent="移除本地记录";
+    b.onclick=()=>{loaded.delete(panel);board()};
+    $("feedback").append(msg,b);
   }
-  $("blankTitle").textContent=local&&canPreview()?"本地结果仅你可见":"首批成绩待发布";
-  $("blankDesc").textContent=view==="broadcast"?(local?"按席位预览同队记录。击杀用时和击杀率由四席共享。":"可导入 Open 32 记录预览四席 DPS 和团队击杀速度。"):view==="team"?"运行示例策略，导入完整记录，或提交自己的四席方案。":"本赛道还没有公开成绩。不同版本和模式分开发布。";
 }
 function choose(v){view=v;board();}
 $("division").onclick=ev=>{const b=ev.target.closest("[data-view]");if(b)choose(b.dataset.view)};
+$("switches").onclick=ev=>{const b=ev.target.closest("[data-suite]");if(b){panel=b.dataset.suite;board();}};
+$("bond").onchange=()=>{bond=$("bond").value;board();};
 async function loadLocal(file){
   if(!file)return;
   try{
-    if(file.size>16*1024*1024)throw Error();
-    const records=(await file.text()).trim().split(/\r?\n/).map(s=>JSON.parse(s)).sort((a,b)=>a.seed-b.seed);
-    if(records.length!==32)throw Error();
-    const totals=[0,0,0];
-    records.forEach((x,i)=>{
-      if(x.protocol!=="open32-team-v1"||x.seed!==data.start+i||x.rules!==data.rules||x.encoding!==data.encoding
-        ||JSON.stringify(x.controlled_seats)!=="[0,1,2,3]" || typeof x.victory!=="boolean" || x.seats.length!==4
-        || !Array.isArray(x.actions)||!x.actions.length||x.actions.length>16384
-        || !x.actions.every(a=>Array.isArray(a)&&a.length===4&&number(a[0],3)&&number(a[1],127)&&number(a[2],35)&&number(a[3],3))
-        || !x.seats.every(s=>typeof s.alive==="boolean"&&number(s.damage)) || !Array.isArray(x.phases))throw Error();
-      const boss=x.phases.find(p=>p.kind==="boss");
-      if(boss&&(!Array.isArray(boss.active)||boss.active.length!==4||!boss.active.every(v=>v===null||number(v))))throw Error();
-      totals[0]+=Number(x.victory);totals[1]+=Number(!!boss&&boss.active.every(v=>v!==null));
-      totals[2]+=Number(x.victory&&x.seats.every(s=>s.alive));
-    });
-    local={team:totals.map(n=>n/32),broadcast:broadcastStats(records)};
-    $("feedback").textContent="已在本机读取。文件未上传，结果不计入公开榜。";
-  }catch{local=null;$("feedback").textContent="请使用完整的 Open 32 四席 JSONL，最大 16 MiB。";}
-  board();
-  if(local){const b=document.createElement("button");b.className="link";b.textContent="移除本地记录";
-    b.onclick=()=>{local=null;$("feedback").replaceChildren();board()};$("feedback").append(b);}
+    if(file.size>128*1024*1024)throw Error();
+    const lines=(await file.text()).trim().split(/\r?\n/);
+    const key=lines.length===32?"quick":lines.length===256?"official":null;
+    if(!key||file.size>suites[key].limit*1024*1024)throw Error();
+    const records=lines.map(s=>{if(s.length>1024*1024)throw Error();return JSON.parse(s)}).sort((a,b)=>a.seed-b.seed);
+    const stats=summarize(records,suites[key]);
+    loaded.set(key,stats);
+    panel=key;
+    board();
+  }catch{
+    board();
+    $("feedback").prepend("导入失败。请检查 32 或 256 局的种子、版本及字段。 ");
+  }
   $("file").value="";
 }
 $("import").onclick=()=>$("file").click();
@@ -188,6 +265,7 @@ $("ranking").ondragover=ev=>ev.preventDefault();
 $("ranking").ondrop=ev=>{ev.preventDefault();if(canPreview())loadLocal(ev.dataTransfer.files[0]);};
 function route(){const key=location.hash.slice(1);if(Object.hasOwn(fields,key)){choose(key);$("ranking").scrollIntoView();}}
 choose("team");route();window.addEventListener("hashchange",route);
+
 // Exact, precomputed, one-decision alternatives. Never interpolate unplayed actions.
 const catalog={
   facing:["朝向","换个朝向，伤害能差多少？","两人原本都朝右。选择一名干员原地转向，另一人不动。比较本席在这一波造成的总伤害。"],

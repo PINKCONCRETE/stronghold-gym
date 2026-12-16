@@ -19,7 +19,14 @@ if (output && path.basename(worker) === 'tactical_bridge.mjs') {
 
   function snapshot(match, kind) {
     const active = match.order.map(player => player.alive ? player.activatedLayers() : null);
-    record(match, {kind, active, gate:kind==='boss' ? match.hiddenLayerSum : null});
+    const data = {kind, active, gate:kind==='boss' ? match.hiddenLayerSum : null};
+    if(kind==='boss') {
+      data.byBond = match.order.map(player => player.alive ?
+        Object.fromEntries(Object.entries(player.bonds || {})
+          .filter(([, bond]) => bond.active)
+          .map(([id, bond]) => [id, bond.layers || 0])) : null);
+    }
+    record(match, data);
   }
   Match.prototype.startCombat = function (...args) {
     snapshot(this,'wave');

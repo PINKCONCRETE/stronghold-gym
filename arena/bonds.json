@@ -1,0 +1,106 @@
+{
+  "yanShip": [
+    "炎",
+    true
+  ],
+  "sargonShip": [
+    "萨尔贡",
+    true
+  ],
+  "victoriaShip": [
+    "维多利亚",
+    true
+  ],
+  "kjeragShip": [
+    "谢拉格",
+    true
+  ],
+  "egirShip": [
+    "阿戈尔",
+    true
+  ],
+  "siracusaShip": [
+    "叙拉古",
+    true
+  ],
+  "kazimierzShip": [
+    "卡西米尔",
+    true
+  ],
+  "ursusShip": [
+    "乌萨斯",
+    true
+  ],
+  "iberiaShip": [
+    "伊比利亚",
+    true
+  ],
+  "lethaniaShip": [
+    "莱塔尼亚",
+    true
+  ],
+  "preciShip": [
+    "精准",
+    false
+  ],
+  "swiftShip": [
+    "迅捷",
+    false
+  ],
+  "skillfulShip": [
+    "灵巧",
+    false
+  ],
+  "steadShip": [
+    "坚守",
+    false
+  ],
+  "deputShip": [
+    "助力",
+    false
+  ],
+  "visiShip": [
+    "远见",
+    false
+  ],
+  "miraShip": [
+    "奇迹",
+    false
+  ],
+  "investShip": [
+    "投资人",
+    false
+  ],
+  "raidShip": [
+    "突袭",
+    false
+  ],
+  "indomShip": [
+    "不屈",
+    false
+  ],
+  "maniShip": [
+    "调和",
+    false
+  ],
+  "emptyShip": [
+    "协防干员",
+    false
+  ],
+  "soloShip": [
+    "独行",
+    false
+  ],
+  "suntShip": [
+    "绝技",
+    false
+  ],
+  "docShip": [
+    "聚合",
+    false
+  ],
+  "arcaneShip": [
+    "奥术",
+    false
+  ]
+}

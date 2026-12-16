@@ -1,6 +1,6 @@
-name: Open 32 成绩提交
-description: 申请复验四席策略的 32 局动作记录。
-title: "[Open 32] "
+name: Frozen 256 第一季成绩提交
+description: 申请复验四席策略的 256 局动作记录。
+title: "[Frozen 256 · S01] "
 body:
   - type: markdown
     attributes:
@@ -31,15 +31,15 @@ body:
   - type: input
     id: receipt
     attributes:
-      label: 32 局 JSONL 公开链接
-      description: 请提供固定版本的可下载文本文件，最多 16 MiB。无需提交任何权重。
+      label: 256 局 JSONL 公开链接
+      description: 请提供固定版本的可下载文本文件，最多 128 MiB。无需提交任何权重。
     validations:
       required: true
   - type: textarea
     id: results
     attributes:
-      label: 本机复验结果
-      description: 粘贴 team.py --verify 的复验输出，并说明四席编队与团队通关数。
+      label: 复验结果
+      description: 粘贴 team.py --verify 的最后一行，并说明四席编队与团队通关数。
       render: text
     validations:
       required: true
