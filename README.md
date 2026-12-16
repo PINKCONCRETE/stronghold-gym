@@ -42,17 +42,18 @@ uv run --no-sync python arena/team.py --policy custom --smoke --out runs/first.j
 
 ### 战斗模拟性能
 
-| 场景 | V7.4（场/秒） | V7.5（场/秒） | 相对吞吐 |
-| --- | ---: | ---: | ---: |
-| 第 1 回合 · 开局 | 515.28 | 1,338.61 | 2.60× |
-| 第 13 回合 · 混合 | 10.12 | 30.08 | **2.97×** |
-| 第 13 回合 · 高密度 | 9.37 | 27.68 | 2.95× |
+第 13 回合高密度战斗，同一战场，4 线程并行。
 
-Rust 通用构建，i7-13650HX，4 线程。从战场构造计时到结算返回，取 10 轮交错测试的耗时中位数。[测量方法](research/v7/PERFORMANCE.md#固定属性位置后的安装版)　·　[原生模拟覆盖范围](research/v7/COVERAGE.md)
+| 实现 | 场 / 秒 | 相对吞吐 |
+| --- | ---: | ---: |
+| [sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol/tree/2d5f166aa2a4bdd10f62f27d9a6ad7c91f196096) · Node.js | 6.61 | 1.00× |
+| Stronghold Gym · Rust | **31.48** | **4.76×** |
+
+i7-13650HX，12 轮交错计时，取批耗时中位数。每场核对终局步数、随机数状态和结算结果。[逐批计时与复测方法](docs/BATTLE_BENCHMARK.md)　·　[模拟覆盖范围](research/v7/COVERAGE.md)
 
 ### 单步实验
 
-第 2 回合，角峰不动，把灰喉从朝左换成朝上。这一波能多打多少伤害？[在网页上试一遍](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)。朝向、升本、联防和装备四个局面共有 22 种可选动作，每项都附带复验命令。
+[在线对比 22 个候选动作](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)，覆盖朝向、升本、联防和装备四个局面。每个动作都附有复验命令。
 
 ---
 
