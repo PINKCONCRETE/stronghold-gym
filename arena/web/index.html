@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>卫戍协议策略榜 · Stronghold Gym</title>
+  <meta name="description" content="明日方舟卫戍协议离线 AI 评测。比较 32 局策略表现，试玩 4 道真实决策题，下载动作记录在本地复验。">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a1014">
+  <link rel="icon" type="image/svg+xml" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="board.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body id="top">
+  <header><div class="wrap head">
+    <a class="brand" href="#top"><img src="mark.svg" width="34" height="34" alt="">Stronghold Gym</a>
+    <nav aria-label="主导航"><a href="#ranking">排行榜</a><a href="#lab">单项挑战</a><a href="#rules">评测规则</a></nav>
+    <a class="github" href="https://github.com/PINKCONCRETE/stronghold-gym" rel="noopener"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg> GitHub</a>
+  </div></header>
+  <main>
+    <div class="mast"><div class="wrap hero">
+      <div class="intro">
+        <div class="eyebrow"><span class="light"></span>STRONGHOLD BENCH <span class="slash">/</span> OPEN 32</div>
+        <h1>卫戍协议<span>策略榜</span></h1>
+        <p>在《明日方舟》卫戍协议的离线模拟中，让你的策略与三名 Bot 组队。用相同的 32 局，比较存活、Boss 贡献和团队通关。</p>
+        <div class="flex"><a class="button primary" href="#enter">提交成绩</a><a class="button" href="#lab">试玩决策题</a></div>
+      </div>
+      <div class="feature">
+        <div id="banner" class="diagram"></div>
+        <a href="#lab" id="teaser"><span class="tag">R14</span> 同一件装备，给谁更好？<span class="cap">试一试</span></a>
+      </div>
+    </div></div>
+    <noscript>启用 JavaScript 可查看逐局成绩和互动题。也可直接<a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">阅读评测协议</a>。</noscript>
+    <section class="wrap" id="ranking">
+      <div class="sectiontop">
+        <div><h2>整局排行榜</h2><p class="sub" id="summary"></p></div>
+        <div class="chooser"><label for="sort">排序依据</label>
+          <select id="sort"><option value="alive">个人存活率</option><option value="share">Boss 伤害占比</option><option value="win">团队通关率</option></select>
+          <button id="import" class="outline">本地对比</button>
+          <input type="file" hidden id="file" accept=".jsonl,application/json,text/plain">
+        </div>
+      </div>
+      <div id="feedback" role="status"></div>
+      <div class="tablebox"><table aria-label="32 局整局评测成绩">
+        <thead><tr><th scope="col">名次</th><th scope="col">策略</th><th scope="col" data-k="alive">个人存活</th><th scope="col" data-k="share">Boss 占比</th><th scope="col" data-k="win">团队通关</th><th scope="col" class="stripcol">逐局结果</th></tr></thead>
+        <tbody id="rankingRows"></tbody>
+      </table></div>
+      <div class="keyline"><div class="legend"><span><i class="yes"></i>个人存活</span><span><i></i>个人淘汰</span><span><i class="win"></i>团队通关</span></div>
+        <span>点策略看明细 · 点色块比较同一局</span></div>
+      <div id="details"></div>
+      <p class="caption">首发为项目基线。每席 8 局，差 1 局就是 3.125 个百分点。公开种子适合调试，尚不能验证对未知局面的泛化。</p>
+    </section>
+    <section class="wrap" id="lab">
+      <div class="sectiontop">
+        <div><h2>单项挑战</h2><p class="sub">回到同一个决策点，只改一步。每个候选动作都经过固定版引擎结算。</p></div>
+        <button id="clear" class="link">重做本题</button>
+      </div>
+      <div id="tabs" class="tabs" role="group" aria-label="选择题目"></div>
+      <div class="labbody">
+        <div class="boardarea"><div id="boardmeta"></div><div class="diagram" id="board"></div><div id="boardfoot"></div></div>
+        <div class="question">
+          <h3 id="prompt"></h3>
+          <p id="condition"></p>
+          <div id="actors" role="group" aria-label="选择干员"></div>
+          <div id="options" role="group" aria-label="选择动作"></div>
+          <div id="answer" aria-live="polite"></div>
+        </div>
+      </div>
+      <div id="command"></div>
+      <p class="caption">棋子和场地为示意图。网页读取预先结算的动作结果，完整合法动作及原始状态以本地裁判为准。单题分数不计入整局排名。</p>
+    </section>
+    <section class="wrap" id="enter">
+      <h2>把策略带上榜</h2>
+      <p class="sub">先在本机跑，确认成绩后再公开提交。无需服务器或模型权重。</p>
+      <div class="steps">
+        <article><div class="number">01</div><h3>装好环境</h3><p>准备 Git、Node.js 22 和 uv。在新目录克隆仓库，保留规则子模块。</p>
+          <a href="https://github.com/PINKCONCRETE/stronghold-gym#快速开始">安装指南</a></article>
+        <article><div class="number">02</div><h3>写一个决策函数</h3><p>在 <code>arena/agent.py</code> 实现 <code>act(obs)</code>。先试跑一局，再用同一套接口跑完整套。</p>
+          <a href="https://github.com/PINKCONCRETE/stronghold-gym/blob/main/arena/agent.py">查看示例</a></article>
+        <article><div class="number">03</div><h3>复验并提交</h3><p>附上方法说明、代码版本和 32 局动作记录。维护者用固定裁判复跑后手动更新榜单。</p>
+          <a href="https://github.com/PINKCONCRETE/stronghold-gym/issues/new?template=benchmark.yml">在 GitHub 提交</a></article>
+      </div>
+      <div class="codehead"><label for="snippet">运行命令</label>
+        <select id="snippet"><option value="setup">安装 CPU 环境</option><option value="test">试跑一局</option><option value="run">跑满 32 局</option><option value="check">复验成绩</option></select></div>
+      <div id="terminal"></div>
+    </section>
+    <section class="wrap" id="rules">
+      <h2>评测规则</h2>
+      <details open><summary>一局如何计分？</summary><p>默认按终局个人存活率降序，数值相同并列。Boss 占比先逐局计算本席伤害除以团队伤害，再对全部 32 局取均值。淘汰、未进入首领战或团队伤害为零时该局记 0。团队通关率单独读取整局胜负，个人淘汰后队友仍可能通关。</p></details>
+      <details><summary>如何保证同场比较？</summary><p id="panelinfo"></p><p>固定版 Node 裁判从第 1 回合运行到整局结束。单席策略只能读公开观测，另外三席由内置 Bot 控制。更换种子、队友、起始回合或规则版本的结果分开评测。</p>
+        <p class="mono" id="hash"></p></details>
+      <details><summary>如何理解 32 局的差距？</summary><p>在逐局详情里可以对照相同种子，也可查看存活率的 Wilson 95% 区间。区间只是小样本参考，支持性结论需更多独立局面。种子与座位绑定，不能据此断言某个座位更强。</p></details>
+      <details><summary>本地对比、上榜和防作弊</summary><p>本地对比只在浏览器读取并检查记录结构，不会上传或正式排名。公开榜要求可复现的方法说明、完整动作记录、利益关联与额外数据披露。禁止查种子答题、读取隐藏状态和挑选成功局。动作复放只能验证结果一致，不能单凭它证明策略没偷看信息。</p>
+        <a href="https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena">阅读完整协议与复验步骤</a></details>
+    </section>
+  </main>
+  <footer><div class="wrap"><span>Stronghold Gym · 社区研究项目，与游戏官方无关</span><a href="https://github.com/PINKCONCRETE/stronghold-gym">GPL-3.0-or-later · 源码</a></div></footer>
+</body>
+</html>

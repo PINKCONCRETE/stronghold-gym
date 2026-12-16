@@ -1,47 +1,73 @@
-# stronghold-gym
+[![Stronghold Gym · Open 32. One policy, four seats, 32 fixed seeds.](arena/cover.svg)](https://stronghold-gym.orange-plum-1707.chatgpt.site/)
 
-**v0.2.0-rc.1 · 源码预览**　使用 Git 克隆并初始化子模块。GitHub 的自动源码压缩包不含规则子模块。原生模拟仅覆盖已验证的战场和开局，完整训练、评测采用冻结的 Node.js 引擎。模型权重和本机分片需自行训练或准备。请从[快速开始](#快速开始)安装。
+# Stronghold Gym · 卫戍协议 AI 评测与训练环境
 
-**V7.5 性能进展**　Rust Gym 支持批量选牌、经营与分组 CUDA 推理，扩展可按本机进行采样优化。完整对局仍使用冻结 Node 裁判，支持多批独立推进、普通战场并行和 PPO 分组采样。安装依赖后用 `uv run --no-sync python scripts/v7/install_native.py` 构建通用扩展。参见 [适用范围](research/v7/STATUS.md)、[本机性能](research/v7/PERFORMANCE.md) 和 [复验命令](research/v7/RUNBOOK.md)。
+**[打开公开排行榜](https://stronghold-gym.orange-plum-1707.chatgpt.site/#ranking)　·　[试玩四道决策题](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)　·　[快速开始](#快速开始)　·　[提交策略](https://github.com/PINKCONCRETE/stronghold-gym/issues/new?template=benchmark.yml)　·　[English](arena/README.md#english)**
 
-**V7.5 小规模训练**　[单席 PPO 与 64 对固定种子评测](research/v7/LEARNING.md) 从 Small 行为克隆模型开始。留出集个人存活由 23/64 降到 16/64，配对判定为 `HOLD`，保留原权重。
+在《明日方舟》卫戍协议的一局离线模拟里，**只把灰喉从朝左改成朝上，这一波能多打多少伤害？**
 
-**V3 个人竞争训练**使用冻结的 Node 裁判、公开战术观测和逐席终局收益。默认模型有 3,822,933 个参数。异机安装、训练、恢复和评测见[服务器指南](docs/SERVER-TRAINING-GUIDE.md)。Rust 覆盖与实测结果见[V3 交接](research/HANDOFF-V3.md)。
+固定角峰的位置和朝向，我们测到本席总伤害从 11,039.6 变成 16,574，朝下也能打出 16,574。[自己试一次](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab) 或用下方命令复现。
 
-面向《明日方舟》**《卫戍协议：规程》——终极模拟（最高难度）与同盟模拟（1–4 人联机协作）**的数据驱动版本更新管线、独立无头高保真仿真环境与多智能体强化学习（RL）研究框架。
+Stronghold Gym 把这样的决策放进可复放的实验。你可以给同一个局面换动作，也可以让自己的策略从第 1 回合开始，和三个 Bot 队友打完整局。规则、种子、基线和动作记录都可检查。
 
-> **免责与版权声明**：本项目采用 **GNU GPL-3.0-or-later** 协议开源，仅限非商业同人学习与强化学习研究，与上海鹰角网络科技有限公司（Hypergryph）及各区发行方无任何关联。《明日方舟》的游戏名称、数值表、文本与美术版权归原版权方所有。本仓库不分发任何官方原始解包数据或美术图片，相关数据需用户通过 `ash-data` 管线在本机按需同步。
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 玩一题 | [朝向、升本、联防和首领战装备](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab) · 22 个候选动作均由固定版引擎预先结算 |
+| 写策略上榜 | [编辑一个 Python 函数](arena/agent.py) · [评测协议与复验方法](arena/README.md) |
+| 训练策略 | [CPU 跑一局 PPO](#训练一局并复放) · [多机与断点续训](docs/SERVER-TRAINING-GUIDE.md) |
+| 研究模拟器 | [规则差异](docs/mechanics_diff_audit.md) · [Rust 覆盖范围](research/v7/STATUS.md) · [性能记录](research/v7/PERFORMANCE.md) |
 
-## 与 `arknights-harness` 的分工
+> **当前发布范围**　Open 32 的脚本和网页源码在 `main`。此前的 [v0.2.0-rc.1 源码预览](https://github.com/PINKCONCRETE/stronghold-gym/releases/tag/v0.2.0-rc.1) 不含本次新增内容。完整评测使用固定版本的 Node.js 裁判。无需 GPU 或预训练权重，本仓库不附带商业游戏原画、真人录像或已训练模型。
 
-本项目与真机接入层仓库 `arknights-harness`（Apache-2.0）分离维护：
+## Open 32 首发基线
 
-- **`stronghold-gym`（本仓库，GPL-3.0-or-later）**：负责从官方数据结构编译版本无关 IR、驱动无头确定性仿真环境（支持《卫戍协议·规程·序列Ⅰ》常规 30 帧 / Boss 阶段 20 帧配置、索敌仇恨、共享卡池/波次/机变生成逻辑、终极模拟急行军移速倍率与同盟模拟联防/血量合并），并在单卡（RTX 4060）或多卡 GPU（如 4× B20Z）上执行大规模 RL 训练。
-- **`arknights-harness`（配套仓库，Apache-2.0）**：负责 MuMu 模拟器 12 + ADB 真机控制、70s/30s/16s 硬实时倒计时守卫、增量视觉感知与实机战报回流。
+每条策略使用同一组 32 个公开种子，轮换四个座位。下表 96 局均已从动作记录独立复放，共 7,385 步。点击策略名可下载原始 JSONL。
 
-## 四层单向架构
+| 策略 | 个人终局存活 | 平均 Boss 伤害占比 | 团队通关 |
+| :--- | ---: | ---: | ---: |
+| [顺序落位](arena/web/results/scan.jsonl) | **11/32** · 34.38% | **4.75%** | 0/32 |
+| [中线部署](arena/web/results/center.jsonl) | 10/32 · 31.25% | 3.74% | **2/32** |
+| [Tiny PPO · 单次更新](arena/web/results/tiny.jsonl) | 2/32 · 6.25% | 0.00% | **2/32** |
 
-1. `ash_core`：Pydantic v2 状态/动作/配置契约与 `ParitySample` 定义（零内部依赖）。
-2. `ash_data`：版本更新数据管线（本地拉取 `ArknightsGameData` → 编译标准 IR → 版本 Diff 审计与 `NEEDS_HANDLER` 未覆盖机制扫描）。
-3. `ash_sim`：独立仿真与 RL 环境层（抽象 `SimBackend` 接口，首期对接剥离 UI 后的 `Stronghold-Protocol` 无头确定性内核；内置 30 帧 / Boss 20 帧步长调度、索敌仇恨引擎与 `PettingZoo`/`Gymnasium` 接口）。
-4. `ash_rl`：策略基线、Masked PPO + Entity Transformer + Placement Picker、混合队友池训练、硬件算力预检（`ash-check-compute`）与 Sim-to-Real 战报比对器（`parity.py`）。
+**存活、贡献和通关是三个问题。** 例如种子 `2061216030`，中线部署的受测席位被淘汰，队友仍然通关。两条规则策略只有 1 局的存活数差距，逐局比较却有 7 个不同结果。[查看逐局对比和置信区间](https://stronghold-gym.orange-plum-1707.chatgpt.site/#ranking)。
+
+Boss 占比对所有局取均值，淘汰、未到首领战或全队伤害为零的局记 0。Tiny PPO 只训练了一局，用于演示训练流程。公开小样本无法证明对未见局面的泛化，也不代表实机胜率。
 
 ## 快速开始
 
-使用 Git、Node.js 22 或更高版本、uv 和支持 Rust 2024 的近期稳定工具链。首次运行需要联网获取依赖。以下示例使用 CPU 和 Python 3.11，适用于 PowerShell 和 Bash。已在仓库根目录时跳过前两行。
+准备 Git、Node.js 22 或更高版本和 [uv](https://docs.astral.sh/uv/)。以下是 CPU 路线。使用递归克隆，GitHub 自动生成的源码压缩包不含规则子模块。
 
 ```sh
-git clone --branch v0.2.0-rc.1 --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git
+git clone --recurse-submodules https://github.com/PINKCONCRETE/stronghold-gym.git
 cd stronghold-gym
-git submodule update --init
 npm ci --prefix third_party/stronghold-protocol --omit=dev --ignore-scripts
 uv sync --locked --python 3.11 --extra sim --extra data --extra dev
 uv pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 uv pip install tensorboard
-uv run --no-sync python scripts/v7/install_native.py
 ```
 
-完整对局只需 Node 裁判。使用 Rust 开局与批处理时执行最后一行，Cargo 会在本机生成规则表。若使用 CUDA，按驱动与设备选择对应的 PyTorch 包。本机验证使用 PyTorch 2.11.0+cu128。完整的安装和性能选项见[构建与复验](research/v7/RUNBOOK.md)。
+已有仓库请先切到包含 `arena/` 的版本，执行 `git submodule update --init --recursive`。安装时保留 `--ignore-scripts`，后续命令使用 `--no-sync` 以保留手动安装的 PyTorch。
+
+### 重放同一局面
+
+```sh
+uv run --no-sync ash-stronghold-bench --puzzle facing --action 48 10 3
+uv run --no-sync ash-stronghold-bench --puzzle facing --action 48 10 1
+```
+
+两个动作都让第 2 名干员留在第 10 号格。最后一个整数分别表示左和上。分数是**本席该波总伤害**。去掉所有参数会运行四道题各自的参考动作，参考动作可能选择另一名干员。
+
+### 写策略并参赛
+
+在 [arena/agent.py](arena/agent.py) 修改 `act(obs)`，返回三个整数 `(primary, slot, direction)`。默认示例使用中线部署。每次运行选择新的输出文件。
+
+```sh
+uv run --no-sync python arena/panel.py --policy custom --smoke --out runs/smoke.jsonl
+uv run --no-sync python arena/panel.py --policy custom --out runs/open32.jsonl
+uv run --no-sync python arena/verify.py runs/open32.jsonl
+```
+
+在[榜单的「本地对比」](https://stronghold-gym.orange-plum-1707.chatgpt.site/#ranking)选择 `open32.jsonl` 预览结果，文件留在浏览器里。正式提交请按[协议](arena/README.md)提供方法说明、版本与记录，维护者复验后更新榜单。
 
 ### 训练一局并复放
 
@@ -54,15 +80,25 @@ uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1
 
 复放器核对动作合法性、四席结算和终局。成功时显示 `Verified 1 complete exact matches`。该例用于验证安装和训练流程。策略强弱请用独立种子评测，参见[小规模对照结果](research/v7/LEARNING.md)。
 
+## 研究与开发
+
+- **裁判和加速**　完整对局按 [Stronghold-Protocol 固定提交](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) 结算。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](research/v7/RUNBOOK.md)。
+- **训练记录**　此前的[单席 BC 与 PPO 对照](research/v7/LEARNING.md)使用另一组 64 局协议，留出集存活从 23/64 变为 16/64，结论为 `HOLD`。两套评测分别报告。
+- **模块分工**　`ash_core` 定义状态和动作，`ash_data` 处理版本数据，`ash_sim` 提供仿真环境，`ash_rl` 实现策略、训练与评测。实机接入由独立项目 `arknights-harness` 维护。
+
+<details>
+<summary>开发检查、扩展测试与本地真人对局导入</summary>
+
 ### 检查与扩展
 
 ```sh
 uv run --no-sync python scripts/check_release_files.py
-uv run --no-sync ruff check src tests
-uv run --no-sync ruff format --check src tests
+uv run --no-sync ruff check src tests arena
+uv run --no-sync ruff format --check src tests arena
 uv run --no-sync mypy --strict src tests
 cargo test --locked -p ash-sim
 uv run --no-sync python -m pytest -ra
+uv run --no-sync python -m pytest -ra arena/test_open32.py
 ```
 
 完整测试需要安装上述原生扩展。缺少 CUDA、选配的 15 场战斗记录或带录制功能的开发部署时，相关测试会标为跳过。复验旧版记录可设置 `ASH_TEST_HUMAN_JOURNAL` 指定本地文件，另可通过 `SP_DEV_PLAY_ROOT` 和 `SP_HUMAN_REPLAY_DIR` 指定录制器和输出目录。
@@ -71,7 +107,7 @@ uv run --no-sync python -m pytest -ra
 - 常规 Gym 基线可用 `uv run --no-sync ash-bench --help` 和 `uv run --no-sync ash-train --help` 查看。历史多卡训练例子见[B20Z 指南](docs/b20z_training_guide.md)。
 - 研究文档的历史命令与公开测试样例范围见[复验材料说明](research/README.md)。
 
-## 导入本地真人对局
+### 导入本地真人对局
 
 在相邻的 `stronghold-dev-play` 开局后，服务端会把每局写到 `../human_replays/`。打完后在 gym 根目录运行，`--out` 指定本次新建的数据目录。
 
@@ -83,17 +119,21 @@ uv run --no-sync python -m pytest -ra
 
 中断或弃局仍能提供已结算的战斗样本；可编码的人类动作放在 `actor_only/`，供不训练价值头的模仿学习使用。保留原始 JSONL，待重连结算后可以重新转换。
 
-## 致谢（Acknowledgements）
+</details>
 
-本项目的离线仿真与数据管线建立在以下优秀开源项目和社区研究工作之上，特此诚挚致谢：
+## 致谢与来源
 
-- **[sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol)**（GPL-3.0-or-later）：本项目最核心的仿真底座。原作者与社区贡献者不仅完整复刻了《卫戍协议：盟约》与 **《卫戍协议·规程·序列Ⅰ》（`act3autochess@V3_1`）** 的 283 个手写干员技能、61 个策略指令与 4 位新领袖，还基于客户端反汇编与实测录像还原了官方出怪算法（`RandomEnemyGenerater`）、寻路流场（`Torappu.Battle.SPFA`）、接触阻挡半径、共享卡池库存、高胜率基线人机以及完整的跨版本数据构建工具链，极大节省了本项目从零重建模拟器的工作量。
-- **[Stardust-minus/Stronghold-RL](https://github.com/Stardust-minus/Stronghold-RL)**（GPL-3.0-or-later）：在 Node↔Python IPC 桥接、Entity Transformer 建模与空间布阵打分器思路上提供了重要启发。
-- **[Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)** & **[ArknightsAssets/ArknightsGamedata](https://github.com/ArknightsAssets/ArknightsGamedata)**：长期维护的明日方舟游戏数据上游，使版本升级工作流得以持续复现。
-- **PRTS Wiki** 与 **黑蓑影卫攻略组**及社区实测录像贡献者：提供了大量高难终极模拟机制、卡池与怪组考据资料。
+- [sganggs/Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) 及贡献者提供核心规则引擎、战斗模拟、内置 Bot 和数据工具。项目通过固定子模块使用这套裁判。
+- [Stardust-minus/Stronghold-RL](https://github.com/Stardust-minus/Stronghold-RL) 启发了 Node 与 Python 的通信、实体建模与布阵打分。
+- [Kengxxiao/ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)、[ArknightsAssets/ArknightsGamedata](https://github.com/ArknightsAssets/ArknightsGamedata)、PRTS Wiki、黑蓑影卫攻略组和社区实测贡献者为版本更新和机制核对提供参考。
+- [arknights-stronghold-ai](https://github.com/bluenight258/arknights-stronghold-ai) 提供了同方向的研究参考。[RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo) 启发了单项任务展示与提交协议。本榜使用本项目生成的离线对局记录。
 
 ## 参考项目、版本升级与机制审计
 
 - 全部外部开源参考、许可协议与洁净室红线见 [REFERENCES.md](REFERENCES.md) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 机制还原度与差异审计见 [docs/mechanics_diff_audit.md](docs/mechanics_diff_audit.md)。
 - 新赛季 / 新序列升级与数据编译流程见 [docs/version_update_workflow.md](docs/version_update_workflow.md)。
+
+## 许可与说明
+
+项目源码采用 [GPL-3.0-or-later](LICENSE)。本项目为非官方同人研究项目，与上海鹰角网络科技有限公司及发行方无关联。游戏名称、设定、文本、美术和相关数据的权利归各自权利人所有。更多信息见 [第三方声明](THIRD_PARTY_NOTICES.md)。

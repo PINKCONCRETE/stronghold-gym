@@ -1,0 +1,54 @@
+name: Open 32 成绩提交
+description: 申请复验单席策略的 32 局动作记录。
+title: "[Open 32] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先阅读 [评测协议](https://github.com/PINKCONCRETE/stronghold-gym/tree/main/arena)。
+        这里只接收公开成果。请勿上传私人数据、密码、可执行文件或模型权重。
+  - type: input
+    id: identity
+    attributes:
+      label: 策略名称、版本和公开署名
+      placeholder: ExampleAgent v1 · Team Example
+    validations:
+      required: true
+  - type: textarea
+    id: implementation
+    attributes:
+      label: 如何复现
+      description: 附公开源码或足够复现的实现说明，标注 Gym commit、策略版本、运行命令、推理硬件和耗时。
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: 训练与推理
+      description: 说明策略类型、训练数据与额外资源、是否用搜索或专家规则、调参次数、是否见过本面板及利益关联。
+    validations:
+      required: true
+  - type: input
+    id: receipt
+    attributes:
+      label: 32 局 JSONL 公开链接
+      description: 请提供固定版本的可下载文本文件，最多 4 MiB。无需提交任何权重。
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: 本机复验结果
+      description: 粘贴 verify.py 输出中的存活、Boss 占比、团队通关与 SHA-256。
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: protocol
+    attributes:
+      label: 提交声明
+      options:
+        - label: 我遵守公开观测要求，未查种子答题、挑局、使用隐藏状态或改变裁判。
+          required: true
+        - label: 我有权公开所提交的材料，同意在榜单公开署名、方法、成绩和动作记录。
+          required: true
