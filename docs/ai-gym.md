@@ -62,12 +62,12 @@ Gym 直接运行 [sganggs 的 Stronghold-Protocol](https://github.com/sganggs/St
 
 | 模式 | 默认裁判 | R13 敌人生命倍率 | R14 敌人生命倍率 |
 | --- | --- | ---: | ---: |
-| 单人规程 20 | [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) | 7.726234 | 8.885169 |
+| 单人规程 20 | [ca1fe23d](https://github.com/PINKCONCRETE/Stronghold-Protocol/commit/ca1fe23db016241a3b4d79bbec52c14f433d9a8b) | 7.726234 | 8.885169 |
 | 四席终极模拟 | [f25db976](https://github.com/PINKCONCRETE/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020) | 9.011879 | 10.363661 |
 
-表中倍率适用于该轮受倍率影响的敌人。Boss 共享血池单独结算。RC3 将单人 20 难切回上游的单人表，自动测试逐轮读取比赛中的 15 组倍率。
+表中倍率适用于该轮受倍率影响的敌人。Boss 共享血池单独结算。单人裁判沿用 RC3 的 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 倍率表，自动测试逐轮读取比赛中的 15 组倍率。寄生者、管乐家和造型仪的验证见[机制核对表](mechanics_diff_audit.md)。已检出的仓库请执行 `git submodule sync --recursive` 和 `git submodule update --init --recursive`。
 
-源码安装会自动定位两个子模块。使用 wheel 时，分别设置 `ASH_PROTOCOL_ROOT` 和 `ASH_SOLO_PROTOCOL_ROOT` 指向相应的上游工作目录。加载时核验规则与数据的 SHA-256。复放历史单人实验可显式传入 `protocol_root=Path("third_party/stronghold-protocol")`。第一次 `reset` 后，`env.unwrapped.runtime_info` 提供裁判版本、数据指纹、加速模块与线程配置。
+源码安装会自动定位两个子模块。使用 wheel 时，分别设置 `ASH_PROTOCOL_ROOT` 和 `ASH_SOLO_PROTOCOL_ROOT` 指向相应的上游工作目录。加载时核验规则与数据的 SHA-256。复放历史单人实验时，通过 `protocol_root` 指定原来的干净目录。RC3 对应 `8772b8fc`，旧版默认裁判对应 `f25db976`。四席第一季仍锁定 `f25db976`。第一次 `reset` 后，`env.unwrapped.runtime_info` 提供裁判版本、数据指纹、加速模块与线程配置。
 
 ## 一致性复验
 

@@ -99,6 +99,9 @@ class MatchSamples:
                 self.actions[row["seq"]] = (row["playerId"], raw, _factors(label["action"], raw))
         elif kind == "battle":
             spec = row["spec"]
+            for key in ("version", "cs"):
+                if key in spec and spec[key] != self.header.get(key):
+                    raise ValueError(f"battle {key} differs from journal header")
             self.pending[spec["battleId"]] = row
         elif kind == "battleResult":
             bid = row["battleId"]
@@ -141,16 +144,33 @@ class MatchSamples:
             raise ValueError(f"unknown event type {kind!r}")
 
 
-def _restore_actions(match: MatchSamples, path: Path) -> None:
+def _restore_command(worker: str, header: dict[str, Any], protocol_root: Path | None) -> list[str]:
+    scripts = Path(__file__).resolve().parents[1] / "ash_sim/node_worker"
+    if protocol_root is None:
+        return ["node", str(scripts / worker)]
+    # Check both the tree hash and the journal's version-specific content ID
+    # in the worker that actually decodes it, before it reads the samples.
+    return [
+        "node",
+        "--import=" + (scripts / "replay_rules.mjs").as_uri(),
+        str(scripts / worker),
+        str(protocol_root.resolve()),
+        str(header.get("version") or ""),
+        str(header.get("cs") or ""),
+    ]
+
+
+def _restore_actions(match: MatchSamples, path: Path, protocol_root: Path | None) -> None:
     events = [
         r
         for r in _events(path)
         if r["type"] == "battleResult" or (r["type"] == "action" and r["tactical"] is not None)
     ]
     payload = {"header": match.header, "events": events, "result": match.result}
-    script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_actions.mjs"
     run = subprocess.run(
-        ["node", str(script)], input=json.dumps(payload).encode(), capture_output=True
+        _restore_command("restore_actions.mjs", match.header, protocol_root),
+        input=json.dumps(payload).encode(),
+        capture_output=True,
     )
     if run.returncode:
         raise ValueError(f"{path}: action migration failed: {run.stderr.decode()}")
@@ -168,7 +188,7 @@ def _restore_actions(match: MatchSamples, path: Path) -> None:
     match.returns = restored["returns"]
 
 
-def _read(path: Path) -> MatchSamples:
+def _read(path: Path, protocol_root: Path | None = None) -> MatchSamples:
     events = _events(path)
     header = next(events, {})
     if header.get("type") != "match" or header.get("schema") != "stronghold.human.v1":
@@ -189,19 +209,23 @@ def _read(path: Path) -> MatchSamples:
         if len(original) != len(match.actions) or set(original) != match.actions.keys():
             raise ValueError(f"{path}: missing or duplicate terminal returns")
     prep_types = {"g.move", "g.equip", "g.sell", "g.freeze", "g.buy"}
-    if match.actions or match.battles or match.raw_only.keys() & prep_types:
+    restore_actions = bool(match.actions or match.raw_only.keys() & prep_types)
+    if protocol_root is None and (restore_actions or match.battles or header.get("cs")):
         check_source_rules(path, header.get("version", ""), header.get("cs"))
-    if match.actions or match.raw_only.keys() & prep_types:
-        _restore_actions(match, path)
+    # Empty and abandoned journals also contribute to content_ids. Validate
+    # them when neither worker would otherwise load an explicit referee.
+    if restore_actions or (protocol_root is not None and not match.battles):
+        _restore_actions(match, path, protocol_root)
     if match.battles:
-        script = Path(__file__).resolve().parents[1] / "ash_sim/node_worker/restore_bonds.mjs"
         rows = [
             (player, base64.b64encode(battle[4]).decode("ascii"))
             for player, battle in zip(match.bond_inputs, match.battles, strict=True)
         ]
         payload = {"version": header["version"], "modeId": header["modeId"], "rows": rows}
         run = subprocess.run(
-            ["node", str(script)], input=json.dumps(payload).encode(), capture_output=True
+            _restore_command("restore_bonds.mjs", header, protocol_root),
+            input=json.dumps(payload).encode(),
+            capture_output=True,
         )
         width = sur.SURROGATE_BIN_BYTES
         if run.returncode or len(run.stdout) != len(rows) * width:
@@ -222,7 +246,9 @@ def _inputs(paths: Iterable[Path]) -> list[Path]:
     return sorted(files)
 
 
-def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
+def convert(
+    inputs: Iterable[Path], out_dir: Path, *, protocol_root: Path | None = None
+) -> dict[str, Any]:
     files = _inputs(inputs)
     if out_dir.exists():
         raise FileExistsError(f"Choose a new output directory: {out_dir}")
@@ -256,7 +282,7 @@ def convert(inputs: Iterable[Path], out_dir: Path) -> dict[str, Any]:
             partial_rows = output(partial / "rows.jsonl")
             outcomes = output(root / "matches.jsonl")
             for path in files:
-                m = _read(path)
+                m = _read(path, protocol_root)
                 mid = str(m.header["matchId"])
                 if mid in seen:
                     raise ValueError(f"Duplicate match ID {mid} in {path}")
@@ -377,8 +403,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
+    parser.add_argument(
+        "--protocol-root", type=Path, help="Clean supported referee for these journals"
+    )
     args = parser.parse_args(argv)
-    print(json.dumps(convert(args.inputs, args.out), indent=2))
+    print(json.dumps(convert(args.inputs, args.out, protocol_root=args.protocol_root), indent=2))
 
 
 if __name__ == "__main__":

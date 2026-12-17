@@ -45,7 +45,7 @@ uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1
 
 ## 研究与开发
 
-- **裁判和加速**　单人 20 难和四席第一季分别使用 8772b8fc 与 f25db976，详见[裁判配置](ai-gym.md#高保真模拟)。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
+- **裁判和加速**　单人 20 难和四席第一季分别使用 ca1fe23d 与 f25db976，详见[裁判配置](ai-gym.md#高保真模拟)。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
 - **模块分工**　`ash_core` 定义状态和动作，`ash_data` 处理版本数据，`ash_sim` 提供仿真环境，`ash_rl` 实现策略、训练与评测。实机接入由独立项目 `arknights-harness` 维护。
 
 <details>
@@ -77,7 +77,22 @@ uv run --no-sync python -m pytest -ra arena/test_open32.py
 .\.venv\Scripts\ash-human-import --inputs ..\human_replays --out ".\runs\human-$(Get-Date -Format yyyyMMdd_HHmmss)"
 ```
 
-`bc/` 可以直接交给 `ash-v4-bc`，`surrogate/` 可以直接交给 `ash-surrogate-train`。每条样本的 `rows.jsonl` 都能定位到原局的玩家和动作序号或战斗 ID。`matches.jsonl` 保留对局配置、结果和按座位计算的终局回报。转换器检查三阶段动作与观测中的掩码，并统计 v4 无法表达的原始操作。
+每次转换只选同一套规则的记录。默认导入保留 `f25db976` 的内容校验。其他已登记版本用 `--protocol-root` 指定对应的干净引擎目录，动作和羁绊还原都先校验源文件与记录里的内容指纹。旧记录保留原来的 `cs`。不同规则的样本分目录保存，训练读取仍会拒绝和当前数据要求不符的分片。
+
+| 记录来源 | 选择的裁判 |
+| --- | --- |
+| 历史默认记录、四席 S01 | `third_party/stronghold-protocol` |
+| 当前单人 20 级 | `third_party/stronghold-protocol-solo` |
+| RC3 单人 20 级 | [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 的干净检出 |
+| 保留原有倍率的修正版录制 | [f609299c](https://github.com/PINKCONCRETE/Stronghold-Protocol/commit/f609299c537f34bae314fa17a6f78d92214b1a92) 的干净检出 |
+
+同一游戏版本号可以对应不同的战斗规则。先按录制来源选择裁判，遇到指纹不一致时核对版本，切勿改写日志头。
+
+```powershell
+.\.venv\Scripts\ash-human-import --inputs .\journals\solo --protocol-root .\third_party\stronghold-protocol-solo --out .\runs\solo-review
+```
+
+默认规则的 `bc/` 可以直接交给 `ash-v4-bc`，`surrogate/` 可以直接交给 `ash-surrogate-train`。每条样本的 `rows.jsonl` 都能定位到原局的玩家和动作序号或战斗 ID。`matches.jsonl` 保留对局配置、结果和按座位计算的终局回报。转换器检查三阶段动作与观测中的掩码，并统计 v4 无法表达的原始操作。
 
 中断或弃局仍能提供已结算的战斗样本；可编码的人类动作放在 `actor_only/`，供不训练价值头的模仿学习使用。保留原始 JSONL，待重连结算后可以重新转换。
 

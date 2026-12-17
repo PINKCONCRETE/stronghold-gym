@@ -120,7 +120,13 @@ const passes = new Map([
 ]);
 
 export function installSteps(preset, base = resolve('third_party/stronghold-protocol/server/sim'), ready, revision = 'f25db976') {
-  const expected = revision === 'f25db976' ? pins : revision === '8772b8fc' ? updated : null;
+  // Content fixes leave the six accelerated source files identical to their respective bases.
+  const expected = new Map([
+    ['f25db976', pins],
+    ['f609299c', pins],
+    ['8772b8fc', updated],
+    ['ca1fe23d', updated],
+  ]).get(revision);
   if (!expected) throw Error('Unsupported step revision');
   const components = preset === 'all' ? [...passes.keys()] : preset.split('+');
   if (!components.length || new Set(components).size !== components.length ||
