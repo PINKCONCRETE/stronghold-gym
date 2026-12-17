@@ -91,3 +91,39 @@ for (const key of ['enemy_1375_ltnclr', 'enemy_1375_ltnclr_2']) {
   }
   assert.ok(shield.hp < before);
 }
+
+// A device can also lose HP by design. Compare the same device on a normal
+// tile so that Stainless S2's own drain stays visible in both battles.
+{
+  const run = (chessId, skillIndex, tokenId, col) => {
+    const h = makeBattle({
+      modeId, data: new DataSource(data), stageId: 'act3autochess_m04', autoFinish: false,
+      units: [
+        { uid: 1, chessId, row: 10, col: 7, dir: 'RIGHT', skillIndex },
+        { uid: 2, kind: 'token', tokenId, ownerUid: 1, row: 10, col, dir: 'LEFT' },
+      ],
+    });
+    h.battle.start();
+    const dev = h.unit(2), hp = dev.hp;
+    assert.equal(dev.defId, tokenId);
+    assert.equal(Boolean(dev.findBuff('terrain:infection')), col === 6);
+    h.run(2.1);
+    assert.ok(dev.alive);
+    assert.equal(h.battle.errorCount, 0);
+    return hp - dev.hp;
+  };
+  const owners = Object.values(data.chess).filter(c => c.subProfessionId === 'craftsman');
+  for (const [id, skill] of [
+    ['token_10018_robrta_mach', 0], ['token_10041_cathy_catsld', 0],
+    ['token_10027_ironmn_pile1', 0], ['token_10027_ironmn_pile2', 1], ['token_10027_ironmn_pile3', 2],
+  ]) {
+    const forms = owners.filter(c => c.tokens?.includes(id));
+    assert.equal(forms.length, 2, id);
+    for (const form of forms) {
+      const dry = run(form.chessId, skill, id, 5);
+      assert.equal(run(form.chessId, skill, id, 6), dry, id);
+      if (id === 'token_10027_ironmn_pile2') assert.ok(dry > 0);
+      else assert.equal(dry, 0, id);
+    }
+  }
+}
