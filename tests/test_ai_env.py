@@ -144,7 +144,7 @@ def test_gym_registration_mask_rejection_and_terminal() -> None:
         obs, info = registered.reset(seed=57)
         assert info["seed"] == 57
         assert env.runtime_info["profile"] == "fast"
-        assert env.runtime_info["revision"].startswith("8772b8fc")
+        assert env.runtime_info["revision"].startswith("ca1fe23d")
         assert env.runtime_info["command_actions"]
         assert "seed" not in obs
         original = {k: v.copy() for k, v in obs.items()}
@@ -304,7 +304,7 @@ def test_solo_never_silently_falls_back_to_alliance(monkeypatch: pytest.MonkeyPa
     with (
         StrongholdEnv("solo") as env,
         pytest.raises(
-            TacticalWorkerDisconnectedError, match="Expected Stronghold-Protocol 8772b8fc"
+            TacticalWorkerDisconnectedError, match="Expected Stronghold-Protocol ca1fe23d"
         ),
     ):
         env.reset(seed=57)

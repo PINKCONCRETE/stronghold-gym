@@ -35,7 +35,7 @@ uv run --no-sync python arena/team.py --verify runs/s01.jsonl
 
 四席默认运行加速版。用 `--runtime reference` 复验同一份记录可直接对照原版。RC3 在准备前检查领奖所需的格子和费用，并保留第一季的奖励选项编码。两组均可复验 RC2 的完整记录，一份文件使用同一组规则与编码指纹。
 
-单人规程 20 使用 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 的单人敌人倍率。[接入与实测](../docs/ai-gym.md)
+单人规程 20 使用 [ca1fe23d](https://github.com/PINKCONCRETE/Stronghold-Protocol/commit/ca1fe23db016241a3b4d79bbec52c14f433d9a8b)，沿用 [8772b8fc](https://github.com/sganggs/Stronghold-Protocol/commit/8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4) 的单人敌人倍率。[接入与实测](../docs/ai-gym.md)
 
 ### 开局与复验
 

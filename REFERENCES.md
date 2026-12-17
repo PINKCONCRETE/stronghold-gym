@@ -29,6 +29,7 @@ Rust 原生环境使用 PyO3、Rayon、Serde 及可选的 mimalloc。库地址�
 | ArknightsGameData | https://github.com/Kengxxiao/ArknightsGameData / https://github.com/ArknightsAssets/ArknightsGamedata | 抓取脚本开源；游戏数值表版权属鹰角网络 | `ash_data` 本地拉取与编译输入源，**严禁将官方数据提交进本仓库** |
 | PRTS Wiki | https://prts.wiki | 玩家共建百科（署名引用） | 终极模拟系数、115% 移速、同盟模拟 70s/30s/16s 计时、联防与血量合并规则核验 |
 | 黑蓑影卫攻略组 | 社区公开攻略与机制考据 | 原作者所有（署名引用） | 卫戍协议高难终极模拟机制细节、版本热修与特殊交互核验 |
+| PRTS 单人战斗规则 | [大君之赐](https://prts.wiki/w/大君之赐)、[残党乐团管乐家](https://prts.wiki/w/残党乐团管乐家)、[全自动造型仪](https://prts.wiki/w/全自动造型仪) | 玩家共建百科（署名引用） | [机制核对表 M-10 至 M-12](docs/mechanics_diff_audit.md) |
 
 ## 4. 严禁复制源码、权重或素材的隔离清单
 

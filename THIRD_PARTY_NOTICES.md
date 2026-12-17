@@ -4,7 +4,10 @@
 
 1. **Stronghold-Protocol** (Pinned Submodules & Simulation Backend)
    - Source: https://github.com/sganggs/Stronghold-Protocol
-   - Solo 20: 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4
+   - Solo 20 uses [ca1fe23db016241a3b4d79bbec52c14f433d9a8b](https://github.com/PINKCONCRETE/Stronghold-Protocol/commit/ca1fe23db016241a3b4d79bbec52c14f433d9a8b) on the PINKCONCRETE fork.
+   - Previous Solo 20 (RC3) uses 8772b8fc778f38d7cbeb5e588c0f8bd5d81d22d4.
+   - Optional replay compatibility with the original scaling uses [f609299c537f34bae314fa17a6f78d92214b1a92](https://github.com/PINKCONCRETE/Stronghold-Protocol/commit/f609299c537f34bae314fa17a6f78d92214b1a92).
+   - [PRTS](https://prts.wiki) is credited for the mechanics references in the [audit](docs/mechanics_diff_audit.md).
    - Alliance S01: f25db97670dc3562e12d36600449f99dc8d8e020 (PINKCONCRETE mirror)
    - License: GNU GPL-3.0-or-later
 

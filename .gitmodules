@@ -3,5 +3,5 @@
 	url = https://github.com/PINKCONCRETE/Stronghold-Protocol.git
 [submodule "third_party/stronghold-protocol-solo"]
 	path = third_party/stronghold-protocol-solo
-	url = https://github.com/sganggs/Stronghold-Protocol.git
+	url = https://github.com/PINKCONCRETE/Stronghold-Protocol.git
 	shallow = true

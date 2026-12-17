@@ -113,6 +113,47 @@ def test_recorded_bond_migration_and_legacy_shards(tmp_path: Path) -> None:
             _load_surrogate_shards((shard,), allow_legacy=True)
 
 
+def test_explicit_referee_checks_recording_and_battle_fingerprints(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1] / "third_party"
+    old, solo = root / "stronghold-protocol", root / "stronghold-protocol-solo"
+    version = "act3autochess@V3_1_1"
+    header = {
+        "type": "match",
+        "schema": "stronghold.human.v1",
+        "matchId": "sample",
+        "seq": 0,
+        "version": version,
+        "modeId": "mode_single_20",
+        "cs": CONTENT_IDS[version],
+    }
+    action = {"seq": 1, "type": "action", "ok": True, "tactical": None, "intent": {"t": "g.buy"}}
+    journal = tmp_path / "sample.jsonl"
+    journal.write_text(json.dumps(header) + "\n" + json.dumps(action) + "\n", encoding="utf8")
+    report = convert([journal], tmp_path / "legacy", protocol_root=old)
+    assert report["content_ids"] == [(version, CONTENT_IDS[version])]
+    with pytest.raises(ValueError, match="rules fingerprint mismatch"):
+        convert([journal], tmp_path / "wrong", protocol_root=solo)
+    assert not (tmp_path / "wrong").exists()
+
+    battle = {"type": "battle", "seq": 2, "spec": {"battleId": "x", "cs": "wrong"}}
+    with journal.open("a", encoding="utf8") as stream:
+        stream.write(json.dumps(battle) + "\n")
+    with pytest.raises(ValueError, match="battle cs differs"):
+        convert([journal], tmp_path / "mixed", protocol_root=old)
+    assert not (tmp_path / "mixed").exists()
+
+    # Even an aborted run with no samples contributes to the content manifest.
+    solo_id = "763a38c6180b7a068193e449dfc4a6f20b74d09a02bf5d2f19a36edf8b1ea7e3"
+    header["cs"] = solo_id
+    journal.write_text(json.dumps(header) + "\n", encoding="utf8")
+    for name, selected in [("default", None), ("frozen", old)]:
+        with pytest.raises(ValueError, match="rules fingerprint mismatch"):
+            convert([journal], tmp_path / name, protocol_root=selected)
+        assert not (tmp_path / name).exists()
+    report = convert([journal], tmp_path / "solo", protocol_root=solo)
+    assert report["content_ids"] == [(version, solo_id)]
+
+
 def test_partial_journal_and_invalid_mask(tmp_path: Path) -> None:
     path = tmp_path / "partial.jsonl"
     header = {"type": "match", "seq": 0, "schema": "stronghold.human.v1", "matchId": "test"}

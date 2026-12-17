@@ -125,7 +125,7 @@ class TacticalNodeBackend:
             root = installed_protocol(self._solo_twenty, self._protocol_root)
             env.pop("ASH_EXPECTED_PIN", None)
             if self._solo_twenty and self._protocol_root is None:
-                env["ASH_EXPECTED_PIN"] = "8772b8fc"
+                env["ASH_EXPECTED_PIN"] = "ca1fe23d"
             env.pop("ASH_MATCH_LIBRARY", None)
             env.pop("NODE_OPTIONS", None)
             env.pop("OPEN32_EVENTS", None)
