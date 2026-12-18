@@ -15,6 +15,7 @@
 
 import readline from 'node:readline';
 import { resolveReadyChoices } from './tactical_ready.mjs';
+import { buildOptionIntents, optionCard, withCommandDraft } from './tactical_options.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -538,22 +539,13 @@ function advanceUntilDecision(maxVirtualSteps = 600000) {
   return null;
 }
 
-function buildOptionIntents(kind, actions) {
-  if (kind === 'band') {
-    return actions.filter((a) => a.intent?.t === 'g.band').slice(0, NUM_CHOICE_SLOTS);
-  }
-  if (kind === 'card') {
-    return actions.filter((a) => a.intent?.t === 'g.choice').slice(0, NUM_CHOICE_SLOTS);
-  }
-  return actions
-    .filter(
-      (a) =>
-        a.intent?.t === 'g.reward' ||
-        a.intent?.t === 'g.choice' ||
-        a.intent?.t === 'g.offer' ||
-        a.intent?.t === 'g.commandChoice'
-    )
-    .slice(0, NUM_CHOICE_SLOTS);
+const optionsFor = (kind, actions) => buildOptionIntents(kind, actions, NUM_CHOICE_SLOTS);
+
+function visibleDigest(ps, kind, pub, own) {
+  if (!kind || kind === 'diy') return null;
+  const digest = aiDigest(match, ps, kind, pub, own);
+  if (kind !== 'prep' || !own.commandDraft || ps._gate()) return digest;
+  return { ...digest, actions: withCommandDraft(digest.actions || [], own.commandDraft) };
 }
 
 function seatStateKey(ps) {
@@ -633,7 +625,7 @@ function buildRichObservation(pid, kind) {
   const ps = match.players.get(pid);
   const pub = match.publicView();
   const own = ps.privateView();
-  const digest = kind && kind !== 'diy' ? aiDigest(match, ps, kind, pub, own) : null;
+  const digest = visibleDigest(ps, kind, pub, own);
   lastDigestBySeat.set(pid, digest);
 
   const isBlind = String(currentModeCfg?.teammate_visibility || 'full') !== 'full';
@@ -650,7 +642,7 @@ function buildRichObservation(pid, kind) {
           intent: { t: 'g.diySlot', slotId: opt.slotId, charId: opt.pick?.charId, tier: opt.tier },
           diyOpt: opt,
         }))
-      : buildOptionIntents(kind, actions);
+      : optionsFor(kind, actions);
   const curStateKey = seatStateKey(ps);
   const curLayoutKey = layoutRosterKey(ps);
   const curShopFreezeKey = shopFreezeKey(own);
@@ -756,7 +748,7 @@ function buildRichObservation(pid, kind) {
       allowPrepEdit &&
       actions.some((a) => a.intent?.t === 'g.move' && a.intent?.to?.area === 'hand'),
     pick_adaptation: optionActions.length > 0,
-    start_battle: kind === 'prep' && (own.canReady || hasType('g.ready')),
+    start_battle: kind === 'prep' && !own.commandDraft && (own.canReady || hasType('g.ready')),
   };
   if (kind === 'prep' && !legacyMask.start_battle && !legacyMask.pick_adaptation) {
     legacyMask.start_battle = true;
@@ -845,7 +837,7 @@ function buildRichObservation(pid, kind) {
   if (kind === 'diy') {
     richMask[ACTION_END_PREP_READY] = 1;
   }
-  if (kind === 'prep' && (own.canReady || hasType('g.ready') || optionActions.length === 0)) {
+  if (kind === 'prep' && legacyMask.start_battle) {
     richMask[ACTION_END_PREP_READY] = 1;
   }
   if (!richMask.some((x) => x === 1)) {
@@ -1291,10 +1283,7 @@ function buildRichObservation(pid, kind) {
     const isDiy = t === 'g.diySlot';
     const diyOpt = act.diyOpt || null;
     const bandRec = isBand && intent.bandId ? match.gd.band(intent.bandId) : null;
-    const card =
-      kind === 'card'
-        ? pub.sp?.cards?.find((c) => c.idx === intent.idx)
-        : own.personalChoice?.cards?.[intent.idx];
+    const card = optionCard(kind, pub, own, intent);
     const rewardSlot = t === 'g.reward' ? own.shop?.rewardOffer?.slots?.[intent.idx] : null;
     const entityKey =
       (isDiy ? intent.charId || intent.slotId : null) ||
@@ -1560,6 +1549,9 @@ function executeRichAction(pid, actionId) {
   }
 
   if (kind === 'prep') {
+    if (actionId === ACTION_END_PREP_READY && own.commandDraft) {
+      return { ok: false, error: 'COMMAND_CHOICE_PENDING' };
+    }
     prepStepsBySeat.set(pid, (prepStepsBySeat.get(pid) ?? 0) + 1);
   }
 
@@ -1657,7 +1649,7 @@ function executeRichAction(pid, actionId) {
     return match.handle(pid, { t: 'g.ready', ready: true });
   }
   if (actionId >= ACTION_PICK_OPTION_BASE && actionId < NUM_RICH_ACTIONS) {
-    const options = buildOptionIntents(kind, actions);
+    const options = optionsFor(kind, actions);
     if (kind === 'prep' && !options.length && actionId === ACTION_PICK_OPTION_BASE + EXTRA_SHOP_CHOICE) {
       return match.handle(pid, { t: 'g.buy', slot: NUM_SHOP_SLOTS });
     }
@@ -1677,7 +1669,8 @@ function executeLegacyAction(pid, action) {
   let intent = null;
 
   if (k === 'pick_adaptation') {
-    intent = buildOptionIntents(kind, actions)[0]?.intent ?? null;
+    intent = optionsFor(kind, actions)[action.slot_index ?? 0]?.intent ?? null;
+    if (!intent) return { ok: false, error: 'INVALID_OPTION' };
   } else if (k === 'buy_slot') {
     const wanted = action.slot_index;
     const slotAct =
@@ -1700,7 +1693,7 @@ function executeLegacyAction(pid, action) {
     return executeRichAction(pid, ACTION_END_PREP_READY);
   } else if (k === 'noop') {
     if (kind === 'band' || kind === 'card') {
-      intent = buildOptionIntents(kind, actions)[0]?.intent ?? null;
+      intent = optionsFor(kind, actions)[0]?.intent ?? null;
     } else if (kind === 'diy') {
       return match.handle(pid, { t: 'g.diyBring', slots: match._diyChoice(ps) });
     }
@@ -2233,7 +2226,7 @@ function handleCollectBcEpisode(msg) {
         try {
           obs = buildRichObservation(pid, 'band');
           const d = lastDigestBySeat.get(pid);
-          optActions = buildOptionIntents('band', d?.actions || []);
+          optActions = optionsFor('band', d?.actions || []);
         } catch {
           obs = null;
         }
@@ -2262,7 +2255,7 @@ function handleCollectBcEpisode(msg) {
         try {
           obs = buildRichObservation(pid, 'card');
           const d = lastDigestBySeat.get(pid);
-          optActions = buildOptionIntents('card', d?.actions || []);
+          optActions = optionsFor('card', d?.actions || []);
         } catch {
           obs = null;
         }
@@ -2409,8 +2402,8 @@ function handleCollectBcEpisode(msg) {
     ps.pickReward = (idx) => {
       if (match.phase === PHASE.PREP) {
         try {
-          const d = aiDigest(match, pid);
-          const optActions = buildOptionIntents('prep', d?.actions || []);
+          const d = visibleDigest(ps, 'prep', match.publicView(), ps.privateView());
+          const optActions = optionsFor('prep', d.actions);
           const oi = optActions.findIndex(
             (a) => a.intent?.t === 'g.reward' && a.intent.idx === idx
           );

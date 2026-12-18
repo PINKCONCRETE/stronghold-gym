@@ -2,6 +2,7 @@
 // its protocol root so all helpers use that version's installed game data.
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
+import { buildOptionIntents, optionCard, withCommandDraft } from './tactical_options.mjs';
 
 const visibility = JSON.parse(readFileSync(new URL('../../ash_core/tactical_visibility.json', import.meta.url), 'utf8'));
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -189,24 +190,6 @@ function isHealerRec(rec) {
 
 function hitsFlyRec(rec) {
   return Boolean(rec && (rec.canHitFly || rec.position === 'RANGED'));
-}
-
-function buildOptionIntents(kind, actions) {
-  if (kind === 'band') {
-    return actions.filter((a) => a.intent?.t === 'g.band').slice(0, NUM_CHOICES);
-  }
-  if (kind === 'card') {
-    return actions.filter((a) => a.intent?.t === 'g.choice').slice(0, NUM_CHOICES);
-  }
-  return actions
-    .filter(
-      (a) =>
-        a.intent?.t === 'g.reward' ||
-        a.intent?.t === 'g.choice' ||
-        a.intent?.t === 'g.offer' ||
-        a.intent?.t === 'g.commandChoice'
-    )
-    .slice(0, NUM_CHOICES);
 }
 
 function seatStateKey(ps, round) {
@@ -543,8 +526,10 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
   const pub = views?.public ?? mObj.publicView();
   const own = views?.own ?? ps.privateView();
   const digest = kind ? aiDigest(mObj, ps, kind, pub, own, null) : { actions: [] };
-  const actions = digest.actions || [];
-  const optionActions = kind ? buildOptionIntents(kind, actions) : [];
+  const draft = kind === 'prep' && own.commandDraft && !ps._gate() &&
+    !mObj[Symbol.for('ash.arena.legacyDrafts')] ? own.commandDraft : null;
+  const actions = withCommandDraft(digest.actions || [], draft);
+  const optionActions = kind ? buildOptionIntents(kind, actions, NUM_CHOICES) : [];
   const profile = currentModeCfg?.teammate_visibility ?? visibility.default_mode;
   const isBlind = profile === 'blind';
   const full = profile === 'full';
@@ -613,7 +598,8 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
 
 
     }
-    if (own.canReady || prepSteps >= MAX_PREP_STEPS_PER_ROUND) {
+    // A mandatory skill pick remains playable after the prep edit budget.
+    if (!draft && (own.canReady || prepSteps >= MAX_PREP_STEPS_PER_ROUND)) {
       primaryMask[READY] = 1;
     }
   }
@@ -1151,10 +1137,7 @@ function encodeTacticalObservation(pid, kind, mObj, context, views = null) {
     const t = intent.t || '';
     const isBand = t === 'g.band';
     const bandRec = isBand && intent.bandId ? gd.band(intent.bandId) : null;
-    const card =
-      kind === 'card'
-        ? pub.sp?.cards?.find((c) => c.idx === intent.idx)
-        : own.personalChoice?.cards?.[intent.idx];
+    const card = optionCard(kind, pub, own, intent);
     const rewardSlot = t === 'g.reward' ? own.shop?.rewardOffer?.slots?.[intent.idx] : null;
     const entityKey = intent.bandId || rewardSlot?.id || card?.effectId || card?.id || act.text || act.id;
     const bandBonds = bandRec?.bondIds || [];
@@ -1473,6 +1456,7 @@ function mapBotIntentToTacticalTuple(pid, kind, intent, meta) {
       if (!oi || oi.t !== t) return false;
       if (t === 'g.band') return oi.bandId === intent.bandId;
       if (t === 'g.reward') return oi.idx === intent.idx;
+      if (t === 'g.commandChoice') return oi.idx === intent.idx && oi.choiceId === intent.choiceId;
       if (t === 'g.choice') return oi.idx === intent.idx && (!intent.choiceId || oi.choiceId === intent.choiceId);
       if (t === 'g.offer') return oi.idx === intent.idx && oi.offerId === intent.offerId;
       return oi.idx === intent.idx;
