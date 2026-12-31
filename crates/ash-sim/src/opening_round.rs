@@ -17,6 +17,35 @@ mod promotion;
 #[path = "opening_purchase.rs"]
 mod purchase;
 
+// The catalog lists every registered grant. Only skip hooks whose schedule is
+// known and inactive. Unknown hooks must reach the unsupported-effect guard.
+fn prep_due(key: &str, p: &Value, round: u8) -> bool {
+    let Some(at) = p["round"].as_i64().filter(|&v| v > 0) else {
+        return true;
+    };
+    match key {
+        "preparation_start_gain_chess_from_round"
+        | "prep_start_gain_chess_from_pool_in_round"
+        | "prep_start_random_equip_in_round" => i64::from(round) == at,
+        "preparation_start_gain_chess_every_n_round"
+        | "round_start_gain_char_chess_in_shop_every_n_round"
+        | "preparation_start_add_special_goods_every_n_round" => i64::from(round) % at == 0,
+        _ => true,
+    }
+}
+
+fn round_start_due(key: &str, p: &Value, round: u8) -> bool {
+    if key != "gain_bond_char_per_round" {
+        return true;
+    }
+    let Some(start) = p["round"].as_i64().filter(|&v| v > 0) else {
+        return true;
+    };
+    let every = p["preround"].as_i64().unwrap_or(1).max(1);
+    let elapsed = i64::from(round) - start;
+    elapsed >= 0 && elapsed % every == 0
+}
+
 // Global events iterate deployed chess first, then hand chess. Individual
 // gain, sale and price events have separate dispatch semantics.
 fn event_owners(ps: &Value) -> impl Iterator<Item = (bool, &Value)> {
@@ -468,7 +497,7 @@ impl MatchOpening {
             }
             for (key, p) in &rules.effects(seat).round {
                 match key.as_str() {
-                    "gain_bond_char_per_round" if p["round"].as_i64().unwrap_or(1) > 1 => {}
+                    _ if !round_start_due(key, p, 1) => {}
                     "round_start_bond_check_gain_layer"
                     | "round_start_activate_char_chess_effect_in_board" => {}
                     _ => return Err(format!("unmapped active onRoundStart rule {key}")),
@@ -482,16 +511,7 @@ impl MatchOpening {
         for (index, seat) in state.seats.iter().enumerate() {
             let effects = rules.effects(seat);
             for (key, p) in &effects.prep {
-                let r = p["round"].as_i64();
-                let due = match key.as_str() {
-                    "preparation_start_gain_chess_from_round"
-                    | "prep_start_gain_chess_from_pool_in_round"
-                    | "prep_start_random_equip_in_round" => r == Some(1),
-                    "preparation_start_gain_chess_every_n_round"
-                    | "round_start_gain_char_chess_in_shop_every_n_round"
-                    | "preparation_start_add_special_goods_every_n_round" => r == Some(1),
-                    _ => true,
-                };
+                let due = prep_due(key, p, 1);
                 if due
                     && self.mode == "mode_multi_abyss"
                     && key == "preparation_start_gain_chess_from_round"
