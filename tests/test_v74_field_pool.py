@@ -34,10 +34,12 @@ R2_WIRES = {
     991337: "8ad256265c986edcec9a86318213d5dc089700c8a80e09c5c79c749b7f81bc10",
 }
 # All 1,024 original first rounds now pass. Vary only the first draft
-# choice to exercise two unsupported fields after the same legal prep.
-NEGATIVE_PICKS = {200050: 97, 200109: 115}
+# choice to exercise an unsupported band in two different seats.
+NEGATIVE_PICKS = {200050: 115, 200109: 115}
 R1_ERRORS = {
-    200050: "R1 act3autochess_m06 n:p_2 construction: unmapped player option bandProgress",
+    200050: (
+        'R1 act3autochess_m06 n:p_2 construction: raw band registration "act1autochess_band13_buff"'
+    ),
     200109: (
         'R1 act3autochess_m06 n:p_3 construction: raw band registration "act1autochess_band13_buff"'
     ),
@@ -60,6 +62,39 @@ def public_tape(seed: int) -> list[list[int]]:
 def tape(seed: int) -> dict[str, Any]:
     rows = (RAW / "native-gym-draft.jsonl").read_text(encoding="utf-8").splitlines()
     return next(row for row in map(json.loads, rows) if row["seed"] == seed)
+
+
+def replay_first_round(seed: int, primary_pick: int) -> Any:
+    actions = public_tape(seed)
+    actions[0][0] = primary_pick
+    match = native.NativeMatchOpening("mode_multi_abyss", seed, 4)
+    for primary, tile, direction in actions:
+        if primary >= 64:
+            match.draft_step(json.loads(match.observation())["active"], primary)
+            continue
+        seat = match.prep_seat()
+        if primary == 63:
+            match.ready(seat)
+        elif primary == 7:
+            match.freeze(seat)
+        elif primary < 5:
+            match.buy(seat, primary)
+        else:
+            assert 37 <= primary < 55
+            match.place(seat, primary - 37, tile, direction)
+    return match
+
+
+def test_spend_progress_resolves_in_parallel() -> None:
+    # The previous rejection fixture has a valid spend counter. The digest
+    # covers all four R1 receipts checked with tests/field_parity.mjs.
+    game = replay_first_round(200050, 97)
+    expected = game.resolve_normal_fields()
+    digest = hashlib.sha256(expected).hexdigest()
+    assert digest == "3d6192dbe7f45ad7d0b04bf1259a733469fb41e3ae53c93883d94a267c50da69"
+    concurrent = replay_first_round(200050, 97)
+    assert native.NativeFieldPool(2).resolve_opening(concurrent) == expected
+    assert concurrent.save_state() == game.save_state()
 
 
 @pytest.mark.parametrize("threads", [1, 2, 4])
@@ -90,21 +125,7 @@ def test_field_pool_keeps_receipts_and_snapshots_in_seat_order(threads: int) -> 
             assert match.save_state() == serial.save_state()
 
     for seed, reason in R1_ERRORS.items():
-        match = native.NativeMatchOpening("mode_multi_abyss", seed, 4)
-        for primary, tile, direction in public_tape(seed):
-            if primary >= 64:
-                match.draft_step(json.loads(match.observation())["active"], primary)
-                continue
-            seat = match.prep_seat()
-            if primary == 63:
-                match.ready(seat)
-            elif primary == 7:
-                match.freeze(seat)
-            elif primary < 5:
-                match.buy(seat, primary)
-            else:
-                assert 37 <= primary < 55
-                match.place(seat, primary - 37, tile, direction)
+        match = replay_first_round(seed, NEGATIVE_PICKS[seed])
         saved = match.save_state()
         prepared = match.ready_snapshot()
         for _ in range(2):
