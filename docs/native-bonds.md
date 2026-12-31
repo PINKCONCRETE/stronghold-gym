@@ -74,3 +74,5 @@ cargo test --locked --offline -j 1 -p ash-sim --test caledo -- --ignored --nocap
 短测额外抽样战斗中间帧，检查血量、伤害、技力、位置、阻挡、临时加成和随机状态。
 安装本地扩展后可运行 `python -m pytest tests/test_v74_field_pool.py` 检查并行战场顺序、
 失败时的状态保留和代表性 R2 观测摘要。
+
+第二轮的干员、装备和战场对照结果见[前两轮战场验收](native-second-fields.md)。
