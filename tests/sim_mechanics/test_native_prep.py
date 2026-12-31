@@ -289,16 +289,18 @@ def test_manual_refresh_counts_follow_a_reward_piece_between_hand_and_board() ->
     earlier = [(0, dict(BUY, slot=i)) for i in (1, 2)]
     earlier.extend((s, READY) for s in range(4))
     actions: list[tuple[int, dict[str, Any]]] = [(0, {"t": "g.refresh"})] * 3
-    actions.extend([
-        (0, dict(BUY, slot=1)),
-        (0, {"t": "g.reward", "idx": 0}),
-        (0, {"t": "g.reward", "idx": 1}),
-        (0, {"t": "g.sell", "uid": 4}),
-        (0, {"t": "g.sell", "uid": 6}),
-        (0, {"t": "g.refresh"}),
-        (0, dict(MOVE, uid=5, to={"area": "board", "row": 10, "col": 3})),
-        (0, {"t": "g.refresh"}),
-    ])
+    actions.extend(
+        [
+            (0, dict(BUY, slot=1)),
+            (0, {"t": "g.reward", "idx": 0}),
+            (0, {"t": "g.reward", "idx": 1}),
+            (0, {"t": "g.sell", "uid": 4}),
+            (0, {"t": "g.sell", "uid": 6}),
+            (0, {"t": "g.refresh"}),
+            (0, dict(MOVE, uid=5, to={"area": "board", "row": 10, "col": 3})),
+            (0, {"t": "g.refresh"}),
+        ]
+    )
     ref = oracle(
         cases=[dict(seed=seed, bands=BANDS, actions=earlier, nextPrep=True, roundTwo=actions)]
     )["cases"][0]
