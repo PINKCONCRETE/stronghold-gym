@@ -3,6 +3,7 @@ use super::{
     FieldCatalog, Rect, Result, list,
     operators::{Roster, stat_talent},
 };
+use crate::field::skillful;
 use serde_json::{Value, json};
 
 fn number(bb: &Value, key: &str, fallback: f64) -> f64 {
@@ -63,8 +64,36 @@ pub(super) fn global(hooks: &mut Value, event: &str, priority: i64, rule: Value)
 pub(super) struct Installed {
     pub hit: Vec<Value>,
     pub lethania: bool,
+    pub swift: serde_json::Map<String, Value>,
 }
 impl FieldCatalog {
+    pub(crate) fn addon_params(&self, id: &str) -> Result<&Value> {
+        self.bonds
+            .get(id)
+            .and_then(|b| b.get("params"))
+            .ok_or_else(|| format!("missing addon bond parameters for {id}"))
+    }
+
+    // Combat receives layers after prep-end grants. Both initial installation
+    // and deferred layer refreshes must use the same formula, exactly once.
+    pub(crate) fn team_passive(&self, id: &str, layers: f64) -> Result<Value> {
+        let bb = self.addon_params(id)?;
+        let mut mods = json!({});
+        let (stat, base, step) = match id {
+            "steadShip" => ("hpPct", "base_max_hp", "max_hp_per_stack"),
+            "deputShip" => {
+                mods["redeployMul"] = json!((1. + number(bb, "respawn_time", 0.)).max(0.));
+                ("defPct", "base_def", "def_per_stack")
+            }
+            _ => return Err(format!("unmapped team passive {id}")),
+        };
+        let value = number(bb, base, 0.) + number(bb, step, 0.) * layers;
+        if value != 0. {
+            mods[stat] = json!(value);
+        }
+        Ok(mods)
+    }
+
     pub(super) fn install_bonds(
         &self,
         opts: &Value,
@@ -205,31 +234,40 @@ impl FieldCatalog {
         let mut solo = false;
         let mut player_layers = Vec::new();
         let mut indom = Vec::new();
+        let mut swift = serde_json::Map::new();
+        let mut aura = false;
         for p in players {
-            if tier(p, "steadShip") > 0 {
-                let id = p["playerId"].as_str().ok_or("missing player ID")?;
-                let bb = &self.bonds["steadShip"]["params"];
-                let layers = number(&p["bonds"]["steadShip"], "layers", 0.).max(0.);
-                let hp =
-                    number(bb, "base_max_hp", 0.) + number(bb, "max_hp_per_stack", 0.) * layers;
+            let pid = p["playerId"].as_str().ok_or("missing player ID")?;
+            if tier(p, "swiftShip") > 0 {
+                let ids: Vec<_> = members(roster, p, "swiftShip", false)
+                    .into_iter()
+                    .map(|i| &roster.units[i]["id"])
+                    .collect();
+                swift.insert(
+                    pid.to_owned(),
+                    json!({"bb":self.addon_params("swiftShip")?,"members":ids}),
+                );
+                player_layers.push(format!("{pid}|swiftShip"));
+            }
+            if tier(p, "skillfulShip") > 0 {
+                aura = true;
+                player_layers.push(format!("{pid}|skillfulShip"));
+            }
+            for bond in ["steadShip", "deputShip"] {
+                if tier(p, bond) == 0 {
+                    continue;
+                }
+                let layers = number(&p["bonds"][bond], "layers", 0.).max(0.);
+                let mods = self.team_passive(bond, layers)?;
+                let key = format!("bond:{bond}");
                 for i in 0..roster.units.len() {
-                    if roster.units[i]["owner"] == id && roster.units[i]["kind"] == "op" {
-                        passive(
-                            roster,
-                            i,
-                            "bond:steadShip",
-                            if hp == 0. {
-                                json!({})
-                            } else {
-                                json!({"hpPct":hp})
-                            },
-                        );
+                    if roster.units[i]["owner"] == pid && roster.units[i]["kind"] == "op" {
+                        passive(roster, i, &key, mods.clone());
                     }
                 }
-                player_layers.push(format!("{id}|steadShip"));
+                player_layers.push(format!("{pid}|{bond}"));
             }
             if tier(p, "indomShip") > 0 {
-                let pid = p["playerId"].as_str().ok_or("missing player ID")?;
                 let bb = &self.bonds["indomShip"]["params"];
                 let ops: Vec<_> = roster
                     .units
@@ -285,6 +323,28 @@ impl FieldCatalog {
                 json!({"kind":"layer_listener","scope":"player","targets":player_layers,"readers":[]}),
             );
         }
+        if aura {
+            let poll = json!({"kind":"unknown","symbol":skillful::POLL});
+            global(hooks, "battleStart", 0, poll.clone());
+            for event in ["deploy", "death"] {
+                global(
+                    hooks,
+                    event,
+                    0,
+                    json!({"kind":"unknown","symbol":skillful::CHANGE}),
+                );
+            }
+            roster.timers.push(json!({"seq":roster.timers.len()+1,"owner":null,"members":null,
+                "interval":skillful::INTERVAL,"due":skillful::INTERVAL,"count":0,"cancelled":false,"rule":poll}));
+        }
+        if !swift.is_empty() {
+            global(
+                hooks,
+                "skillEnd",
+                0,
+                json!({"kind":"unknown","symbol":skillful::SWIFT_END}),
+            );
+        }
         if solo {
             global(
                 hooks,
@@ -308,6 +368,10 @@ impl FieldCatalog {
             );
             global(hooks, "deploy", 0, json!({"kind":"indom_deploy"}));
         }
-        Ok(Installed { hit, lethania })
+        Ok(Installed {
+            hit,
+            lethania,
+            swift,
+        })
     }
 }

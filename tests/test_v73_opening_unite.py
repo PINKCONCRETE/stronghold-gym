@@ -95,9 +95,8 @@ def test_gym_round_handoff_rewards_and_checkpoints() -> None:
                 assert resumed[0].tobytes() == observed[0].tobytes()
                 assert resumed[1:] == observed[1:]
                 assert env.save_state() == after
-            expected_frontier = (
-                "R3 adaptation choice" if tape["seed"] == 97319 else "enemy_10083_hlbird"
-            )
+            # Both tapes now clear R2, including the enemy_10083_hlbird wave.
+            expected_frontier = "R3 adaptation choice before prep"
             with pytest.raises(ValueError, match=expected_frontier):
                 env.step(63)
             blocked = env.save_state()

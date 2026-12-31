@@ -446,6 +446,12 @@ impl Field {
             if el == "anger" && self.units[j].alive {
                 return self.start_enemy_anger(i, j);
             }
+            if el == "burn" && self.units[j].alive && self.units[j].side == "ally" {
+                return self.start_ally_burn(i, j);
+            }
+            if el == "neural" && self.units[j].alive && self.units[j].side == "enemy" {
+                return self.start_enemy_neural(i, j);
+            }
             return Err(format!("{el} burst settlement and cooldown on {id}"));
         }
         Ok(())

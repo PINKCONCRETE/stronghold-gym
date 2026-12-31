@@ -171,15 +171,7 @@ impl Field {
         if row.is_null() {
             return Ok(());
         }
-        let counters = self
-            .players
-            .iter()
-            .find(|p| p.id == pid)
-            .and_then(|p| p.counters.as_ref())
-            .ok_or("missing bond layers")?;
-        let layers = counters["bonds"]["swiftShip"]["layers"]
-            .as_f64()
-            .unwrap_or(0.0);
+        let layers = self.addon_layers(pid, "swiftShip")?;
         let bb = &row["bb"];
         let p = (bb["base_prob"].as_f64().unwrap_or(0.0)
             + bb["prob_per_stack"].as_f64().unwrap_or(0.0) * layers)

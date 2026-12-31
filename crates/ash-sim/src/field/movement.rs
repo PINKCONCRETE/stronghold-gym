@@ -176,7 +176,9 @@ pub(super) struct Action {
     can_target: Option<String>,
     block_free: bool,
     pub(super) speed_floor: f64,
-    fear_move: bool,
+    pub(super) fear_move: bool,
+    #[serde(skip)]
+    pub(super) flutter: Option<super::self_fear::Flutter>,
     pub(super) origin: [f64; 2],
 }
 impl Action {
@@ -474,10 +476,7 @@ impl Field {
         }
         let held = u.act().blocked_by;
         let p = &u.extras.as_ref().ok_or("missing enemy profile")?["enemyProfile"];
-        if p["deferHit"] == true
-            || self.hooks.contains_key("enemyAttackStart")
-            || u.buffs.iter().any(|b| b.key == "palsy")
-        {
+        if p["deferHit"] == true || self.hooks.contains_key("enemyAttackStart") {
             return Err(format!(
                 "enemy {}: ranged/deferred/interrupted strike",
                 u.id
@@ -546,6 +545,21 @@ impl Field {
         let gun = self.units[i].enemy_ability["list"][0]["tick"]["$callback"] == super::gun::TICK;
         let mut j = self.lookup(first)?;
         let mut valid = still(&mut self.units[j])?;
+        if self.units[i].buffs.iter().any(|b| b.key == "palsy") {
+            if self.hooks.contains_key("palsyTrigger") {
+                return Err("unmapped palsy interrupt listener".into());
+            }
+            self.resist_decay(i)?;
+            let e = &mut self.units[i];
+            e.read_stats()?;
+            e.attack_cd = e.interval();
+            if held.is_none() && radius > 0. && !e.act().attack_moves {
+                e.act_mut().stand = Some(self.time + 0.35);
+            }
+            let [x, y] = e.position.map(|v| super::js_round(v * 100.) / 100.);
+            self.event(json!(["fx","palsy",x,y,{"id":id}]));
+            return Ok(false);
+        }
         if self.hooks.contains_key("beforeAttack") {
             for n in 0..self.hooks["beforeAttack"].len() {
                 let h = &self.hooks["beforeAttack"][n];
@@ -690,15 +704,27 @@ impl Field {
             u.act_mut().moving = false;
             return Ok(());
         }
-        if u.flag("attract") && !u.flag("fear") && !u.act().fear_move {
+        if u.flag("fear") && !u.hidden {
+            if unbalanced {
+                u.act_mut().moving = false;
+                return Ok(());
+            }
+            return self.move_self_feared(i);
+        }
+        if u.act().fear_move {
+            if u.act().flutter.is_none() {
+                return Err("missing fear movement state".into());
+            }
+            u.act_mut().fear_move = false;
+            u.act_mut().flutter = None;
+            u.route["pts"] = Value::Null;
+        }
+        if u.flag("attract") {
             if standing {
                 u.act_mut().moving = false;
                 return Ok(());
             }
             return self.move_attracted(i);
-        }
-        if u.flag("fear") || u.act().fear_move {
-            return Err("forced movement".into());
         }
         self.advance_route(i, standing)
     }

@@ -25,6 +25,16 @@ export function operatorProgram(builder,d) {
       name:'unknown',symbol:'8bcfe1fdee0ca448bc8ad119a1e89c660a30449d83daa6e6036b9afc0c24fa86'}});
   }
   if(builder==='char_4041_chnut')on('heal',unknown('6ba1bd6ce1b6a6be680ad247f2e54f1db5cc4993c3f71162256a0eb814907bfd'));
+  if(builder==='chess_char_1_15_a'){
+    const t=tbb(d,0);
+    if(t.ep_damage_ratio>0)on('damaged',{kind:'pithst_elements',normal:t.ep_damage_ratio,elite:t.ep_damage_ratio_boss??t.ep_damage_ratio});
+  }
+  if(builder==='char_618_acrbot'){
+    const trait=traitBb(d.raw),chief=talentBb(d.raw,1),blast=talentBb(d.raw,0);
+    if(trait.damage_scale>0 && trait.damage_scale<1)return null;
+    out.push({op:'stat',key:'acrbot:chief',mods:{rangeExtend:chief.ability_range_forward_extend??0,blockCnt:chief.block_cnt??0}});
+    on('death',{kind:'acrbot_explosion',scale:blast.atk_scale??1,stun:blast.stun??0,radius:blast.projectile_range??1.7});
+  }
   if(builder==='chess_char_1_17_a'){
     on('deploy',unknown('03e7b2a8d6aa1b50293d26115ab3448c98ebdac8a06dabea3430676c7a209998'));
     on('beforeAttack',unknown('37c4596a64dbfd3b57fc5b59a19422a4d9735c334dff3e071a64edfca42d9a45'));

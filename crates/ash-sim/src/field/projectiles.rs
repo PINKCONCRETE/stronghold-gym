@@ -116,15 +116,11 @@ impl Field {
         Ok(())
     }
 
-    fn projectile_splash(
+    pub(super) fn foes_in_center_radius(
         &mut self,
-        source: usize,
-        main: Option<usize>,
         center: [f64; 2],
-        prof: &Value,
-        raw: f64,
-    ) -> Result<()> {
-        let radius = number(prof, "splashRadius")?;
+        radius: f64,
+    ) -> Result<Vec<usize>> {
         let r2 = radius * radius + 1e-9;
         // foesInRadius snapshots living/visible enemies and evaluates their stats before the first hit.
         let mut victims = Vec::new();
@@ -141,7 +137,19 @@ impl Field {
                 victims.push(j);
             }
         }
-        for j in victims {
+        Ok(victims)
+    }
+
+    fn projectile_splash(
+        &mut self,
+        source: usize,
+        main: Option<usize>,
+        center: [f64; 2],
+        prof: &Value,
+        raw: f64,
+    ) -> Result<()> {
+        let radius = number(prof, "splashRadius")?;
+        for j in self.foes_in_center_radius(center, radius)? {
             if Some(j) == main {
                 continue;
             }

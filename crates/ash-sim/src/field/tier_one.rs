@@ -56,6 +56,8 @@ impl Field {
             if !matches!(
                 skill,
                 "skchr_meteo_1"
+                    | "skchr_pithst_1"
+                    | "skchr_acrbot_1"
                     | "skchr_chnut_1"
                     | "skchr_frncat_1"
                     | "skchr_frostl_2"

@@ -4,8 +4,41 @@ import {normalizeToken} from '../../third_party/stronghold-protocol/server/sim/s
 import {resolveProfile} from '../../third_party/stronghold-protocol/server/sim/professions.js';
 import {lethaniaSummon} from '../../third_party/stronghold-protocol/server/sim/content/bonds/lethania.js';
 import {fingerprint} from './closure_rules.mjs';
+
+// Only the initial skill is audited here. Progress is a match view. The
+// replacement table is indexed by effect id, not by the name of a bond.
+function commandViews(data) {
+  const views = {};
+  for (const band of Object.values(data.bands)) {
+    const effect = data.effects[band.effectId];
+    if (!effect || !band.skills?.some(s => s.effectId === band.effectId)) continue;
+    const overrides = {};
+    let progress = null;
+    for (const {key, bb, bbStr} of [...band.buffs, ...effect.buffs]) {
+      switch (key) {
+        case 'auto_chess_effect_replace': Object.assign(overrides, bbStr); break;
+        case 'gain_bond_cnt_shop_up_discount': progress = ['shop-discount', bb.count]; break;
+        case 'buy_bond_char_cnt_gain_equip': progress = ['purchase', bb.count]; break;
+        case 'buy_bond_char_gain_coin': progress = ['income', bb.max_count]; break;
+        case 'n_round_refresh_cnt_gain_coin': progress = ['refresh-income', bb.refresh_count]; break;
+        case 'round_buy_bond_char_price': progress = ['discount', 1]; break;
+      }
+    }
+    const targets = [];
+    for (const [source, destination] of Object.entries(overrides)) {
+      const ids = Object.keys(data.bonds).filter(id => data.bonds[id].effectId === source);
+      if (!ids.length || !data.effects[destination]) throw new Error(`unknown bond replacement on ${band.bandId}`);
+      targets.push(...ids);
+    }
+    if (progress || targets.length) views[band.bandId] = {command:band.effectId, progress, overrides, targets};
+  }
+  return views;
+}
+
 export function bondCatalog(data,ds) {
-  const ids={kjeragShip:'act1autochess_bond_eff_kjerag',lethaniaShip:'act3autochess_bond_eff_lethania',soloShip:'env_gbuff_new',suntShip:'env_gbuff_new',maniShip:'env_gbuff_new',steadShip:'env_gbuff_new',indomShip:'env_gbuff_new'};
+  const ids={kjeragShip:'act1autochess_bond_eff_kjerag',lethaniaShip:'act3autochess_bond_eff_lethania',
+    soloShip:'env_gbuff_new',suntShip:'env_gbuff_new',maniShip:'env_gbuff_new',steadShip:'env_gbuff_new',
+    indomShip:'env_gbuff_new',skillfulShip:'env_gbuff_new',swiftShip:'env_gbuff_new',deputShip:'env_gbuff_new'};
   const bonds={};
   for(const [id,key] of Object.entries(ids)){
     const rec=data.bonds[id];
@@ -22,5 +55,5 @@ export function bondCatalog(data,ds) {
       bleed:d.talents[0]?.bb?.['Bleeding.hp_ratio']??0,interval:d.talents[0]?.bb?.['Bleeding.interval']??1,
       damage:d.dmgType,abnormal:d.abnormal,untargetable:d.untargetable,skill:d.skill,immune:[...(d.immune??[])],tags:d.tags??[],nation:d.raw?.nationId??null,bonds:d.bonds??[]};
   }
-  return {bonds,summons};
+  return {bonds,summons,commandViews:commandViews(data)};
 }

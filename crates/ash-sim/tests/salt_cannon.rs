@@ -53,14 +53,7 @@ fn salt_cannon_to_round_two() {
         let fields = game.normal_fields().unwrap();
         assert_eq!(fields[0]["stageId"], "act3autochess_m10");
         if seed == 97379 {
-            assert_eq!(
-                game.resolve_normal_fields().unwrap_err(),
-                concat!(
-                    "R1 act3autochess_m10 n:p_0 battle: tick 360: unmapped enemy kit ",
-                    "\"6ef4a6e8dccc25ca748c3a68212f1773860e941ecea34d83912bd5ee91daf4bb\" on enemy_1305_mhslim"
-                )
-            );
-            continue;
+            assert_eq!(fields[0]["spawns"][1]["enemyKey"], "enemy_1305_mhslim");
         }
         let normal = game.resolve_normal_fields().unwrap();
         let unite = game.resolve_post_combat().unwrap();
@@ -73,7 +66,7 @@ fn salt_cannon_to_round_two() {
             "settled":settled,"opening":opening,"wire":wire}),
         );
     }
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     verify(&rows, env!("CARGO_TARGET_TMPDIR"));
 }
 

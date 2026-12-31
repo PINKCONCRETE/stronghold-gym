@@ -21,26 +21,40 @@ from ash_sim.tactical_env import (
 native = pytest.importorskip("ash_battle_batch")
 RAW = Path(__file__).resolve().parents[1] / "research/v7/raw/v73"
 SEATS = (0, 1, 2, 3)
-# The v73 tapes stopped before these first R2 observations. Digests from
-# replaying the same public actions through the pinned Node Gym.
+# First R2 observations from replaying public actions through the pinned Node Gym.
+PUBLIC_WIRES = {
+    200009: "b3d022285be3d21c05a2f3972bdcaeb4921e25ed371f81cb3d1ddeb302c48e5d",
+    200164: "70fbea2c75c0934be7c8115c68d8bd69b3655a519fc0dbe22ef82300fb129b3c",
+    200059: "57e3f3ee3cdec399418d847200be48b207be220aba05dded6f2e1c666d051177",
+    200060: "94545446095a26bd0497816e203c7ea41c72824eaf2b3498c6d4277d3a1783f7",
+}
 R2_WIRES = {
+    **PUBLIC_WIRES,
     439900: "69a7ed9187ed242152a9078ad77ce6ad1e708ca7be588ced68e04bad3fa59dbb",
     991337: "8ad256265c986edcec9a86318213d5dc089700c8a80e09c5c79c749b7f81bc10",
 }
-# Keep both serial and pooled error paths covered by other public tapes.
+# All 1,024 original first rounds now pass. Vary only the first draft
+# choice to exercise two unsupported fields after the same legal prep.
+NEGATIVE_PICKS = {200050: 97, 200109: 115}
 R1_ERRORS = {
-    200009: "R1 act3autochess_m06 n:p_1 construction: raw active bond skillfulShip",
-    200164: "R1 act3autochess_m02 n:p_1 construction: raw active bond skillfulShip",
+    200050: "R1 act3autochess_m06 n:p_2 construction: unmapped player option bandProgress",
+    200109: (
+        'R1 act3autochess_m06 n:p_3 construction: raw band registration "act1autochess_band13_buff"'
+    ),
 }
 
 
-def blocked_tape(seed: int) -> list[list[int]]:
+def public_tape(seed: int) -> list[list[int]]:
     archive = RAW.parent / "v75" / "audit-1024.json.gz"
     rows = json.loads(gzip.decompress(archive.read_bytes()))["cases"]
-    return [
+    actions = [
         list(map(int, action))
         for action in next(row["tape"] for row in rows if row["seed"] == seed)
     ]
+    if seed in NEGATIVE_PICKS:
+        assert actions[0] == [65, 0, 0]
+        actions[0][0] = NEGATIVE_PICKS[seed]
+    return actions
 
 
 def tape(seed: int) -> dict[str, Any]:
@@ -77,7 +91,7 @@ def test_field_pool_keeps_receipts_and_snapshots_in_seat_order(threads: int) -> 
 
     for seed, reason in R1_ERRORS.items():
         match = native.NativeMatchOpening("mode_multi_abyss", seed, 4)
-        for primary, tile, direction in blocked_tape(seed):
+        for primary, tile, direction in public_tape(seed):
             if primary >= 64:
                 match.draft_step(json.loads(match.observation())["active"], primary)
                 continue
@@ -105,11 +119,11 @@ def test_field_pool_keeps_receipts_and_snapshots_in_seat_order(threads: int) -> 
 
 
 def test_shared_pool_across_concurrent_matches_and_failed_ready() -> None:
-    seeds = (97330, 200009, 439900, 200164, 991337)
+    seeds = (97330, 200050, 439900, 200109, 991337, *PUBLIC_WIRES)
     steps = []
     for seed in seeds:
-        if seed in R1_ERRORS:
-            steps.append(blocked_tape(seed))
+        if seed in R1_ERRORS or seed in PUBLIC_WIRES:
+            steps.append(public_tape(seed))
         else:
             plan = tape(seed)
             steps.append([step["action"] for step in plan["picks"] + plan["prepTape"]])
@@ -139,7 +153,7 @@ def test_shared_pool_across_concurrent_matches_and_failed_ready() -> None:
             idx: R1_ERRORS[seeds[idx]] for idx in (1, 3)
         }
         results = vector.recv_ready(wait_all=True)
-        assert [result.env_idx for result in results] == [0, 2, 4]
+        assert [result.env_idx for result in results] == [0, 2, 4, 5, 6, 7, 8]
         for result in results:
             digest = hashlib.sha256(result.next_obs_u8.tobytes()).hexdigest()
             seed = seeds[result.env_idx]

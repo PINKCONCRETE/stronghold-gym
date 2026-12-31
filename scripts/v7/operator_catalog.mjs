@@ -1,6 +1,6 @@
 // Lower declarations only. Profile/talent/install callbacks are bound and registered in Rust.
 import assert from 'node:assert/strict';
-import {ELEMENT} from '../../third_party/stronghold-protocol/server/sim/constants.js';
+import {ELEMENT,PALSY_MAX} from '../../third_party/stronghold-protocol/server/sim/constants.js';
 import {resolveProfile} from '../../third_party/stronghold-protocol/server/sim/professions.js';
 import {KITS,officialKitKey,selectSkillSpec} from '../../third_party/stronghold-protocol/server/sim/content/index.js';
 import {AURA_IV,AURA_DUR,talent,talentRec} from '../../third_party/stronghold-protocol/server/sim/content/kits/shared/tier5.js';
@@ -13,7 +13,9 @@ const rules=(v)=>typeof v==='function'?{$callback:fingerprint(v)}:Array.isArray(
 
 // Kit keys are resolved via the versioned character, not the shop slot.
 // The instant attack overrides are closure data, absent from format 5's startRules.
-const firstTier = new Map([
+const stockSkills = new Map([
+  ['chess_char_1_15_a', ['skchr_pithst_1', 'duration']],
+  ['char_618_acrbot', ['skchr_acrbot_1', 'duration']],
   ['char_219_meteo', ['skchr_meteo_1', 'instant']],
   ['char_4041_chnut', ['skchr_chnut_1', 'instant']],
   ['char_185_frncat', ['skchr_frncat_1', 'instant']],
@@ -42,7 +44,7 @@ export function operatorCatalog(data, ds) {
     const builder=officialKitKey(base,data);
     if(base.golden && builder==='chess_char_1_02_a')continue;
     const caledo=builder==='char_4169_caledo' && !base.golden;
-    const tier=firstTier.get(builder);
+    const tier=stockSkills.get(builder);
     if(tier && base.golden)continue;
     if(!tier && !caledo && !['chess_char_1_02_a','chess_char_2_07_a','char_4166_varkis','chess_char_1_12_a','char_325_bison','chess_char_3_20_a','chess_char_5_14_a','chess_char_2_05_a','chess_char_1_11_a','chess_char_6_19_a','chess_char_6_02_a','chess_char_3_14_a','chess_char_4_25_a'].includes(builder))continue;
     const garrisons=Object.values(data.garrisons).filter(g=>g.owners?.includes(id));
@@ -61,17 +63,20 @@ export function operatorCatalog(data, ds) {
       if(!program)continue;
       assert.equal(skill.kind,tier?.[1]??'duration');
       if(skill.id)assert.equal(skill.id,d.skill.id);
-      assert.ok(Object.keys(skill).every(x=>['id','kind','mods','flags','onStart','onEnd','onTick','targeting','attack','duration','heal','onHit'].includes(x)));
+      const triggerOverride=builder==='char_618_acrbot';
+      if(triggerOverride)assert.equal(skill.trigger,'DEFAULT');
+      assert.ok(Object.keys(skill).every(x=>['id','kind','mods','flags','onStart','onEnd','onTick','targeting','attack','duration','heal','onHit'].includes(x)||(triggerOverride&&x==='trigger')));
       const key=[skillIndex??'-',moduleId??'-',potential??'-'].join('/');
       const profile=resolveProfile(d,k.trait??null);
       const t=talent(d.raw,0), t1=talent(d.raw,1);
       const eyeId=d.raw.skill?.overrideTokenKey??talentRec(d.raw,0)?.tokenKey??'token_10057_svash2_eagle2';
-      const desc={...program,skill:d.skill,skillKind:skill.kind,skillDuration:skill.duration??d.skill.duration,heal:skill.heal??(profile.dmgType==='heal'&&!!profile.heal),onHit:callback(skill.onHit),mods:skill.mods,...(skill.flags?{flags:skill.flags}:{}),profile:rules(profile),grid:d.rangeGrid,
+      const selected=triggerOverride?{...d.skill,trigger:{...d.skill.trigger,rule:skill.trigger}}:d.skill;
+      const desc={...program,skill:selected,skillKind:skill.kind,skillDuration:skill.duration??d.skill.duration,heal:skill.heal??(profile.dmgType==='heal'&&!!profile.heal),onHit:callback(skill.onHit),mods:skill.mods,...(skill.flags?{flags:skill.flags}:{}),profile:rules(profile),grid:d.rangeGrid,
         resFlat:t.magic_resistance??0,onStart:callback(skill.onStart),onEnd:callback(skill.onEnd),onTick:callback(skill.onTick),
         ...(tier?{captures:{talent:t,attack:skill.kind==='instant'?rules(skill.attack):undefined,
           skillGrid:d.skill.id==='skchr_branch_2'?d.skill.rangeGrid:undefined,
           students:d.skill.id==='skchr_leto_2'?studentIds:undefined,
-          targeting:d.skill.id==='skchr_leto_2'?rules(skill.targeting):undefined}}:{}),
+          targeting:['skchr_leto_2','skchr_pithst_1'].includes(d.skill.id)?rules(skill.targeting):undefined}}:{}),
         ...(skill.kind==='duration' && (skill.targeting||skill.attack)?{window:rules({targeting:skill.targeting??{$undefined:true},attack:skill.attack??{$undefined:true}}),targeting:!!skill.targeting,
           changesRange:!!(skill.targeting?.rangeGrid||skill.targeting?.rangeExtend||skill.targeting?.noRangeExtend)}:{}),hasAttack:!!skill.attack,
         ...(caledo?{craft:[t.hp_ratio_1,t.hp_ratio_2]}:{}),
@@ -84,8 +89,10 @@ export function operatorCatalog(data, ds) {
       if(!bySpec.has(signature)){bySpec.set(signature,specs.length);specs.push(desc);}
       variants[key]=bySpec.get(signature);
     }
-    operators[id]={builder,ground:base.position==='MELEE',battleGarrisons,garrisons:garrisons.map(g=>g.garrisonId),variants,specs,immune:[...(base.immune??[])],tags:base.tags??[]};
+    operators[id]={builder,ground:base.position==='MELEE',ranged:base.position==='RANGED',battleGarrisons,garrisons:garrisons.map(g=>g.garrisonId),variants,specs,immune:[...(base.immune??[])],tags:base.tags??[]};
   }
   const {duration,enemyAspd,enemyBase,enemyStep}=ELEMENT.anger;
-  return {operators,enemyAnger:{duration,enemyAspd,enemyBase,enemyStep},cultivation:Array.from({length:4},(_,i)=>ds.cultivateMul(i))};
+  return {operators,enemyAnger:{duration,enemyAspd,enemyBase,enemyStep},allyBurn:ELEMENT.burn.ally,
+    enemyNeural:{...ELEMENT.neural.enemy,cap:PALSY_MAX},
+    cultivation:Array.from({length:4},(_,i)=>ds.cultivateMul(i))};
 }

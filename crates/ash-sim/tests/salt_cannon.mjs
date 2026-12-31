@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {getVersionData, setData} from '../../../third_party/stronghold-protocol/server/data.js';
 import {rememberOfficialBounds} from '../../../third_party/stronghold-protocol/shared/plugins/officialBounds.js';
@@ -49,15 +50,27 @@ if (process.argv[2] === 'passengers') {
   const dir = mkdtempSync(join(target, 'salt-'));
   const tape = join(dir, 'actions.jsonl');
   const archive = join(dir, 'reference.json.gz');
-  function capture(...args) {
-    execFileSync(process.execPath, ['scripts/v7/capture_match_opening.mjs', archive, tape, ...args], {cwd: root});
-    return JSON.parse(gunzipSync(readFileSync(archive))).cases;
+  async function capture(...args) {
+    // Reuse the pinned CLI in this process. Each mode needs a fresh module.
+    const script = new URL('scripts/v7/capture_match_opening.mjs', root);
+    const argv = process.argv;
+    const cwd = process.cwd();
+    try {
+      process.chdir(fileURLToPath(root));
+      process.argv = [process.execPath, fileURLToPath(script), archive, tape, ...args];
+      script.searchParams.set('capture', args[0] ?? 'normal');
+      await import(script.href);
+      return JSON.parse(gunzipSync(readFileSync(archive))).cases;
+    } finally {
+      process.argv = argv;
+      process.chdir(cwd);
+    }
   }
   try {
     writeFileSync(tape, rows.map(r => JSON.stringify(r.tape)).join('\n'));
-    const battles = capture();
-    const post = capture('--post-combat');
-    const next = capture('--next-opening');
+    const battles = await capture();
+    const post = await capture('--post-combat');
+    const next = await capture('--next-opening');
     for (const [i, r] of rows.entries()) {
       const {seed} = r.tape;
       for (const group of [battles, post, next]) assert.equal(group[i].seed, seed);

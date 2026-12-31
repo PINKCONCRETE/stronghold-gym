@@ -1,4 +1,5 @@
 use super::{Field, Result, Rule, Timer, js_round};
+use crate::raw_field::FieldCatalog;
 use serde_json::{Value, json};
 
 impl Field {
@@ -107,7 +108,7 @@ impl Field {
                 "garrison" => "",
                 "bond" | "core" | "player" if !targets.contains(&target) => continue,
                 "bond" | "core" => &target,
-                "player" => return Err(format!("deferred player passives for {target}")),
+                "player" => pid,
                 _ => return Err(format!("unknown layer listener scope {scope}")),
             };
             if self.timers.iter().any(|t| {
@@ -158,6 +159,9 @@ impl Field {
             .clone();
         if registrations.next().is_some() {
             return Err("ambiguous layer refresh registration".into());
+        }
+        if scope == "player" {
+            return self.refresh_player_passives(key);
         }
         if matches!(scope, "bond" | "core") {
             let (pid, bond) = key.split_once('|').ok_or("invalid bond refresh key")?;
@@ -264,6 +268,55 @@ impl Field {
             } else {
                 self.remove_layer_buff(i, &key)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn addon_layers(&self, pid: &str, bond: &str) -> Result<f64> {
+        let c = self
+            .players
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.counters.as_ref())
+            .ok_or("missing addon bond owner")?;
+        let temporary = self
+            .lifecycle
+            .as_ref()
+            .and_then(|v| v["layerState"]["temporary"][pid][bond].as_f64())
+            .unwrap_or(0.);
+        Ok(c["bonds"][bond]["layers"].as_f64().unwrap_or(0.).max(0.) + temporary)
+    }
+
+    fn refresh_player_passives(&mut self, pid: &str) -> Result<()> {
+        let bonds = &self
+            .players
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.counters.as_ref())
+            .ok_or("missing passive owner")?["bonds"];
+        let aura = bonds["skillfulShip"]["active"] == true;
+        let passives = ["steadShip", "deputShip"].map(|id| (id, bonds[id]["active"] == true));
+        for k in ["preciShip", "raidShip", "arcaneShip"] {
+            if bonds[k]["active"] == true {
+                return Err(format!("deferred player passives for {pid}|{k}"));
+            }
+        }
+        // Swift and indomitable read live layers only when their proc rolls.
+        for (id, active) in passives {
+            if !active {
+                continue;
+            }
+            let mods = FieldCatalog::pinned()?.team_passive(id, self.addon_layers(pid, id)?)?;
+            let key = format!("bond:{id}");
+            for i in 0..self.units.len() {
+                let u = &self.units[i];
+                if u.kind == "op" && u.owner.as_deref() == Some(pid) {
+                    self.indefinite_buff(i, &key, mods.clone(), true)?;
+                }
+            }
+        }
+        if aura {
+            self.update_skillful_layers(pid)?;
         }
         Ok(())
     }

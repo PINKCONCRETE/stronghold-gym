@@ -16,7 +16,7 @@ pub(super) fn handlers() -> Value {
         "dealt":{"$callback":DEALT},"blocked":{"$callback":BLOCKED},"tick":{"$callback":TICK},"death":{"$callback":DEATH},"blocker":null}])
 }
 impl Field {
-    pub(super) fn schedule_replacement(&mut self, i: usize) -> Result<()> {
+    pub(super) fn schedule_replacement(&mut self, i: usize, brood: bool) -> Result<()> {
         let u = &self.units[i];
         if u.extras
             .as_ref()
@@ -31,14 +31,25 @@ impl Field {
         else {
             return Ok(());
         };
+        let count = if brood {
+            let n = u.enemy_ability["t"]["deathrattle.cnt"]
+                .as_f64()
+                .unwrap_or(4.);
+            if n <= 0. {
+                return Ok(());
+            }
+            n.floor().min(20.) as usize
+        } else {
+            1
+        };
         let delay = u.enemy_ability["t"]["deathrattle.delay"]
             .as_f64()
-            .unwrap_or(1.);
+            .unwrap_or(if brood { 0.2 } else { 1. });
         let [x, y] = u.position;
         let pos = [y, x];
         let route = super::splits::remaining_route(u)?;
         if delay <= 0. {
-            return self.split_children_at(i, &key, 1, Some(pos), route);
+            return self.split_children_at(i, &key, count, Some(pos), route);
         }
         let life = self.lifecycle.as_mut().ok_or("missing timer counters")?;
         let seq = life["schedulerSeq"]
@@ -58,7 +69,7 @@ impl Field {
             rule: Rule::DeathReplacement {
                 parent: u.id,
                 key,
-                count: 1,
+                count,
                 pos,
                 route,
             },

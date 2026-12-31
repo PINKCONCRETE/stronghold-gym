@@ -269,8 +269,12 @@ impl Field {
             return Ok(());
         };
         for (h_index, h) in list.iter().enumerate() {
+            if h.skillful_change() {
+                continue;
+            }
             match &h.rule {
                 Rule::IndomDeploy if !h.once => self.spend_free_deploy(i)?,
+                Rule::RedeployCommand { .. } if !h.once && h.owner.is_none() => {}
                 Rule::Unknown { symbol }
                     if !h.once
                         && symbol == super::indigo::DEPLOY
@@ -311,7 +315,7 @@ impl Field {
                             .codes
                             .get((r * 21 + c) as usize)
                             .ok_or("incomplete terrain grid")?;
-                        if matches!(code, 1 | 4 | 6) {
+                        if matches!(code, 1 | 4..=6) {
                             u.terrain_mem.deploy(0.);
                             self.refresh_terrain(id)?;
                             continue;
@@ -744,6 +748,13 @@ fn build_ability(
     factory: &Value,
 ) -> Result<Value> {
     let handlers = match factory.as_str() {
+        Some(super::ember::FACTORY) => json!([{"killed":{"$callback":super::ember::KILLED}}]),
+        Some(super::self_fear::FACTORY) => json!([{"taken":{"$callback":super::self_fear::TAKEN}}]),
+        Some(
+            f @ (super::enemy_traits::ICEBREAKER
+            | super::enemy_traits::ELEMENT
+            | super::enemy_traits::BROOD),
+        ) => super::enemy_traits::handlers(key, f, def, overrides)?,
         Some(super::splits::DEATH_SPAWN_FACTORY) => {
             json!([{"death":{"$callback":super::splits::DEATH}}])
         }
