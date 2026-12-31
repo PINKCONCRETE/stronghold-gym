@@ -107,6 +107,7 @@ export function operatorCatalog(data, ds) {
           targeting:skill.kind==='instant'||['skchr_leto_2','skchr_pithst_1'].includes(d.skill.id)?rules(skill.targeting):undefined}}:{}),
         ...(skill.kind==='duration' && (skill.targeting||skill.attack)?{window:rules({targeting:skill.targeting??{$undefined:true},attack:skill.attack??{$undefined:true}}),targeting:!!skill.targeting,
           changesRange:!!(skill.targeting?.rangeGrid||skill.targeting?.rangeExtend||skill.targeting?.noRangeExtend)}:{}),hasAttack:!!skill.attack,
+        ...(builder==='chess_char_2_05_a'?{captures:{talent:t}}:{}),
         ...(caledo?{craft:[t.hp_ratio_1,t.hp_ratio_2]}:{}),
         ...(builder==='chess_char_5_14_a'?{eyeCost:ds.getToken(eyeId,id,d.loadout)?.stats?.cost??14,
           talent:{sp:t.sp??0,atk:t.atk??0,mul:t.respawn_time??1,interval:AURA_IV,duration:AURA_DUR,

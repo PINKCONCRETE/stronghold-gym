@@ -77,6 +77,8 @@ impl Field {
                     | "skchr_christ_2"
                     | "skchr_glassb_2"
                     | "skchr_halo_1"
+                    | "skchr_harold_1"
+                    | "skchr_harold_2"
                     | "skchr_papyrs_1"
                     | "skchr_greyy2_2"
                     | "skchr_frncat_1"

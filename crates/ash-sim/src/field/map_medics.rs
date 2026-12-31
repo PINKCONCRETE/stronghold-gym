@@ -1,5 +1,17 @@
 use super::{AttackProfile, Field, Hook, Result, Rule, Unit, healing::HealTalent};
 
+pub(super) const TOUCH_MULTIPLIER: &str =
+    "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545";
+pub(super) const MEDIC_HEAL_SP: &str =
+    "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e";
+
+fn heal_sp(talent: &Value) -> Option<f64> {
+    let desc = talent["description"].as_str()?;
+    talent["bb"]["sp"]
+        .as_f64()
+        .filter(|v| *v > 0.0 && desc.contains("治疗") && desc.contains("技力"))
+}
+
 pub(super) const GOSPEL: &str = "skchr_acmedc_3";
 pub(super) const EXTRA: &str = "97c5262df267c63b70b84c51dec2989fc506b3206c019c62c4b1913fad76b75d";
 use serde::{Deserialize, Serialize};
@@ -223,12 +235,9 @@ impl Field {
             self.install_map_hook(
                 "heal",
                 id,
-                Rule::HealTalent(HealTalent::SkillBoost {
-                    ratio: bb["hp_ratio"].as_f64().ok_or("missing Touch threshold")?,
-                    boost: bb["heal_scale"]
-                        .as_f64()
-                        .ok_or("missing Touch heal boost")?,
-                }),
+                Rule::Unknown {
+                    symbol: TOUCH_MULTIPLIER.into(),
+                },
                 0,
             );
         }
@@ -238,16 +247,13 @@ impl Field {
         {
             let desc = t["description"].as_str().unwrap_or("");
             let data = &t["bb"];
-            if data["sp"].as_f64().is_some_and(|v| v > 0.0)
-                && desc.contains("治疗")
-                && desc.contains("技力")
-            {
+            if heal_sp(t).is_some() {
                 self.install_map_hook(
                     "heal",
                     id,
-                    Rule::HealTalent(HealTalent::Sp {
-                        amount: data["sp"].as_f64().unwrap(),
-                    }),
+                    Rule::Unknown {
+                        symbol: MEDIC_HEAL_SP.into(),
+                    },
                     -200,
                 );
             } else if data["sp"].as_f64().is_some_and(|v| v > 0.0) && desc.contains("被击倒") {
@@ -297,6 +303,47 @@ impl Field {
             observe,
         )?;
         Ok(id)
+    }
+
+    // Deployment snapshots only contain the two callback symbols. Resolve their
+    // parameters from the same loadout that created this particular map medic.
+    pub(super) fn map_heal_talent(&self, i: usize, symbol: &str) -> Result<Option<HealTalent>> {
+        let medic = &self.units[i];
+        match symbol {
+            TOUCH_MULTIPLIER => {
+                let skill = medic
+                    .skill
+                    .as_ref()
+                    .filter(|skill| skill["id"] == GOSPEL)
+                    .ok_or("missing Touch skill")?;
+                let bb = &skill["bb"];
+                Ok(Some(HealTalent::SkillBoost {
+                    ratio: bb["hp_ratio"].as_f64().ok_or("missing Touch threshold")?,
+                    boost: bb["heal_scale"]
+                        .as_f64()
+                        .ok_or("missing Touch heal boost")?,
+                }))
+            }
+            MEDIC_HEAL_SP => {
+                let amount = self
+                    .hooks
+                    .get("battleStart")
+                    .into_iter()
+                    .flatten()
+                    .find_map(|h| {
+                        let Rule::MapMedics { defs, .. } = &h.rule else {
+                            return None;
+                        };
+                        defs[&medic.def_id]["talents"]
+                            .as_array()?
+                            .iter()
+                            .find_map(heal_sp)
+                    })
+                    .ok_or("missing map medic heal SP")?;
+                Ok(Some(HealTalent::Sp { amount }))
+            }
+            _ => Ok(None),
+        }
     }
 
     fn install_map_hook(&mut self, event: &str, id: u32, rule: Rule, priority: i32) {

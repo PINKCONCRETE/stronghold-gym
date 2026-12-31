@@ -496,7 +496,14 @@ impl Field {
                         }
                         continue;
                     }
-                    if let Rule::HealTalent(talent) = h.rule {
+                    let talent = match &h.rule {
+                        Rule::HealTalent(t) => Some(*t),
+                        Rule::Unknown { symbol } if h.owner == Some(self.units[i].id) => {
+                            self.map_heal_talent(i, symbol)?
+                        }
+                        _ => None,
+                    };
+                    if let Some(talent) = talent {
                         if h.once {
                             return Err("one-shot heal talent".into());
                         }
@@ -574,8 +581,8 @@ impl Field {
                         && matches!(&h.rule,Rule::Unknown{symbol}|Rule::ExceptRegen{symbol} if matches!(symbol.as_str(),
                                 "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7" |
                                 "b4eea2745549fc67a66e42cc46a8424b90cf305a3c204fe173f4806f8918ba91" |
-                                "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545" |
-                                "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e"))
+                                super::map_medics::TOUCH_MULTIPLIER |
+                                super::map_medics::MEDIC_HEAL_SP))
                     {
                         continue;
                     }

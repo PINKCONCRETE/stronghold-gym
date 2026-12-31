@@ -2,6 +2,7 @@
 use super::{EntityId, Field, Result, Rule, Timer};
 use serde_json::{Value, json};
 
+const HAROLD_GUARD: &str = "8b158c0731ee36ff12473d8c6e7196fa9ac28967463eec5c502bffda43511a0c";
 pub(super) const GUN: &str = "enemy_9017_achunt";
 pub(super) const TICK: &str = "dc6749fef115eac42c9af6d82385c8f2414677477193d8e8ea2b4839cd14210d";
 const PATROL: &str = "3879049038bd1b62a24e59115ac816c86cee78795af6b4c748d26e08ffcd4bf4";
@@ -362,10 +363,14 @@ impl Field {
         let mut factor = 1.;
         let mut harold_cut = 0.;
         for h in self.hooks.get("elementHit").into_iter().flatten() {
-            if let Rule::HaroldGuard { cut } = h.rule
-                && !h.once
-            {
-                let healer = &self.units[self.lookup(h.owner.ok_or("missing Harold holder")?)?];
+            if !h.once && matches!(&h.rule, Rule::Unknown { symbol } if symbol == HAROLD_GUARD) {
+                let i = self.lookup(h.owner.ok_or("missing Harold holder")?)?;
+                let healer = &self.units[i];
+                let cut = self.operator_captures(i)?["talent"]["ep_damage_resistance"]
+                    .as_f64()
+                    .filter(|v| *v > 0.)
+                    .ok_or("missing Harold resistance")?
+                    .min(1.);
                 // Check the largest gauge before this hit, regardless of its
                 // element. Overlapping medics replace the weaker reduction.
                 if t.side == "ally"

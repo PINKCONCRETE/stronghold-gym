@@ -147,7 +147,7 @@ export function operatorProgram(builder,d) {
   }
   if(builder==='chess_char_2_05_a'){
     if(onDefaultSkill(d.raw))on('beforeAttack',{kind:'combat_guard',guard:'medic_priority'});
-    if(t0.ep_damage_resistance>0)on('elementHit',{kind:'harold_guard',cut:Math.min(1,t0.ep_damage_resistance)},20);
+    if(t0.ep_damage_resistance>0)on('elementHit',unknown('8b158c0731ee36ff12473d8c6e7196fa9ac28967463eec5c502bffda43511a0c'),20);
   }
   if(builder==='chess_char_1_11_a' && s!=='skcom_atk_up[2]')return null;
   if(builder==='chess_char_6_19_a'){

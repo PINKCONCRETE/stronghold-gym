@@ -177,9 +177,6 @@ enum Rule {
     BlockingElementScale {
         scale: f64,
     },
-    HaroldGuard {
-        cut: f64,
-    },
     SandAuraPulse(sand::SandPulse),
     SporePulse(podego::Spores),
     AlchemyCoverage(tinman::Zone),
@@ -2356,8 +2353,8 @@ impl Field {
                 // shield also excludes self-targeted regeneration.
                 let inactive_on_regen = matches!(&h.rule, Rule::Unknown { symbol } if matches!(symbol.as_str(),
                     tier_one::CHESTNUT_HEAL |
-                    "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545"
-                    | "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e"
+                    map_medics::TOUCH_MULTIPLIER
+                    | map_medics::MEDIC_HEAL_SP
                     | "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7"
                     | "b4eea2745549fc67a66e42cc46a8424b90cf305a3c204fe173f4806f8918ba91"
                     | "0548fe1ca5873ec1644a147f980fdb5d9231eff83942c45e7e0d4d8d2a2de190"));
