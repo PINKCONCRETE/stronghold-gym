@@ -154,6 +154,7 @@ pub(super) struct RoundRules {
     pub(super) shop_templates: OnceLock<ShopTemplates>,
     pub(super) card_stats: BTreeMap<String, Value>,
     pub(super) enemy_stats: BTreeMap<String, Value>,
+    pub(super) deput_layers: Option<[i64; 2]>,
     prices: Vec<Prices>,
     band_opening: BTreeMap<String, Band>,
     skills: BTreeMap<String, Command>,

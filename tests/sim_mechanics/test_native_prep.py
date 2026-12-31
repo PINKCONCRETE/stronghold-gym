@@ -339,6 +339,31 @@ def test_purchase_band_effects(seed: int, band: str, card: str) -> None:
 
 
 @requires_node
+@pytest.mark.parametrize("count", [1, 2])
+def test_deput_layers_at_end_of_preparation(count: int) -> None:
+    if native.NativeMatchOpening.ruleset()[0] != "season01":
+        pytest.skip("Pinned opening cards apply to season01")
+    seed = 97364
+    m = start(seed=seed)
+    actions: list[tuple[int, dict[str, Any]]] = []
+    for index in range(1, count + 1):
+        actions.append((0, dict(BUY, slot=index)))
+        actions.append((0, dict(MOVE, uid=index, to=dict(area="board", row=9, col=2 + index))))
+    actions.extend((seat, READY) for seat in range(4))
+    for seat, action in actions:
+        apply(m, seat, action)
+    original = m.save_state()
+    case = dict(seed=seed, bands=BANDS, actions=actions, checkPrepEnd=True)
+    result = oracle(cases=[case])["cases"][0]
+    expected = result["activeLayers"]
+    # Two helpers activate the +2 grant. The second unit adds one more to the leading bond.
+    assert expected[0].get("deputShip", 0) == (3 if count == 2 else 0)
+    for seat, ref in zip(json.loads(m.end_prep_snapshot())["seats"], expected, strict=True):
+        assert {k: b["layers"] for k, b in seat["bonds"].items() if b["active"]} == ref
+    assert original == m.save_state()
+
+
+@requires_node
 def test_scheduled_grants_only_fire_on_their_round() -> None:
     if native.NativeMatchOpening.ruleset()[0] != "season01":
         pytest.skip("Preview is restricted to preparation")

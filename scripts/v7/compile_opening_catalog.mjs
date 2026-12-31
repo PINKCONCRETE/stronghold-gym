@@ -51,6 +51,8 @@ function stageRules(id,rec){
   return {round,prep,price,devices,purchase,refresh,sale,upgrade,buffs:buffsOf(rec).map(b=>[b.key,b.p]),merge:buffsOf(rec).filter((b,i)=>bandMetaHandler(id,{buffs:[rec.buffs[i]]})?.onMerge).map(b=>b.key),endHooks:buffsOf(rec).filter((b,i)=>bandMetaHandler(id,{buffs:[rec.buffs[i]]})?.onPrepEnd).map(b=>b.key),
     commandDraft:buffsOf(rec).some(b=>b.key==='gain_band_skill_from_pool_in_prep')};
 }
+const grant=data.bonds.deputShip?.buffs?.find(b=>b.key==='bond_activated_add_layer')?.bb;
+const deputLayers=grant?[grant.layer,grant.more_layer??grant.layer]:null;
 const bondFacts=gd0.bondIds.map(id=>{
   const b=gd0.bond(id);
   return {id,core:!!b.isCore,faction:!!b.isFaction,thresholds:b.thresholds??[],noStack:!!b.noStack,deck:b.countMode==='BOARD_AND_DECK',
@@ -150,4 +152,4 @@ for(const fmt of ['alliance','solo_rapid','solo_standard']){
   }
 }
 writeFileSync(process.argv[2]??'crates/ash-sim/src/opening_catalog.json',JSON.stringify({revision:rev,catalogs,modes,aliases,stageFacts,bondFacts,bandFacts,
-  roundRules:{bandOpening,skills,prices,entries:data.factions.entries,cardStats,enemyStats}})+'\n');
+  roundRules:{bandOpening,skills,prices,entries:data.factions.entries,cardStats,enemyStats,deputLayers}})+'\n');
