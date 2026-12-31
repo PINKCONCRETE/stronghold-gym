@@ -57,6 +57,7 @@ pub(super) struct HealPlan {
     ratio: f64,
     min_hp: f64,
     chain: bool,
+    multi: usize,
     conditional: bool,
 }
 
@@ -64,14 +65,23 @@ impl HealPlan {
     fn new(p: &Value) -> Self {
         let h = &p["heal"];
         let chain = h["mode"] == "chain";
+        let multi = if h["mode"] == "multi" && p["sub"] == "ringhealer" {
+            h["count"].as_u64().unwrap_or(3).max(1) as usize
+        } else {
+            0
+        };
         Self {
             ratio: h["elementHealRatio"].as_f64().unwrap_or(0.0),
             min_hp: h["hpAtMost"].as_f64().unwrap_or(0.0),
             chain,
+            multi,
             conditional: !p["afterAttack"].is_null()
                 || !p["canAttack"].is_null()
                 || !p["targeting"].is_null()
-                || !(h["mode"] == "single" || chain || (h == true && h["mode"].is_null()))
+                || !(h["mode"] == "single"
+                    || multi > 0
+                    || chain
+                    || (h == true && h["mode"].is_null()))
                 || p["maxTargets"] != 1
                 || !h["farMul"].is_null(),
         }
@@ -102,6 +112,7 @@ impl Field {
             ratio,
             min_hp,
             chain,
+            multi,
             conditional,
         } = *u
             .heal_plan
@@ -158,6 +169,7 @@ impl Field {
             1.0
         };
         let mut best: Option<(usize, f64, f64, u32, f64)> = None;
+        let mut group = Vec::new();
         for n in 0..self.allies.len() {
             let j = self.lookup(self.allies[n])?;
             let a = &self.units[j];
@@ -190,6 +202,9 @@ impl Field {
                 && (min_hp <= 0.0 || hp <= min_hp + 1e-9)
             {
                 let rank = if medic { -gauge } else { 0.0 };
+                if multi > 0 {
+                    group.push((j, hp, a.deploy_seq));
+                }
                 // Keep the first equal entry, as in the stable target sort.
                 if best.is_none_or(|(_, priority, health, seq, _)| {
                     rank.total_cmp(&priority)
@@ -250,6 +265,20 @@ impl Field {
         let amount = atk * (scale * self.units[i].mul("atkScaleMul")?);
         self.heal_element(j, atk * ratio)?;
         self.apply_direct_heal(i, j, amount)?;
+        // Selection is a snapshot taken before the first heal in the group.
+        // All patients share one attack sequence, animation and SP gain.
+        if multi > 0 {
+            group.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+            for (k, _, _) in group.into_iter().take(multi).skip(1) {
+                self.event(json!(["atk", id, self.units[k].id, vis]));
+                if self.record_events {
+                    observe("allyTarget", Some(id.into()), self)?;
+                }
+                let attack = self.units[i].attack()?;
+                let amount = attack * (scale * self.units[i].mul("atkScaleMul")?);
+                self.apply_direct_heal(i, k, amount)?;
+            }
+        }
         if quercus {
             self.quercus_hit(i, j)?;
         }
@@ -336,6 +365,17 @@ impl Field {
         amount: f64,
         silent: bool,
     ) -> Result<()> {
+        self.apply_heal(i, j, amount, silent, false)
+    }
+
+    pub(super) fn apply_heal(
+        &mut self,
+        i: usize,
+        j: usize,
+        amount: f64,
+        silent: bool,
+        ignore_heal_free: bool,
+    ) -> Result<()> {
         // Direct skills bypass normal patient selection. A valid target
         // can receive elemental recovery while rejecting an ally's HP heal.
         let patient = &self.units[j];
@@ -351,7 +391,7 @@ impl Field {
             }
         }
         let target = patient.id;
-        if !self.units[j].flag("healFree") && !self.units[j].boss_pool {
+        if (ignore_heal_free || !self.units[j].flag("healFree")) && !self.units[j].boss_pool {
             let mut amt = amount
                 * self.units[i].mul("healingDealtMul")?
                 * self.units[j].mul("healingTakenMul")?;

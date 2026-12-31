@@ -336,8 +336,7 @@ impl Field {
             .as_ref()
             .is_some_and(|p| p.overrides.get("hitSleep") == Some(&Value::Bool(true)))
             || u.extras.as_ref().unwrap()["enemyProfile"]["hitSleep"] == true;
-        let flying =
-            u.flag("levitate") || !u.flag("groundbind") && (u.act().fly || u.flag("float"));
+        let ground_enemy = u.ground_enemy();
         let blocking = u.active() && !u.removed && !u.act().blocking.is_empty();
         let source = u.id;
         let t = &mut self.units[j];
@@ -347,7 +346,7 @@ impl Field {
         t.read_stats()?;
         if t.flag("invulnerable")
             || t.flag("sleep") && !hit_sleep
-            || t.flag("liftoff") && !flying
+            || t.flag("liftoff") && ground_enemy
             || t.flag("burstLock")
         {
             return Ok(());

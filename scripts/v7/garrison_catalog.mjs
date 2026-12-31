@@ -23,5 +23,10 @@ export function fieldDomains(data){
     const bb=buffParams(rec,key);
     if(bb && bb.prob>0 && bb.cold>0)items[id]={effect:'damaged_cold',prob:bb.prob,duration:bb.cold};
   }
+  for (const id of ['chess_item_3_02_e_a', 'chess_item_2_10_e_a']) {
+    const params = data.items[id]?.params;
+    if (!params) throw new Error('Missing equipment parameters for ' + id);
+    items[id] = params;
+  }
   return {garrisons,items};
 }

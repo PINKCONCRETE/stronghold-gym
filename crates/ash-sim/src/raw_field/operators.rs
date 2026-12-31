@@ -31,7 +31,7 @@ fn skill_state(id: usize, spec: &Value) -> Value {
         "onHit":spec["onHit"],"onAttack":null,"onTick":spec["onTick"],
         "endRules":{"onEnd":spec["onEnd"],"baseProfile":spec["profile"],"changesRange":spec["changesRange"]==true,"grid":spec["grid"],"extraKeys":[]},
         "startRules":{"onStart":spec["onStart"],"params":spec["params"],"mods":spec["mods"],"flags":spec["flags"],"targeting":targeting},
-        "skillAnimUntil":null,"activateOnDeploy":false
+        "skillAnimUntil":null,"activateOnDeploy":spec["activateOnDeploy"]==true
     });
     // The format-5 exporter omits a targeting-only DEFAULT cast's window.
     if !window.is_null() && (spec["hasAttack"] == true || skill["trigger"]["rule"] != "DEFAULT") {
@@ -111,6 +111,13 @@ impl Roster {
                 rule["key"] = json!(format!("{prefix}{id}"));
             }
             match instruction["op"].as_str() {
+                Some("observe_injury")=>{
+                    self.buff_seq+=1;
+                    let mut b=stat_talent(instruction["key"].as_str().ok_or("missing observer name")?,Value::Null,self.buff_seq);
+                    b["details"]["tags"]=json!([]);
+                    b["details"]["observeInjury"]=json!({"$callback":instruction["callback"]});
+                    buffs.push(b);
+                }
                 Some("stat") => {
                     self.buff_seq += 1;
                     buffs.push(stat_talent(instruction["key"].as_str().ok_or("invalid talent buff key")?,

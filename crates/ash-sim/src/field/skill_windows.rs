@@ -138,7 +138,13 @@ impl Field {
                 && !(attack_window
                     && matches!(
                         sk["id"].as_str(),
-                        Some("skchr_whitew_2" | "skchr_leto_2" | "skchr_pithst_1")
+                        Some(
+                            "skchr_whitew_2"
+                                | "skchr_leto_2"
+                                | "skchr_pithst_1"
+                                | "skchr_bluep_1"
+                                | "skchr_kaitou_2"
+                        )
                     )))
             || u.flag("silence")
             || (sk["manual"] == true
@@ -295,8 +301,10 @@ impl Field {
                 sk,
                 &json!({"attack":attack,"targeting":captures["targeting"]}),
             )?;
-        } else if matches!(sk["id"].as_str(), Some("skchr_leto_2" | "skchr_pithst_1"))
-            && rules["targeting"] == true
+        } else if matches!(
+            sk["id"].as_str(),
+            Some("skchr_leto_2" | "skchr_pithst_1" | "skchr_kaitou_2")
+        ) && rules["targeting"] == true
         {
             let targeting = self
                 .operator_captures(i)?
@@ -310,11 +318,29 @@ impl Field {
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
+            Some(super::rosesa::START) if sk["id"] == super::rosesa::SKILL => {
+                let [x, y] = self.units[i].position;
+                self.event(json!(["fx","saltWard",x,y,{"id":id}]));
+            }
+            Some(super::bubble::START) if sk["id"] == super::bubble::SKILL => {
+                self.start_counter(i)?;
+            }
+            Some(super::musha::START) if sk["id"] == super::musha::SKILL => {
+                self.utage_breach(i, sk)?;
+            }
+            Some(super::skywalker::START) if sk["id"] == super::skywalker::SKILL => {
+                self.release_blocked(i)?;
+                let [x, y] = self.units[i].position;
+                self.event(json!(["fx","takeoff",x,y,{"id":id}]));
+            }
             Some(super::primcaster::START) if sk["id"] == "skchr_christ_2" => {
                 self.cast_spirit(i, sk)?;
             }
             Some(super::podego::START) if sk["id"] == "skchr_podego_2" => {
                 self.cast_spores(i, sk)?;
+            }
+            Some(super::tinman::START) if sk["id"] == super::tinman::SKILL => {
+                self.cast_alchemy(i, sk)?;
             }
             Some(super::bombarder::START) if sk["id"] == "skchr_greyy2_2" => {
                 self.cast_ball(i, sk)?;
@@ -749,8 +775,18 @@ impl Field {
                 Some(sk["bb"]["dynamic_dec_per_sec"].as_f64().unwrap_or(0.)),
             )?;
         }
+        let landing =
+            rules["onEnd"] == super::skywalker::END && sk["id"] == super::skywalker::SKILL;
+        if landing {
+            self.release_blocked(i)?;
+        }
+        let counter = rules["onEnd"] == super::bubble::END && sk["id"] == super::bubble::SKILL;
+        if counter {
+            self.remove_layer_buff(i, "bubble:counter")?;
+        }
         let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
+            Some(_) if landing || counter => {}
             Some(super::tier_one::LETO_END) if sk["id"] == "skchr_leto_2" => {
                 let profile = u.extras.as_mut().unwrap()["memory"]["letoProf"].take();
                 if !profile.is_object() {

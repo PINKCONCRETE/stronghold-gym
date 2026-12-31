@@ -272,6 +272,17 @@ impl Field {
         Ok(())
     }
 
+    pub(super) fn effective_layers(&self, pid: &str, bond: &str) -> Result<f64> {
+        let state = &self.lifecycle.as_ref().ok_or("missing layer state")?["layerState"];
+        if state["noStack"]
+            .as_array()
+            .is_some_and(|xs| xs.iter().any(|x| x == bond))
+        {
+            return Ok(0.);
+        }
+        self.addon_layers(pid, bond)
+    }
+
     pub(super) fn addon_layers(&self, pid: &str, bond: &str) -> Result<f64> {
         let c = self
             .players
@@ -296,12 +307,26 @@ impl Field {
             .ok_or("missing passive owner")?["bonds"];
         let aura = bonds["skillfulShip"]["active"] == true;
         let passives = ["steadShip", "deputShip"].map(|id| (id, bonds[id]["active"] == true));
-        for k in ["preciShip", "raidShip", "arcaneShip"] {
-            if bonds[k]["active"] == true {
-                return Err(format!("deferred player passives for {pid}|{k}"));
+        if bonds["raidShip"]["active"] == true {
+            return Err(format!("deferred player passives for {pid}|raidShip"));
+        }
+        // Eligibility is fixed at battle construction. A layer change
+        // refreshes only operators which received the original passive.
+        if bonds["preciShip"]["active"] == true {
+            let wide = bonds["preciShip"]["tier"].as_u64().unwrap_or(1) >= 2;
+            let mods = FieldCatalog::pinned()?
+                .precision_mods(self.addon_layers(pid, "preciShip")?, wide)?;
+            for i in 0..self.units.len() {
+                let u = &self.units[i];
+                if u.kind == "op"
+                    && u.owner.as_deref() == Some(pid)
+                    && u.buffs.iter().any(|b| b.key == "bond:preciShip")
+                {
+                    self.indefinite_buff(i, "bond:preciShip", mods.clone(), true)?;
+                }
             }
         }
-        // Swift and indomitable read live layers only when their proc rolls.
+        // Arcane reads live layers on damage, swift and indomitable on proc.
         for (id, active) in passives {
             if !active {
                 continue;

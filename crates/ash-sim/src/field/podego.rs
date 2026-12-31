@@ -30,11 +30,10 @@ impl Field {
             .transpose()
     }
 
-    pub(super) fn cast_spores(&mut self, i: usize, sk: &SkillState) -> Result<()> {
+    pub(super) fn zone_landing(&mut self, i: usize) -> Result<[f64; 2]> {
         let center = self.zone_target(i, false)?;
         let u = &self.units[i];
-        let source = u.id;
-        let [x, y] = if let Some(center) = center {
+        Ok(if let Some(center) = center {
             center
         } else {
             let [x, y] = u.position;
@@ -43,9 +42,14 @@ impl Field {
                 Some("LEFT") => [x - 1., y],
                 Some("UP") => [x, y + 1.],
                 Some("DOWN") => [x, y - 1.],
-                _ => return Err("missing Podenco facing".into()),
+                _ => return Err("missing throw direction".into()),
             }
-        };
+        })
+    }
+
+    pub(super) fn cast_spores(&mut self, i: usize, sk: &SkillState) -> Result<()> {
+        let [x, y] = self.zone_landing(i)?;
+        let source = self.units[i].id;
         let duration = sk["bb"]["projectile_delay_time"]
             .as_f64()
             .ok_or("missing spore duration")?;

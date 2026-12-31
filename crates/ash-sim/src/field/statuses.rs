@@ -58,6 +58,14 @@ impl Field {
         let count = self.hooks.get("damaged").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["damaged"][n];
+            if let Rule::GloveReset { seq } = hook.rule
+                && !hook.once
+            {
+                if hook.owner == Some(self.units[target].id) && amount > 0. {
+                    self.reset_glove(target, seq, true)?;
+                }
+                continue;
+            }
             if let Rule::PithstElements { normal, elite } = hook.rule {
                 if hook.once || hook.owner.is_none() {
                     return Err("invalid Pithst damaged hook".into());
@@ -298,6 +306,7 @@ impl Field {
             StatusPayload::Attract(p) => (None, Some(p)),
         };
         let enemy_source = source.is_some_and(|i| self.units[i].side != self.units[j].side);
+        let ground_enemy = source.is_some_and(|i| self.units[i].ground_enemy());
         let source_id = source.map(|i| self.units[i].id);
         let t = &mut self.units[j];
         let id = t.id;
@@ -334,8 +343,8 @@ impl Field {
         if enemy_source && t.flag("invulnerable") && t.flag("untargetable") {
             return Ok(false);
         }
-        if t.flag("liftoff") {
-            return Err(format!("status selection on airborne {id}"));
+        if t.flag("liftoff") && ground_enemy {
+            return Ok(false);
         }
         let immune = t.extras.as_ref().unwrap()["immune"]
             .as_array()

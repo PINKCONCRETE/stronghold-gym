@@ -311,9 +311,10 @@ impl FieldCatalog {
                 json!({"holders":holders,"noStack":no_stack,"caps":{},"steps":steps,"temporary":temp}),
             );
         }
+        let mut copy_seq = 0;
         for u in &r.units {
             let items = list(&r.pieces[&u["id"].to_string()]["visual"], "items")?;
-            for item in items {
+            for (slot, item) in items.iter().enumerate() {
                 let key = item.as_str().ok_or("unknown item ID")?;
                 let rec = self
                     .items
@@ -334,14 +335,48 @@ impl FieldCatalog {
                     );
                     state.items = json!({"$map":[]});
                 }
-                if rec["effect"] != "damaged_cold" {
-                    return Err(format!("raw item behaviour for {key}"));
+                let suffix = if items[..slot].contains(item) {
+                    copy_seq += 1;
+                    format!("#{copy_seq}")
+                } else {
+                    String::new()
+                };
+                let mut on = |event: &str, rule: Value| -> Result<()> {
+                    if hooks[event].is_null() {
+                        hooks[event] = json!([]);
+                    }
+                    hooks[event]
+                        .as_array_mut()
+                        .ok_or("invalid item hooks")?
+                        .push(json!({"owner":u["id"],"once":false,"rule":rule}));
+                    Ok(())
+                };
+                match rec["key"].as_str() {
+                    Some("act1autochess_equip_acarm063_global_buff") => on(
+                        "hit",
+                        json!({
+                        "kind":"guarded_hit","guard":"source","effect":{"name":"distance_damage",
+                        "radius":rec["radius"],"scale":rec["damage_scale"]}}),
+                    )?,
+                    Some("act3autochess_equip_acarm132_global_buff") => {
+                        let seq = r.timers.len() + 1;
+                        r.timers
+                            .push(json!({"seq":seq,"owner":u["id"],"members":null,
+                            "due":1.,"interval":1.,"count":0,"cancelled":false,
+                            "rule":{"kind":"glove","key":format!("item:{key}{suffix}:glove"),
+                                    "step":rec["attack_speed"],"cap":rec["atk_speed_layer_max"],
+                                    "layers":0,"broken":false}}));
+                        for event in ["damaged", "deploy"] {
+                            on(event, json!({"kind":"glove_reset","seq":seq}))?;
+                        }
+                    }
+                    None if rec["effect"] == "damaged_cold" => on(
+                        "damaged",
+                        json!({
+                        "kind":"damaged_cold","prob":rec["prob"],"duration":rec["duration"]}),
+                    )?,
+                    _ => return Err(format!("raw item behaviour for {key}")),
                 }
-                let h = json!({"owner":u["id"],"once":false,"rule":{"kind":"damaged_cold","prob":rec["prob"],"duration":rec["duration"]}});
-                if hooks["damaged"].is_null() {
-                    hooks["damaged"] = json!([]);
-                }
-                hooks["damaged"].as_array_mut().unwrap().push(h);
             }
         }
         Ok(state)

@@ -10,6 +10,8 @@ mod garrisons;
 mod hooks;
 mod map_medics;
 mod operators;
+#[cfg(not(ash_preview))]
+mod pinned_effects;
 mod queue;
 pub(crate) use queue::route as normalize_battle_route;
 type Result<T> = std::result::Result<T, String>;
@@ -17,6 +19,9 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct FieldCatalog {
     revision: String,
+    #[cfg(not(ash_preview))]
+    #[serde(rename = "kitInputs")]
+    kit_inputs: BTreeMap<String, Value>,
     items: BTreeMap<String, Value>,
     garrisons: BTreeMap<String, Value>,
     bonds: BTreeMap<String, Value>,
@@ -139,6 +144,8 @@ impl FieldCatalog {
                 if data.revision != REVISION {
                     return Err("field catalog revision mismatch".into());
                 }
+                #[cfg(not(ash_preview))]
+                let data = data.with_pinned_effects()?;
                 Ok(data)
             })
             .as_ref()

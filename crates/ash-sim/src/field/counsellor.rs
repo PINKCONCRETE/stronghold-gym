@@ -133,6 +133,8 @@ impl Field {
                                     | super::varkis::HIT
                                     | super::tier_one::MOUSSE_HIT
                                     | super::tier_one::FROSTLEAF_HIT
+                                    | super::skywalker::HIT
+                                    | super::tier_one::AOSTA_HIT
                             )
                         ) =>
                     {

@@ -1237,6 +1237,11 @@ impl Field {
                         self.units[i].extras.as_mut().unwrap()["trait"]["stored"] = json!(0);
                     }
                 }
+                Rule::GloveReset { seq } => {
+                    if h.owner == Some(id) {
+                        self.reset_glove(i, seq, false)?;
+                    }
+                }
                 Rule::IndomDeploy => self.spend_free_deploy(i)?,
                 Rule::RedeployCommand { player, key, mul } if h.owner.is_none() => {
                     self.redeploy_command(i, &player, &key, mul)?;

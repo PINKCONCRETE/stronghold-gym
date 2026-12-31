@@ -58,6 +58,11 @@ export function bondCatalog(data,ds) {
     bonds[id]={core:isCoreBond(id),thresholds:rec.thresholds,effect:rec.effectId,
       params:buffParams(rec,key)??buffParams(data.effects[rec.effectId],key)??{}};
   }
+  for (const id of ['arcaneShip', 'preciShip', 'docShip']) {
+    const rec = data.bonds[id];
+    if (!rec?.bb) throw new Error('Missing bond parameters for ' + id);
+    bonds[id] = {core:isCoreBond(id), thresholds:rec.thresholds, effect:rec.effectId, params:rec.bb};
+  }
   const summons={};
   for(const key of ['enemy_9025_aclts','enemy_9026_acltm']) {
     const raw=ds.getEnemy(key)?.raw;

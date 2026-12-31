@@ -89,6 +89,6 @@ impl Field {
 
     fn spirit_damage(&mut self, i: usize, j: usize, ty: &str, scale: f64) -> Result<()> {
         let raw = self.units[i].attack()? * scale;
-        self.hit_damage(i, j, ty, raw, HitOrigin::Addition, &mut |_, _, _| Ok(()))
+        self.hit_damage(i, j, ty, raw, HitOrigin::Ability, &mut |_, _, _| Ok(()))
     }
 }

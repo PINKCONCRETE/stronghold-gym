@@ -74,7 +74,16 @@ function stage(id) {
 const transform=(o,f)=>Object.fromEntries(Object.keys(o).sort().map(k=>[k,f(k,o[k])]));
 const combatBuffs=o=>buffsOf(o).filter(b=>BATTLE_BUFF_KEYS.includes(b.bbKey)||b.key==='auto_chess_change_map'||isMapCharBuff(b))
   .map(b=>({key:b.key==='auto_chess_change_map'?b.key:b.bbKey??b.key,params:b.p}));
-const catalog={revision:rev,medicVariants,medicDefs,obstacleDevices:OBSTACLE_DEVICES,...fieldDomains(data),...bondCatalog(data,ds),...operatorCatalog(data,ds),bodies:bodyCatalog(data,ds),enemies:transform(data.enemies,enemy),stages:transform(data.stages,stage),
+// These kits use native handlers. Keep only their inputs, and take them from
+// the same validated data object as the rest of the field catalog.
+const kitInputs = {};
+for (const slot of ['1_13_b','1_18_b','2_01_a','2_02_a','2_03_a','2_08_a','2_11_a','2_15_a','2_16_a','2_19_a']) {
+  const id = 'chess_char_' + slot;
+  const {skill, garrisonIds, talents, trait, module, stats, rangeGrid} = data.chess[id];
+  if (!skill || !garrisonIds || !talents) throw new Error('Missing operator parameters for ' + id);
+  kitInputs[id] = {skill, garrisonIds, talents, trait, module, stats, rangeGrid};
+}
+const catalog={revision:rev,kitInputs,medicVariants,medicDefs,obstacleDevices:OBSTACLE_DEVICES,...fieldDomains(data),...bondCatalog(data,ds),...operatorCatalog(data,ds),bodies:bodyCatalog(data,ds),enemies:transform(data.enemies,enemy),stages:transform(data.stages,stage),
   exclusions:Object.fromEntries(Object.entries(data.effects).flatMap(([id,e])=>e.buffs?.[0]?.bbStr?.enemy_exclude?[[id,e.buffs[0].bbStr.enemy_exclude.split('|')]]:[])),
   bands:transform(data.bands,(_k,b)=>combatBuffs(b)),commands:transform(Object.fromEntries(Object.entries(data.effects).filter(([id])=>id.startsWith('aceffect_band_'))),(_k,e)=>combatBuffs(e)),
   noStack:Object.keys(data.bonds).filter(id=>data.bonds[id].noStack)};

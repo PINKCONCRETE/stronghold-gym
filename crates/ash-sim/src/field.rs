@@ -14,6 +14,7 @@ mod bombarder;
 pub mod boss_group;
 mod boss_settlement;
 mod bosses;
+pub(crate) mod bubble;
 mod buff_list;
 pub(crate) mod caledo;
 mod counsellor;
@@ -39,11 +40,13 @@ mod hunter;
 mod indigo;
 mod indom;
 mod injury_runtime;
+mod items;
 mod layers;
 mod logos;
 mod map_medics;
 mod modifiers;
 mod movement;
+pub(crate) mod musha;
 mod obstacles;
 mod pipe;
 mod podego;
@@ -55,6 +58,7 @@ mod pursuit;
 mod raid;
 mod reborn;
 mod reinforcements;
+pub(crate) mod rosesa;
 mod route_state;
 pub(crate) mod salt_cannon;
 mod sand;
@@ -64,9 +68,11 @@ mod settlement;
 mod skill_state;
 mod skill_windows;
 pub(crate) mod skillful;
+pub(crate) mod skywalker;
 mod spatial;
 mod styling;
-mod tier_one;
+pub(crate) mod tier_one;
+pub(crate) mod tinman;
 mod varkis;
 mod vigil_dp;
 use skill_state::SkillState;
@@ -174,6 +180,9 @@ enum Rule {
     },
     SandAuraPulse(sand::SandPulse),
     SporePulse(podego::Spores),
+    AlchemyCoverage(tinman::Zone),
+    AlchemyExpire(tinman::Zone),
+    AlchemyPulse(tinman::Zone),
     Aftershock {
         source: EntityId,
         center: [f64; 2],
@@ -323,6 +332,26 @@ enum Rule {
     },
     WeaknessDamage {
         members: Vec<EntityId>,
+    },
+    LordArts {
+        scale: f64,
+    },
+    MushaRecovery {
+        amount: f64,
+    },
+    Herbalist {
+        multiplier: f64,
+    },
+    SaltWard(rosesa::Ward),
+    SeriousMode {
+        max: f64,
+        threshold: f64,
+    },
+    DocRecovery {
+        pid: String,
+        base: f64,
+        per: f64,
+        element: bool,
     },
     SoulRend {
         key: String,
@@ -498,6 +527,16 @@ enum Rule {
     DamagedCold {
         prob: f64,
         duration: f64,
+    },
+    Glove {
+        key: String,
+        step: f64,
+        cap: u32,
+        layers: u32,
+        broken: bool,
+    },
+    GloveReset {
+        seq: u64,
     },
     GarrisonStatus {
         rows: std::sync::Arc<[Value]>,
@@ -1292,6 +1331,28 @@ impl Field {
 
     fn dispatch_timer(&mut self, timer: usize) -> Result<()> {
         let t = &self.timers[timer];
+        if let Rule::Herbalist { multiplier } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing herbalist")?)?;
+            return self.herbalist_aura(i, multiplier);
+        }
+        if let Rule::DocRecovery {
+            ref pid,
+            base,
+            per,
+            element,
+        } = t.rule
+        {
+            let ratio = base + per * self.effective_layers(pid, "docShip")?;
+            let members = t
+                .members
+                .as_ref()
+                .ok_or("missing Doc coverage members")?
+                .clone();
+            return self.doc_recovery(&pid.clone(), &members, ratio, element);
+        }
+        if matches!(t.rule, Rule::Glove { .. }) {
+            return self.glove_tick(timer);
+        }
         if let Rule::EmberRebirth { revive } = t.rule {
             let i = self.lookup(t.owner.ok_or("missing ember owner")?)?;
             return self.ember_timer(i, revive);
@@ -1366,6 +1427,12 @@ impl Field {
         }
         if let Rule::SporePulse(cloud) = t.rule {
             return self.spore_pulse(timer, cloud);
+        }
+        if let Rule::AlchemyExpire(zone) = t.rule {
+            return self.expire_alchemy(timer, zone);
+        }
+        if let Rule::AlchemyPulse(zone) = t.rule {
+            return self.alchemy_pulse(timer, zone);
         }
         if let Rule::Aftershock { source, center } = t.rule {
             return self.aftershock(source, center);
@@ -2374,6 +2441,47 @@ impl Field {
                             } else if symbol == statuses::RESIST_DECAY {
                                 for _ in 0..count {
                                     self.resist_decay(i)?;
+                                }
+                            } else if symbol == rosesa::TICK && b.key == "rosesa:dot" {
+                                let data = b.data.as_ref().ok_or("missing ward debt")?;
+                                let amount = data["per"].as_f64().ok_or("missing ward loss")?;
+                                let source = data["credit"]
+                                    .as_u64()
+                                    .map(|v| self.lookup(v as EntityId))
+                                    .transpose()?;
+                                for _ in 0..count {
+                                    self.direct_loss(i, amount, source)?;
+                                }
+                            } else if symbol == tier_one::BLEED_TICK {
+                                let source = b.source.ok_or("missing bleed caster")?;
+                                let scale = b
+                                    .data
+                                    .as_ref()
+                                    .and_then(|d| d["scale"].as_f64())
+                                    .ok_or("missing bleed scale")?;
+                                for _ in 0..count {
+                                    self.bleed_tick(source, i, scale)?;
+                                }
+                            } else if symbol == hit_rules::BLUE_POISON {
+                                let source = b.source.ok_or("missing poison caster")?;
+                                let amount = b
+                                    .data
+                                    .as_ref()
+                                    .and_then(|v| v["dmg"].as_f64())
+                                    .ok_or("missing poison amount")?;
+                                let caster = self.lookup(source)?;
+                                for _ in 0..count {
+                                    if !self.units[i].alive || self.units[i].hp <= 0. {
+                                        break;
+                                    }
+                                    self.hit_damage(
+                                        caster,
+                                        i,
+                                        "arts",
+                                        amount,
+                                        strike::HitOrigin::Precomputed,
+                                        &mut |_, _, _| Ok(()),
+                                    )?;
                                 }
                             } else if symbol == hit_rules::DRIZZLE {
                                 let id = b.source.ok_or("missing drizzle caster")?;

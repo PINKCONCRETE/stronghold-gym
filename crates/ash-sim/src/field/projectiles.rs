@@ -212,6 +212,9 @@ impl Field {
         let fastshot = (prof["dmgMul"]["$callback"] == super::tier_one::FASTSHOT || swallow)
             && prof["flyScale"].as_f64() == Some(1.);
         let frostleaf = prof["skillOnHit"]["$callback"] == super::tier_one::FROSTLEAF_HIT;
+        let spread = prof["dmgMul"]["$callback"] == super::tier_one::AOSTA_FRONT
+            && self.has_operator_captures(i);
+        let bind = spread && skill && prof["skillOnHit"]["$callback"] == super::tier_one::AOSTA_HIT;
         let hits = prof["hits"].as_u64().unwrap_or(0);
         let indigo =
             prof.as_object().is_some_and(super::indigo::profile) && self.has_operator_captures(i);
@@ -237,6 +240,8 @@ impl Field {
                         || (indigo && super::indigo::profile_key(k))
                         || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
                         || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
+                        || (spread && matches!(k.as_str(), "dmgMul" | "frontGrid" | "frontScale"))
+                        || (bind && k == "skillOnHit")
                         || (frostleaf && k == "skillOnHit")
                         || (skill && k == "isSkill")
                     {
@@ -388,6 +393,19 @@ impl Field {
                 self.units[i].extras.as_ref().unwrap()["combat"]["ammoScale"]
                     .as_f64()
                     .unwrap_or(1.2)
+            } else if spread {
+                let keys = super::skill_windows::base_range(
+                    &self.units[i],
+                    &json!({"grid":prof["frontGrid"],"extraKeys":[]}),
+                    0,
+                )?;
+                if self.units[j].body_overlaps(&self.spawn_config.defs, &keys)? {
+                    prof["frontScale"]
+                        .as_f64()
+                        .ok_or("missing front attack scale")?
+                } else {
+                    1.
+                }
             } else if lord {
                 self.lord_damage_scale(i, j)?
             } else if pack {
@@ -406,6 +424,11 @@ impl Field {
             }
             if frostleaf {
                 self.frostleaf_hit(i, j)?;
+            }
+            if bind && self.units[j].alive {
+                let dur=self.units[i].skill.as_ref().ok_or("missing bind skill")?["bb"]["attack@frozen_duration"]
+                    .as_f64().ok_or("missing Aosta bind duration")?;
+                self.enemy_status(Some(i), j, "bind", dur, false)?;
             }
             if indigo {
                 self.indigo_after_hit(i, j)?;
