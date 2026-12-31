@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-pub const REVISION: &str = "f25db97670dc3562e12d36600449f99dc8d8e020";
+pub const REVISION: &str = env!("ASH_COMPILED_REVISION");
+pub const TRACK: &str = env!("ASH_COMPILED_TRACK");
+pub fn require_combat() -> Result<(), &'static str> {
+    if cfg!(ash_preview) {
+        Err("preview supports opening and wave setup only; combat timing awaits parity")
+    } else {
+        Ok(())
+    }
+}
 pub const VERSION: &str = "act3autochess@V3_1_1";
 pub const STAGE: &str = "act3autochess_m12";
 pub const OPERATOR: &str = "chess_char_1_06_a";
@@ -98,6 +106,7 @@ pub struct CaseCatalog {
 
 impl CaseCatalog {
     pub fn load(protocol: &Path) -> Result<Self, Error> {
+        require_combat()?;
         let book = crate::waves::WaveBook::load(protocol)?;
         let dir = protocol.join("data/versions/act3autochess-v3_1_1");
         let table = |name: &str| -> Result<Value, Error> {

@@ -57,11 +57,14 @@ jobs:
       - name: Check tracked files for assets, data and training outputs
         run: .venv/bin/python scripts/check_release_files.py
 
+      - name: Verify the native rules pin and local checkout
+        run: .venv/bin/python scripts/native_workflow.py audit --offline
+
       - name: Ruff lint
-        run: uv run --no-sync ruff check src tests examples/gym_agent.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
+        run: uv run --no-sync ruff check src tests examples/gym_agent.py examples/native_prep.py scripts/native_workflow.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
 
       - name: Ruff format check
-        run: uv run --no-sync ruff format --check src tests examples/gym_agent.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
+        run: uv run --no-sync ruff format --check src tests examples/gym_agent.py examples/native_prep.py scripts/native_workflow.py scripts/bench_ai_budget.py scripts/bench_ai_ticks.py
 
       - name: Mypy strict check
         run: uv run --no-sync mypy src tests
@@ -70,6 +73,7 @@ jobs:
         run: |
           cargo test --locked -p ash-sim
           .venv/bin/python scripts/v7/install_native.py
+          .venv/bin/python scripts/native_workflow.py probe --offline --scope prep --games 4
           cargo build --locked --release -p ash-sim --bin ash-field
           echo "ASH_FIELD_TEST_BINARY=$GITHUB_WORKSPACE/target/release/ash-field" >> "$GITHUB_ENV"
 

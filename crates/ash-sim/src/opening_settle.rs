@@ -33,16 +33,12 @@ fn kills(r: &Value) -> i64 {
 }
 
 fn settlement_hooks(ps: &Value, book: &OpeningBook) -> Result<(), String> {
-    for piece in array(&ps["board"])
-        .iter()
-        .chain(array(&ps["hand"]))
-        .filter(|p| p["kind"] == "chess")
-    {
+    for (deployed, piece) in event_owners(ps) {
         let id = piece["id"].as_str().ok_or("missing settlement chess")?;
         let card = &book.rules.round_rules.card_stats[id];
         if let Some(g) = array(&card["garrisons"])
             .iter()
-            .find(|g| g["event"] == "onBattleResult")
+            .find(|g| g["event"] == "onBattleResult" && event_applies(g, deployed))
         {
             return Err(format!("R1 onBattleResult garrison {} on {id}", g["id"]));
         }

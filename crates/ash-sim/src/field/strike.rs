@@ -788,6 +788,7 @@ impl Field {
             let (s, t) = (&self.units[i], &self.units[j]);
             let mut tremble = None;
             let skip = match &h.rule {
+                _ if name == "fatal" && !t.is_salt_cannon() && h.cannon_listener(super::salt_cannon::FATAL) => true,
                 Rule::CombatGuard { guard } => match guard {
                     CombatGuard::FatalOwner=>h.owner.is_some()&&h.owner!=Some(t.id),
                     CombatGuard::EnemyVictim=>t.side!="enemy",
@@ -1145,14 +1146,17 @@ impl Field {
         let fragile_hit = prof.get("skillOnEachHit").is_some_and(|v| {
             v["$callback"] == "a8f1371e7f1526ef4fdee2928c4f6f1f6c248b7a1ff303a0b7c0063d0b1e0970"
         });
-        if prof.contains_key("skillOnEachHit") && !fragile_hit {
+        let caledo = prof
+            .get("skillOnEachHit")
+            .is_some_and(|v| v["$callback"] == super::caledo::HIT);
+        if prof.contains_key("skillOnEachHit") && !fragile_hit && !caledo {
             return Err("unmapped per-hit skill callback".into());
         }
         // resolveHit marks a strike with a skill profile as both isAttack and isSkill.
         let skill_melee = flag_skill
             && prof.get("attack").is_some_and(|v| v == "melee")
             && prof.get("projectile").is_none_or(|v| v == "none")
-            && !prof.contains_key("skillOnEachHit");
+            && (!prof.contains_key("skillOnEachHit") || caledo);
         if flag_skill
             && !skill_melee
             && !fragile_hit
@@ -1186,7 +1190,7 @@ impl Field {
             .to_owned();
         let ranged = prof.get("attack").is_some_and(|v| v == "ranged")
             && !matches!(vis.as_str(), "none" | "beam");
-        if ranged && (directional || varkis) {
+        if ranged && (directional || varkis || caledo) {
             return Err("projectile with melee skill hit callback".into());
         }
         if !ranged && prof.contains_key("funnelMul") {
@@ -1304,6 +1308,9 @@ impl Field {
                         HitOrigin::Normal
                     };
                     self.hit_damage(i, j, &ty, raw * mult, origin, observe)?;
+                    if caledo && self.units[j].alive {
+                        self.caledo_main_hit(i, j)?;
+                    }
                 }
                 if fragile_hit && self.units[j].alive {
                     let bb = &self.units[i].skill.as_ref().unwrap()["bb"];
@@ -1522,7 +1529,6 @@ impl Field {
             "damageBeforeApply",
             "damageApplying",
             "hpDamage",
-            "hpChanged",
             "damageApplied",
             "modifierApplied",
         ] {
@@ -1610,8 +1616,9 @@ impl Field {
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":t.id,"n":estimate.ceil()}]));
             return Ok(());
         }
-        let amount =
+        let injury =
             self.ordered_hp_injury(Some(i), j, DamageKind { ty, origin }, key, base, observe)?;
+        let amount = injury.amount;
         let t = &self.units[j];
         let is_pool = t.boss_pool;
         let hp_loss = if amount > 0.0 && (t.flag("hitCount") || t.flag("hitCountArts")) {
@@ -1620,7 +1627,11 @@ impl Field {
             amount
         };
         let fatal = !is_pool && t.hp <= hp_loss;
-        if fatal && !matches!(t.kind.as_str(), "op" | "token" | "enemy") {
+        if fatal
+            && !matches!(t.kind.as_str(), "op" | "token" | "enemy")
+            && !t.is_stage_crate()
+            && !t.is_salt_cannon()
+        {
             return Err(format!(
                 "fatal damage {} -> {} ({})",
                 self.units[i].id, t.id, t.kind
@@ -1637,11 +1648,86 @@ impl Field {
             (before - self.units[j].hp.max(0.)).max(0.)
         };
         let t = &mut self.units[j];
+        if dealt > 0. && !self.hooks.apply_hp_change(t)? {
+            return Err(format!("hpChanged damage hook on {}", t.id));
+        }
         t.taken += dealt;
         t.last_hit = Some(self.time);
         let target = t.id;
+        self.credit_damage(i, dealt)?;
+        if amount >= 0.5 {
+            let mut ev = json!(["dmg", target, js_round(amount), ty]);
+            if amount + EPS >= expected * hook_mul * 1.5 {
+                ev.as_array_mut().unwrap().push(json!("r"))
+            }
+            self.event(ev);
+        }
+        if is_pool && dealt > 0.0 && self.audit_pool_hit {
+            observe("poolHit", Some(target.into()), self)?;
+        }
+        self.after_damage(i, j, dealt, ty, origin, observe)?;
+        if self.units[j].side == "ally" && ty != "element" {
+            self.ally_damaged_skill(j, observe)?;
+        }
+        let dead = if is_pool {
+            self.lifecycle.as_ref().unwrap()["settlement"]["bossHp"].as_f64() == Some(0.)
+        } else {
+            self.units[j].hp <= 0.
+        };
+        if dead && self.units[j].alive {
+            if self.units[j].side == "enemy" {
+                self.kill_enemy(Some(i), j, observe)?;
+            } else {
+                self.remove_ally(i, j, "killed", false, observe)?;
+            }
+        }
+        // The frozen injury callback defers the fill until the entire HP hit
+        // has settled, even if that hit interrupted the skill or killed its owner.
+        if injury.deferred_anger > 0. && self.units[i].alive {
+            self.element_hit(j, i, "anger", injury.deferred_anger)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ally_damaged_skill(
+        &mut self,
+        j: usize,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
+        if self.units[j]
+            .skill
+            .as_ref()
+            .is_some_and(|sk| sk["noSkill"] != true && sk["spType"] == "hurt")
+        {
+            self.gain_sp(j, 1., "hurt", false)?;
+        }
+        let u = &self.units[j];
+        if let Some(sk) = u.skill.as_ref()
+            && sk["noSkill"] != true
+            && sk["rule"] == "TAKE_DAMAGE"
+            && sk["charges"].as_f64().unwrap_or(0.) >= 1.
+            && sk["pending"] != true
+            && !(sk["active"] == true
+                && matches!(sk["kind"].as_str(), Some("duration" | "ammo" | "toggle")))
+            && u.active()
+            && !u.hidden
+            && !u.stunned()
+            && !u.flag("silence")
+            && !(sk["manual"] == true
+                && sk["opReadyAt"]
+                    .as_f64()
+                    .is_some_and(|t| self.time < t - EPS))
+        {
+            let mut sk = sk.clone();
+            self.start_duration(j, &mut sk, observe)?;
+            self.units[j].skill = Some(sk);
+        }
+        Ok(())
+    }
+
+    pub(super) fn credit_damage(&mut self, i: usize, dealt: f64) -> Result<()> {
         let s = &mut self.units[i];
-        let e = s.extras.as_mut().unwrap();
+        let e = s.extras.as_mut().ok_or("missing damage credit stats")?;
         e["dmg"] = json!(e["dmg"].as_f64().ok_or("missing damage counter")? + dealt);
         if s.side == "ally"
             && let Some(p) = self
@@ -1656,59 +1742,6 @@ impl Field {
                     .ok_or("missing player damage counter")?
                     + dealt
             );
-        }
-        if amount >= 0.5 {
-            let mut ev = json!(["dmg", target, js_round(amount), ty]);
-            if amount + EPS >= expected * hook_mul * 1.5 {
-                ev.as_array_mut().unwrap().push(json!("r"))
-            }
-            self.event(ev);
-        }
-        if is_pool && dealt > 0.0 && self.audit_pool_hit {
-            observe("poolHit", Some(target.into()), self)?;
-        }
-        self.after_damage(i, j, dealt, ty, origin, observe)?;
-        if self.units[j].side == "ally" && ty != "element" {
-            if self.units[j]
-                .skill
-                .as_ref()
-                .is_some_and(|sk| sk["noSkill"] != true && sk["spType"] == "hurt")
-            {
-                self.gain_sp(j, 1., "hurt", false)?;
-            }
-            let u = &self.units[j];
-            if let Some(sk) = u.skill.as_ref()
-                && sk["noSkill"] != true
-                && sk["rule"] == "TAKE_DAMAGE"
-                && sk["charges"].as_f64().unwrap_or(0.) >= 1.
-                && sk["pending"] != true
-                && !(sk["active"] == true
-                    && matches!(sk["kind"].as_str(), Some("duration" | "ammo" | "toggle")))
-                && u.active()
-                && !u.hidden
-                && !u.stunned()
-                && !u.flag("silence")
-                && !(sk["manual"] == true
-                    && sk["opReadyAt"]
-                        .as_f64()
-                        .is_some_and(|t| self.time < t - EPS))
-            {
-                let mut sk = sk.clone();
-                self.start_duration(j, &mut sk, observe)?;
-                self.units[j].skill = Some(sk);
-            }
-        }
-        let dead = if is_pool {
-            self.lifecycle.as_ref().unwrap()["settlement"]["bossHp"].as_f64() == Some(0.)
-        } else {
-            self.units[j].hp <= 0.
-        };
-        if dead && self.units[j].alive {
-            if self.units[j].side == "enemy" {
-                self.kill_enemy(Some(i), j, observe)?;
-            } else {
-                self.remove_ally(i, j, "killed", false, observe)?;
-            }
         }
         Ok(())
     }
@@ -1841,8 +1874,14 @@ impl Field {
         if meta["bounty"]["coins"].as_f64().unwrap_or(0.0) > 0.0 {
             return Err(format!("enemy {id} kill bounty"));
         }
-        let counted = meta["counted"].as_bool().ok_or("missing counted flag")?;
-        let in_total = meta["inTotal"].as_bool().ok_or("missing inTotal flag")?;
+        let (counted, in_total) = if u.is_salt_cannon() {
+            (false, false)
+        } else {
+            (
+                meta["counted"].as_bool().ok_or("missing counted flag")?,
+                meta["inTotal"].as_bool().ok_or("missing inTotal flag")?,
+            )
+        };
         let owner = u.owner.clone();
         self.remove_enemy_state(j, "killed")?;
         let life = self.lifecycle.as_mut().unwrap();
@@ -1886,8 +1925,25 @@ impl Field {
         permanent: bool,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
+        self.remove_ally_with_credit(
+            (reason == "killed").then_some(i),
+            j,
+            reason,
+            permanent,
+            observe,
+        )
+    }
+
+    pub(super) fn remove_ally_with_credit(
+        &mut self,
+        killer: Option<usize>,
+        j: usize,
+        reason: &str,
+        permanent: bool,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         if reason == "killed" {
-            self.kill_hooks(Some(i), j)?;
+            self.kill_hooks(killer, j)?;
             if !self.units[j].alive {
                 self.units[j].hp = 0.0;
                 return Ok(());
@@ -1951,8 +2007,11 @@ impl Field {
             self.units[j].removed = true;
             self.pursuing_tokens.retain(|&index| index != j);
         }
+        if self.units[j].is_stage_crate() {
+            self.clear_crate_tile(self.units[j].tile)?;
+        }
         self.event(json!(["die", id, reason]));
-        self.death_handlers((reason == "killed").then_some(i), j, observe)?;
+        self.death_handlers(killer, j, observe)?;
         if !self.units[j].removed {
             return Ok(());
         }

@@ -21,6 +21,10 @@ pub struct FieldCatalog {
     bonds: BTreeMap<String, Value>,
     summons: Value,
     operators: BTreeMap<String, Value>,
+    #[serde(rename = "enemyAnger")]
+    pub(crate) enemy_anger: crate::field::caledo::EnemyAnger,
+    #[serde(rename = "obstacleDevices")]
+    pub(crate) obstacle_devices: BTreeMap<String, Value>,
     bodies: bodies::BodyCatalog,
     cultivation: Vec<Value>,
     enemies: BTreeMap<String, Value>,
@@ -41,6 +45,8 @@ struct Stage {
     terrain: Vec<u8>,
     special: BTreeMap<String, Vec<[i32; 2]>>,
     devices: Vec<Value>,
+    #[serde(default, rename = "obstacleTerrain")]
+    obstacle_terrain: crate::field::stage_terrain::Parameters,
     #[serde(rename = "medicSlots")]
     medic_slots: Vec<Value>,
 }
@@ -101,16 +107,28 @@ fn rect(spec: &Value, kind: &str) -> Rect {
 }
 
 impl FieldCatalog {
+    fn source() -> Result<&'static str> {
+        #[cfg(not(ash_preview))]
+        {
+            Ok(include_str!(concat!(
+                env!("OUT_DIR"),
+                "/field_catalog.json"
+            )))
+        }
+        #[cfg(ash_preview)]
+        {
+            Err("preview has no verified field catalog".into())
+        }
+    }
+
     /// The shipped catalog contains only normalized season definitions.
     pub fn pinned() -> Result<&'static Self> {
+        crate::data::require_combat()?;
         static PINNED: OnceLock<Result<FieldCatalog>> = OnceLock::new();
         PINNED
             .get_or_init(|| {
-                let data: Self = serde_json::from_str(include_str!(concat!(
-                    env!("OUT_DIR"),
-                    "/field_catalog.json"
-                )))
-                .map_err(|e| e.to_string())?;
+                let data: Self =
+                    serde_json::from_str(Self::source()?).map_err(|e| e.to_string())?;
                 if data.revision != REVISION {
                     return Err("field catalog revision mismatch".into());
                 }
@@ -140,6 +158,22 @@ impl FieldCatalog {
             json!({"units":reg.units,"pieces":reg.pieces,"hooks":hooks,"nextBuffSeq":reg.buff_seq,"timers":reg.timers,"schedulerSeq":reg.timers.len()}),
         )
     }
+    // Format 5 stores only device identity and position in the opening. Resolve
+    // those against the same pinned catalog for raw battles and frame replays.
+    pub(crate) fn salt_cannon(&self, tile: [i32; 2]) -> Result<&Value> {
+        let mut matches = self.stages.values().flat_map(|s| &s.devices).filter(|d| {
+            d["active"] == true
+                && d["key"] == crate::field::salt_cannon::KEY
+                && d["row"] == tile[0]
+                && d["col"] == tile[1]
+        });
+        let def = matches.next().ok_or("missing salt cannon definition")?;
+        if matches.any(|other| other != def) {
+            return Err("ambiguous salt cannon definition".into());
+        }
+        Ok(def)
+    }
+
     /// Fail at the first unsupported registration before exposing a usable field.
     pub fn construct(&self, bytes: &[u8]) -> Result<Field> {
         self.construct_impl(bytes, false)
@@ -198,9 +232,10 @@ impl FieldCatalog {
             .stages
             .get(stage_id)
             .ok_or_else(|| format!("unknown stage {stage_id}"))?;
-        if stage.devices.iter().any(|d| d["key"] == "trap_196_cnnon") {
-            return Err("raw salt cannon battleStart registration".into());
-        }
+        let salt_cannon = stage
+            .devices
+            .iter()
+            .any(|d| d["key"] == crate::field::salt_cannon::KEY);
         let bounds = rect(spec, kind);
         let flags = &spec["flags"];
         for k in flags.as_object().into_iter().flat_map(|o| o.keys()) {
@@ -222,6 +257,21 @@ impl FieldCatalog {
         let mut mirrors = Vec::new();
         for p in list(spec, "players")? {
             for key in p.as_object().ok_or("invalid player options")?.keys() {
+                // Reprise sends a read-only first-promotion counter to the UI.
+                // Its extra reward is granted by the match, not the Battle.
+                // Other progress types still need an explicit audit.
+                if key == "bandProgress"
+                    && p["bandId"] == "band_bonus"
+                    && p["commandEffectId"] == "aceffect_band_76"
+                    && matches!(p[key]["progress"]["current"].as_u64(), Some(0 | 1))
+                    && p[key]
+                        == json!({
+                            "progressType":"promotion",
+                            "progress":{"current":p[key]["progress"]["current"],"total":1}
+                        })
+                {
+                    continue;
+                }
                 if !matches!(
                     key.as_str(),
                     "playerId"
@@ -433,7 +483,7 @@ impl FieldCatalog {
                 .ok_or("expected uint32 seed")?
                 .max(1),
         };
-        let mut domain_hooks = hooks::install(terrain_active);
+        let mut domain_hooks = hooks::install(terrain_active, salt_cannon);
         let installed = self.install_bonds(spec, &mut roster, &mut domain_hooks, bounds)?;
         if installed.lethania {
             config["summons"] = self.summons.clone();
@@ -500,6 +550,8 @@ impl FieldCatalog {
         state["players"] = Value::Array(players);
         state["timers"] = Value::Array(roster.timers);
         state["hooks"] = hooks;
-        Field::with_empty_board(state, layers, portals, exits, ends)
+        let mut field = Field::with_empty_board(state, layers, portals, exits, ends)?;
+        field.obstacle_terrain = stage.obstacle_terrain;
+        Ok(field)
     }
 }

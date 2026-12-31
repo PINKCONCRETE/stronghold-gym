@@ -22,6 +22,8 @@ def main() -> None:
         "--target-dir", type=Path, default=ROOT / "target/pgo", help="PGO build cache"
     )
     args = parser.parse_args()
+    if "ASH_PREVIEW_PROTOCOL" in os.environ:
+        parser.error("Use scripts/native_workflow.py for previews. Keep the installed Gym pinned.")
     if sys.prefix == sys.base_prefix:
         raise SystemExit("Run with the project's virtual environment Python, not system Python.")
     mode = ["--offline"] if args.offline else []

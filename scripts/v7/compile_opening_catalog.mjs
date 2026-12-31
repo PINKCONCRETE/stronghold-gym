@@ -1,6 +1,5 @@
 // Build-time mode rules. All random draws and every match-owned object are created by Rust.
-import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {rev} from './catalog_source.mjs';
 import {writeFileSync} from 'node:fs';
 import {getVersionData} from '../../third_party/stronghold-protocol/server/data.js';
 import {GameData} from '../../third_party/stronghold-protocol/server/match/gamedata.js';
@@ -10,7 +9,7 @@ import {officialModeId} from '../../third_party/stronghold-protocol/shared/versi
 import {bandMetaHandler} from '../../third_party/stronghold-protocol/server/sim/content/bands/meta.js';
 import {buffsOf} from '../../third_party/stronghold-protocol/server/sim/content/support/index.js';
 import {GARRISON_HOOK} from '../../third_party/stronghold-protocol/server/match/effectsMeta.js';
-import {requireActiveOf} from '../../third_party/stronghold-protocol/server/sim/content/garrisons/meta.js';
+import {HANDLERS,requireActiveOf} from '../../third_party/stronghold-protocol/server/sim/content/garrisons/meta.js';
 import {attackRangeGrid,loadoutRecord} from '../../third_party/stronghold-protocol/shared/loadoutRecord.js';
 import {resolveLoadout} from '../../third_party/stronghold-protocol/shared/protocol.js';
 import {cultivationOf} from '../../third_party/stronghold-protocol/shared/potential.js';
@@ -19,10 +18,6 @@ import {meleeOnHighGround} from '../../third_party/stronghold-protocol/shared/hi
 import {thresholdsOf} from '../../third_party/stronghold-protocol/server/match/bondsMeta.js';
 import {hasShowTag} from '../../third_party/stronghold-protocol/server/match/showTags.js';
 
-const rev='f25db97670dc3562e12d36600449f99dc8d8e020';
-const git=(...args)=>execFileSync('git',['-C','third_party/stronghold-protocol',...args],{encoding:'utf8'}).trim();
-assert.equal(git('rev-parse','HEAD'),rev);
-git('diff','--exit-code','HEAD','--','server','shared','data');
 const data=getVersionData('act3autochess@V3_1_1',{log:{}});
 const catalogs=[];
 function stockCatalog(gd) {
@@ -86,14 +81,21 @@ function equipRule(item) {
     return {key:'passive'};
   }
 }
+// EffectsMeta._garrisonHooks overrides the record's nominal event for
+// deferred effects such as temporary Ursus layer conversion.
+function eventFor(g) {
+  const hooks = HANDLERS[g.effectKey]?.garrisonHooks?.(g)
+  if (hooks?.length > 1) throw new Error('multiple native hooks for '+g.garrisonId)
+  return hooks?.[0] ?? GARRISON_HOOK[g.eventType]
+}
 const cardStats=Object.fromEntries(Object.entries({...data.chess,...data.items}).map(([id,c])=>{
   const s=c.stats??{};
   const isChess=!!data.chess[id];
   const cv=isChess?cultivationOf(c,{}):null;
   const loadout=isChess?{...resolveLoadout({},c,id=>gd0.chess(id)),potential:cv?.potential??null,cultivate:cv?.cultivate??null}:null;
   const worn=isChess?loadoutRecord(c,loadout):c;
-  const garrisons=(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(x=>x&&(['onGain','onPrice','onRefresh','onRoundStart','onPrepStart','onPrepEnd','onBattleResult','onSold'].includes(GARRISON_HOOK[x.eventType])||hasShowTag(x.descRaw||x.desc))).map(g=>({
-    id:g.garrisonId,tag:hasShowTag(g.descRaw||g.desc),event:GARRISON_HOOK[g.eventType],key:g.effectKey,bb:g.bb??{},str:g.bbStr??{},requireActive:requireActiveOf(g),
+  const garrisons=(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(x=>x&&(['onGain','onPrice','onRefresh','onRoundStart','onPrepStart','onPrepEnd','onBattleResult','onSold'].includes(eventFor(x))||hasShowTag(x.descRaw||x.desc))).map(g=>({
+    id:g.garrisonId,tag:hasShowTag(g.descRaw||g.desc),event:eventFor(g),key:g.effectKey,bb:g.bb??{},str:g.bbStr??{},requireActive:requireActiveOf(g),
     covered:(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(other=>other!==g&&other?.effectType==='SERVER_ADD_MULTIPLE_BOND'&&other.eventType===g.eventType&&other.desc===g.desc).flatMap(other=>(other.bbStr?.bond??'').split(',').map(x=>x.trim()))}));
   const traitEvents=Object.values(data.garrisons).filter(g=>g.operatorTrait?.charId===c.charId&&g.operatorTrait&&g.operatorTrait.elite===!!c.isGolden).flatMap(g=>(g.operatorTrait.spec.meta?.on??[]).map(v=>v.when));
   return [id,{tier:c.tier??1,prof:c.profession??'',pos:c.position??'',fly:!!c.canHitFly,

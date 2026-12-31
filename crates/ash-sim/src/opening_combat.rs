@@ -349,7 +349,8 @@ fn band_progress(rules: &RoundRules, ps: &Value, max_level: u8, round: i64) -> O
 }
 
 impl MatchOpening {
-    /// R1 only rolls Tier 1 chess. Reject a custom setting that changes a reachable
+    /// R1 rolls Tier 1 chess and can grant two off-pool operators.
+    /// Reject a custom setting that changes a reachable
     /// chess before producing observations or fields from the default static sheet.
     pub fn validate_r1_loadout(&self, bytes: &[u8]) -> Result<(), String> {
         let loadout: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -362,7 +363,9 @@ impl MatchOpening {
             // A normal chess has no module. Its configured elite module has no
             // effect until a merge, which the R1 inventory currently rejects.
             if card.is_none_or(|c| {
-                number(c, "tier") <= 1
+                (number(c, "tier") <= 1
+                    || self.mode == "mode_multi_abyss"
+                        && matches!(id.as_str(), "chess_char_3_22_a" | "chess_char_5_22_a"))
                     && (c["unit"]["gold"] == true
                         || !pick.is_object()
                         || pick

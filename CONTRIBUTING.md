@@ -7,6 +7,12 @@
 - 公开数据结构统一使用 `Pydantic v2` 或 `dataclass(frozen=True)`。
 - 提交信息遵循 **Conventional Commits**（`feat:`、`fix:`、`refactor:`、`test:`、`docs:`、`chore:`）。
 
+## 更新仿真环境
+
+新增策略实验先查 [Rust 入口的覆盖范围](docs/native-workflow.md)。运行前记录后端、规则提交、策略版本和开局范围。遇到未支持的规则时保存可复现的开局与动作，单独跑上游对照。禁止把换后端补齐的局混进原生吞吐或成绩。
+
+准备升级或发布时运行 `python scripts/native_workflow.py audit --online`，对照独立的开发版检出，更新预览提交以及受影响的机制和差分测试。第一季子模块和排行榜保持冻结，单独审核赛季切换。
+
 ## 架构与合规审查红线
 
 1. **严格单向依赖**：

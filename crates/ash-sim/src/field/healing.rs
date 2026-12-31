@@ -430,7 +430,7 @@ impl Field {
                 {
                     p.healing += actual;
                 }
-                if (actual > 0.0 && self.hooks.contains_key("hpChanged"))
+                if (actual > 0.0 && !self.hooks.apply_hp_change(&mut self.units[j])?)
                     || self.hooks.contains_key("modifierApplied")
                 {
                     return Err("post-healing event".into());

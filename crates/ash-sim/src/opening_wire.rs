@@ -5,6 +5,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 #[path = "opening_placement.rs"]
 mod placement;
+#[path = "opening_policy.rs"]
+mod policy;
 pub(in crate::opening) use placement::{copy_for_rebond, deployed};
 #[path = "opening_prep_wire.rs"]
 mod prep;

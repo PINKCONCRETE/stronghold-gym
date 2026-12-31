@@ -1,8 +1,9 @@
 //! Baseline subscriptions installed by tokens.js, devices.js, enemies.js and bosses.js.
 //! Keep frozen callback symbols for state export and the existing native dispatch.
+use crate::field::salt_cannon;
 use serde_json::{Value, json};
 
-pub(super) fn install(terrain: bool) -> Value {
+pub(super) fn install(terrain: bool, cannons: bool) -> Value {
     let mut hooks = json!({});
     let mut on = |event: &str, priority: i32, rule: Value| {
         let mut h = json!({"owner":null, "once":false, "rule":rule});
@@ -48,6 +49,12 @@ pub(super) fn install(terrain: bool) -> Value {
     on("kill", 1000, guard("enemy_killed_ability"));
     on("kill", -100, guard("summon_kill"));
     on("tick", 50, named("ability_clock"));
+    if cannons {
+        on("tick", 0, unknown(salt_cannon::TICK));
+        on("battleStart", 50, unknown(salt_cannon::START));
+        on("hpChanged", 0, unknown(salt_cannon::HP));
+        on("fatal", 100, unknown(salt_cannon::FATAL));
+    }
     if terrain {
         on("tick", 0, named("terrain_tick"));
     }
@@ -76,6 +83,10 @@ pub(super) fn install(terrain: bool) -> Value {
         50,
         unknown("58293ad354cda3270e0976782efe3ac6ceb3c53d9548ed1a3f6d04c0ad57d571"),
     );
+    if cannons {
+        on("death", 0, unknown(salt_cannon::DEATH));
+        on("beforeStatus", 0, unknown(salt_cannon::STATUS));
+    }
     on(
         "statusApplied",
         50,

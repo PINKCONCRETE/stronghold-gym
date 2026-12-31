@@ -123,6 +123,11 @@ impl SpawnConfig {
         position[0] = position[0].clamp(self.rect.c0 - margin, self.rect.c1 + margin);
         position[1] = position[1].clamp(self.rect.r0 - margin, self.rect.r1 + margin);
     }
+    pub(super) fn compile_unload_route(&self, data: &Value) -> Result<Value> {
+        let route = serde_json::from_value(crate::raw_field::normalize_battle_route(data)?)
+            .map_err(|e| format!("invalid unload route: {e}"))?;
+        self.legs(Some(&route))
+    }
     fn legs(&self, route: Option<&Route>) -> Result<Value> {
         let mut legs = Vec::new();
         if let Some(route) = route {
@@ -302,6 +307,11 @@ impl Field {
                             .codes
                             .get((r * 21 + c) as usize)
                             .ok_or("incomplete terrain grid")?;
+                        if matches!(code, 1 | 4 | 6) {
+                            u.terrain_mem.deploy(0.);
+                            self.refresh_terrain(id)?;
+                            continue;
+                        }
                         if !matches!(code, 0 | 2) {
                             return Err(format!("deploy[{h_index}] terrain {code} on entity {id}"));
                         }
@@ -737,6 +747,12 @@ fn build_ability(
             json!([{"death":{"$callback":super::reborn::REPLACE}}])
         }
         Some(super::reborn::CREATION) => super::reborn::handlers(),
+        Some(super::enemy_zones::REFRACTION) => {
+            json!([{"silAware":true,"tick":{"$callback":super::enemy_zones::REFRACTION_TICK}}])
+        }
+        Some(super::enemy_zones::POLLUTED) => {
+            json!([{"sil":true,"death":{"$callback":super::enemy_zones::POLLUTED_DEATH}}])
+        }
         Some(super::splits::TIMES_FACTORY) => super::splits::times_handlers(),
         Some(super::prisoners::FACTORY) => super::prisoners::handlers(),
         Some(super::deepsea::SWIM) => super::deepsea::handlers(),

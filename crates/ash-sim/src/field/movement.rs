@@ -204,6 +204,14 @@ impl Action {
             ..Self::default()
         }
     }
+    pub(super) fn set_carried(&mut self, carried: bool, now: f64) {
+        self.carried = carried;
+        self.swing = false;
+        if !carried {
+            self.unbalance = None;
+        }
+        self.cut_stand(now);
+    }
     pub(super) fn cut_stand(&mut self, now: f64) {
         if self.stand.is_some_and(|end| end > now) {
             self.cut = Some(now);
@@ -825,9 +833,11 @@ impl Field {
                         let owner = h.owner.ok_or("missing owner of pack blocked listener")?;
                         self.on_pack_block(owner, j, i)?;
                     }
-                    Rule::CrateBlocked
-                        if self.units[j].kind != "device"
-                            || self.units[j].def_id != "trap_1105_accrate" => {}
+                    Rule::CrateBlocked if !h.once && h.owner.is_none() => {
+                        if self.units[j].is_stage_crate() {
+                            self.schedule_crate_break(i, j)?;
+                        }
+                    }
                     Rule::EnemyBlocked
                         if self.units[i].enemy_ability["list"][0]["blocked"]["$callback"]
                             == super::reborn::BLOCKED

@@ -104,6 +104,13 @@ impl Field {
         let count = self.hooks.get("fatal").map_or(0, Vec::len);
         for n in 0..count {
             let h = &self.hooks["fatal"][n];
+            if h.cannon_listener(super::salt_cannon::FATAL) {
+                if self.units[target].is_salt_cannon() {
+                    self.salt_fatal(target)?;
+                    prevented = true;
+                }
+                continue;
+            }
             if !h.once
                 && let Rule::Unknown { symbol } = &h.rule
             {

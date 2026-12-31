@@ -1,6 +1,7 @@
 //! _createAllyFromInput, Unit initialization and declarative operator skills.
 //! Construct fresh counters, identities, buffs and skill clocks for each battle.
 use super::{FieldCatalog, Result, has_values, list};
+use crate::field::caledo;
 use serde_json::{Map, Value, json};
 
 #[derive(Default)]
@@ -297,6 +298,11 @@ impl Roster {
         } else {
             json!({})
         };
+        if definition["builder"] == "char_4169_caledo" {
+            for (event, symbol) in [("elementBurst", caledo::BURST), ("tick", caledo::CRAFT)] {
+                self.on(event, id, 0, json!({"kind":"unknown","symbol":symbol}));
+            }
+        }
         let mut skill = duration_skill(id, spec);
         let memory = if definition["builder"] == "chess_char_5_14_a" {
             self.silverash(id, spec, &mut skill)
@@ -362,5 +368,16 @@ impl Roster {
         self.ids.push(id);
         self.units.push(unit);
         Ok(json!([id, uid, body["name"]]))
+    }
+}
+
+impl FieldCatalog {
+    pub(crate) fn craft_ratios(&self, key: &str, potential: u64) -> Result<[f64; 2]> {
+        let def = self.operators.get(key).ok_or("missing Caledo definition")?;
+        let index = def["variants"][format!("-/-/{potential}")]
+            .as_u64()
+            .ok_or("unmapped Caledo talent variant")?;
+        serde_json::from_value(def["specs"][index as usize]["craft"].clone())
+            .map_err(|e| format!("invalid Caledo talent: {e}"))
     }
 }

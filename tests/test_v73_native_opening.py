@@ -103,8 +103,14 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(
     medic_cases = json.loads(
         gzip.decompress(ARCHIVE.with_name("r1-map-medics.json.gz").read_bytes())
     )["cases"]
-    tapes = ARCHIVE.with_name("native-gym-draft.jsonl").read_text(encoding="utf-8").splitlines()
-    boundaries = {t["seed"]: t["firstUnsupported"] for t in map(json.loads, tapes)}
+    # The archived tapes predate crate and Caledo support. Both first fields now settle.
+    boundaries = {
+        439900: "R1 act3autochess_m04 n:p_1 construction: raw chess construction for "
+        '"chess_char_1_07_a" (uid 4)',
+        991337: "R1 act3autochess_m02 n:p_1 construction: raw chess construction for "
+        '"chess_char_1_12_a" (uid 4)',
+    }
+    pool = native.NativeFieldPool(1)
     for case in [*cases, *medic_cases]:
         m = native.NativeMatchOpening(case["mode"], case["seed"], case["seats"])
         for pick in case["tape"]:
@@ -125,15 +131,17 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(
         assert json.loads(m.normal_fields()) == case["fields"]
         assert json.loads(m.end_prep_snapshot()) == case["combatState"]
         prepared = m.ready_snapshot()
-        try:
-            result = json.loads(m.resolve_normal_fields())
-        except ValueError as exc:
-            assert case["checkpoint"] and str(exc) == boundaries[case["seed"]]
-            assert m.ready_snapshot() == prepared
-            with pytest.raises(ValueError) as retry:
-                m.resolve_normal_fields()
-            assert str(retry.value) == str(exc)
+        if case["seed"] in boundaries:
+            assert case["checkpoint"]
+            first = json.dumps(case["fields"][0]).encode()
+            assert list(map(json.loads, pool.resolve_raw([first]))) == case["receipts"][:1]
+            for _ in range(2):
+                with pytest.raises(ValueError) as exc:
+                    m.resolve_normal_fields()
+                assert str(exc.value) == boundaries[case["seed"]]
+                assert m.ready_snapshot() == prepared
         else:
+            result = json.loads(m.resolve_normal_fields())
             assert result == case["receipts"]
             assert json.loads(m.resolve_normal_fields()) == result
             if case["checkpoint"] and case["seed"] == 97330:

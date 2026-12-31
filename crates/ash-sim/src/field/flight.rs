@@ -396,6 +396,11 @@ impl Field {
                     if p["onHit"].is_null() {
                         continue;
                     }
+                    if p["onHit"]["$callback"] == super::salt_cannon::IMPACT {
+                        let i = self.lookup(entity(p, "source")?)?;
+                        self.salt_impact(i, p)?;
+                        continue;
+                    }
                     if p["onHit"]["$callback"] == ENEMY_IMPACT {
                         let i = self.lookup(entity(p, "source")?)?;
                         let j = self.lookup(entity(p, "target")?)?;

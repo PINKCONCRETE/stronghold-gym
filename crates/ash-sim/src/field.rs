@@ -13,6 +13,7 @@ pub mod boss_group;
 mod boss_settlement;
 mod bosses;
 mod buff_list;
+pub(crate) mod caledo;
 mod counsellor;
 mod coverage;
 mod death;
@@ -23,6 +24,7 @@ mod deployment;
 mod drones;
 mod echo;
 mod effects;
+mod enemy_zones;
 mod environment_damage;
 mod flight;
 mod gun;
@@ -36,6 +38,7 @@ mod logos;
 mod map_medics;
 mod modifiers;
 mod movement;
+mod obstacles;
 mod pipe;
 mod prisoners;
 mod projectile_slow;
@@ -45,6 +48,7 @@ mod raid;
 mod reborn;
 mod reinforcements;
 mod route_state;
+pub(crate) mod salt_cannon;
 mod sand;
 mod selection;
 mod settlement;
@@ -57,6 +61,7 @@ mod vigil_dp;
 use skill_state::SkillState;
 mod spawn;
 mod splits;
+pub(crate) mod stage_terrain;
 pub(crate) use reborn::REPLACEMENT_FACTORY;
 pub(crate) use splits::DEATH_SPAWN_FACTORY;
 mod stats;
@@ -311,6 +316,13 @@ enum Rule {
         seats: Vec<indom::Seat>,
     },
     IndomDeploy,
+    Pollution {
+        source: EntityId,
+        center: [f64; 2],
+        radius: f64,
+        amount: [f64; 2],
+        life: f64,
+    },
     DeathReplacement {
         parent: EntityId,
         key: String,
@@ -885,6 +897,12 @@ struct Player {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Field {
     #[serde(skip)]
+    caledo: caledo::Runtime,
+    #[serde(skip)]
+    crate_breaks: BTreeMap<u64, (EntityId, EntityId)>,
+    #[serde(skip)]
+    pub(crate) obstacle_terrain: stage_terrain::Parameters,
+    #[serde(skip)]
     audit_pool_hit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opening: Option<Value>,
@@ -970,6 +988,7 @@ impl Field {
     }
 
     pub(crate) fn from_state(mut s: Self) -> Result<Self> {
+        crate::data::require_combat()?;
         if !matches!(s.format, 4 | 5)
             || s.revision != REVISION
             || s.dt <= 0.0
@@ -1208,6 +1227,12 @@ impl Field {
 
     fn dispatch_timer(&mut self, timer: usize) -> Result<()> {
         let t = &self.timers[timer];
+        if matches!(t.rule, Rule::Pollution { .. }) {
+            return self.pollution_pulse(timer);
+        }
+        if matches!(&t.rule, Rule::Unknown { symbol } if symbol == obstacles::BREAK) {
+            return self.break_blocking_crate(t.seq);
+        }
         if let Rule::DeathReplacement {
             parent,
             key,
@@ -2147,7 +2172,7 @@ impl Field {
         {
             p.healing += actual;
         }
-        if actual > 0.0 && self.hooks.contains_key("hpChanged") {
+        if actual > 0.0 && !self.hooks.apply_hp_change(u)? {
             return Err(format!("hooks.hpChanged after regen of {}", u.id));
         }
         u.regen_acc = Some(0.0);
@@ -2178,6 +2203,10 @@ impl Field {
         }
         if b.on_expire.as_deref() == Some(demetr::EXPIRY) {
             self.demetr_recount(i)?;
+            return Ok(true);
+        }
+        if b.on_expire.as_deref() == Some(caledo::ANGER_END) && b.key == "angerBurst" {
+            self.end_enemy_anger(i, b.seq)?;
             return Ok(true);
         }
         if b.on_expire.as_deref() == Some(deploy_bonds::SIRACUSA_END) {
@@ -2227,6 +2256,16 @@ impl Field {
                         if count > 0 {
                             if matches!(symbol.as_str(), varkis::DECAY | varkis::LIVE_DECAY) {
                                 self.decay_barrier(i, seq)?;
+                            } else if symbol == caledo::ANGER_TICK && b.key == "angerBurst" {
+                                for _ in 0..count {
+                                    self.enemy_anger_tick(i, seq)?;
+                                }
+                            } else if symbol == stage_terrain::INFECTION_TICK
+                                && b.key == "terrain:infection"
+                            {
+                                for _ in 0..count {
+                                    self.infection_tick(i)?;
+                                }
                             } else if symbol == statuses::RESIST_DECAY {
                                 for _ in 0..count {
                                     self.resist_decay(i)?;

@@ -1,0 +1,88 @@
+// Offline cross-check only. Run the upstream code independently from the Rust player.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {getVersionData, setData} from '../../third_party/stronghold-protocol/server/data.js'
+import {rememberOfficialBounds} from '../../third_party/stronghold-protocol/shared/plugins/officialBounds.js'
+import {rev} from '../../scripts/v7/catalog_source.mjs'
+
+const version = 'act3autochess@V3_1_1'
+const data = getVersionData(version, {log: {}})
+setData(data)
+rememberOfficialBounds(data)
+const {Match} = await import('../../third_party/stronghold-protocol/server/match/Match.js')
+const {VirtualScheduler} = await import('../../third_party/stronghold-protocol/server/match/scheduler.js')
+const {Battle} = await import('../../third_party/stronghold-protocol/server/sim/Battle.js')
+const {DataSource} = await import('../../third_party/stronghold-protocol/server/sim/simdata.js')
+const {SNAPSHOT_EVERY} = await import('../../third_party/stronghold-protocol/server/sim/constants.js')
+
+function battle(input) {
+  const b = new Battle({...input, data: new DataSource(data, null), logger: {}})
+  while (!b.finished) {
+    b.step()
+    if (b.tickCount % SNAPSHOT_EVERY === 0 || b.finished) b.drainEvents()
+  }
+  return {ticks: b.tickCount, rng: b.rng.state(), result: b.result()}
+}
+
+function opening({seed, bands, actions = [], nextPrep = false}) {
+  const scheduler = new VirtualScheduler()
+  const modeId = 'mode_multi_abyss'
+  const seats = bands.map((_, seat) => ({
+    seat, playerId: 'p_'+seat, name: 'P'+seat, isBot: false, connected: true,
+  }))
+  const match = new Match({
+    mode: 'coop', difficulty: data.config.modes[modeId].difficulty, modeId, version, seats,
+    seed, data, log: {}, scheduler, clientCombat: false, botRehearsal: 0,
+    battleContent: 'full', send: () => true, broadcast: () => {}, onEnd: () => {},
+  })
+  function submit(pid, action) {
+    const response = match.handle(pid, action)
+    assert.ok(response.ok, JSON.stringify({pid, seed, action, response}))
+  }
+  match.start()
+  for (const p of match.order) submit(p.playerId, {t:'g.infoReady', setupRevision:match.setupRevision})
+  for (let i=0; match.phase !== 'PREP'; i++) {
+    assert.ok(i < 150)
+    if (match.phase === 'BAND_DRAFT' && match.draftTurn()) {
+      const pid = match.draftTurn()
+      submit(pid, {t:'g.band', bandId:bands[match.players.get(pid).seat]})
+    } else if (match.phase === 'CUSTOM_CHECK' && match.order.some(p=>p.diyBring == null)) {
+      for (const p of match.order) {
+        if (p.diyBring == null) submit(p.playerId, {t:'g.diyBring', slots:[]})
+      }
+    } else assert.ok(scheduler.runNext())
+  }
+  const view = seat => {
+    const p = match.order[seat]
+    const {shop, lp, funds, board, hand, temp} = p.privateView()
+    const piece = x => x && [x.uid, x.id, x.poolCopies]
+    const visible = x => x && [x.uid, x.id, x.kind, x.items.map(i => [i.uid,i.id])]
+    return {
+      seat, lp, funds, slots: shop.slots, hand: p.hand.map(piece),
+      gained: p.round.gainedChess, stage: match.stageId,
+      visible: {
+        bench: hand.map(visible), items: temp.map(visible),
+        board: board.map(x=>[...visible(x), x.row, x.col, x.dir]).sort((a,b)=>a[0]-b[0]),
+      },
+    }
+  }
+  const initial = match.order.map(p => view(p.seat))
+  const before = [...match.pool.entries].map(([id, entry]) => [id, entry.left])
+  const after = actions.map(([seat, action]) => {
+    submit(match.order[seat].playerId, action)
+    return view(seat)
+  })
+  const result = {initial, before, after}
+  if (nextPrep) {
+    for (let i=0; match.round !== 2 || match.phase !== 'PREP'; i++) {
+      assert.ok(i < 50000 && scheduler.runNext(), 'expected normal R2 preparation')
+    }
+    result.next = match.order.map(p => view(p.seat))
+    result.stock = [...match.pool.entries].map(([id, entry]) => [id, entry.left])
+  }
+  match.dispose()
+  return result
+}
+
+const {cases = [], fields = []} = JSON.parse(readFileSync(0, 'utf8'))
+console.log(JSON.stringify({rev, cases: cases.map(opening), fields: fields.map(battle)}))

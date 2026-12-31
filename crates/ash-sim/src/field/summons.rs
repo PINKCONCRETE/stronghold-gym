@@ -10,6 +10,24 @@ pub(super) enum SummonSource {
     Pursuit,
 }
 
+// Both stage obstacles and temporary summons start with empty combat ledgers.
+pub(super) fn ally_extras(
+    dir: &str,
+    immune: &Value,
+    tags: &Value,
+    owner: Option<u32>,
+    pursuit: bool,
+) -> super::stats::Extras {
+    json!({
+        "immune":immune,"defTags":tags,"enemyProfile":null,"removedReason":null,"cachedStats":null,"combat":null,
+        "dmg":0,"kills":0,"attacks":0,"elem":{"burn":0,"neural":0,"necrosis":0,"apoptosis":0,"anger":0,"erosion":0},
+        "burstPending":null,"trait":{},"memory":if pursuit{json!({"lethaniaPursuit":true})}else{json!({})},"ownerUnit":owner,"countdown":null,
+        "deathAt":null,"dir":dir,"redist":null,"noInspire":false,"terrainImmune":false,
+        "snow":null,"snowS2":null,"rangeExtend":null,"baseExtend":null,"respawnAt":null,"rateSent":null,
+        "rateDirty":false,"cachedInterval":null,"lastAttack":null,"hadEnemies":null,"emptyInit":null
+    }).into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Lethania {
     pid: String,
@@ -43,6 +61,12 @@ impl Field {
         let count = self.hooks.get("death").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["death"][n];
+            if hook.cannon_listener(super::salt_cannon::DEATH) {
+                if self.units[victim].is_salt_cannon() {
+                    self.salt_removed(victim)?;
+                }
+                continue;
+            }
             if let Rule::IndomDeath { seats } = &hook.rule {
                 if hook.once || hook.owner.is_some() {
                     return Err("invalid indomitable death listener".into());
@@ -126,6 +150,7 @@ impl Field {
                     }
                     match ability["death"]["$callback"].as_str() {
                         Some(super::effects::DEATH_BOOM) => self.death_blast(victim, observe)?,
+                        Some(super::enemy_zones::POLLUTED_DEATH) => self.begin_pollution(victim)?,
                         Some(super::splits::DEATH) => self.on_split_death(victim)?,
                         Some(super::reborn::REPLACE) => self.schedule_replacement(victim)?,
                         Some(super::reborn::DEATH) => self.sync_reborn_blocker(victim, None)?,
@@ -299,14 +324,14 @@ impl Field {
             tile: [r, c],
             position: pos,
             terrain_mem: json!({}).into(),
-            action: Some(Action::summon(pos, damage.into(),pursuit)),
-            extras: Some(json!({
-              "immune":def["immune"],"defTags":def["tags"],"enemyProfile":null,"removedReason":null,"cachedStats":null,"combat":null,
-              "dmg":0,"kills":0,"attacks":0,"elem":{"burn":0,"neural":0,"necrosis":0,"apoptosis":0,"anger":0,"erosion":0},
-              "burstPending":null,"trait":{},"memory":if pursuit{json!({"lethaniaPursuit":true})}else{json!({})},"ownerUnit":owner,"countdown":null,
-              "deathAt":null,"dir":dir,"redist":null,"noInspire":false,"terrainImmune":false,
-              "snow":null,"snowS2":null,"rangeExtend":null,"baseExtend":null,"respawnAt":null,"rateSent":null,
-              "rateDirty":false,"cachedInterval":null,"lastAttack":null,"hadEnemies":null,"emptyInit":null}).into()),
+            action: Some(Action::summon(pos, damage.into(), pursuit)),
+            extras: Some(ally_extras(
+                dir,
+                &def["immune"],
+                &def["tags"],
+                owner,
+                pursuit,
+            )),
             ..Unit::default()
         };
         self.units.push(u);
@@ -355,17 +380,20 @@ impl Field {
             dmg_type: Some(damage.to_owned()),
             ..Default::default()
         });
+        u.skill = Some(Self::inert_skill(id, skill)?);
+        Ok(())
+    }
+
+    pub(super) fn inert_skill(id: u32, skill: &Value) -> Result<super::SkillState> {
         let never = json!({"$number":"-Infinity"});
-        u.skill = Some(serde_json::from_value(
+        serde_json::from_value(
             json!({"id":skill["id"].as_str().unwrap_or("skill"),"kind":"instant","spType":skill["spType"].as_str().unwrap_or("time"),"rule":"DEFAULT","noSkill":true,
             "active":false,"pending":false,"sp":0,"charges":0,"maxCharges":1,"baseSpCost":0,"_spCostMul":1,
             "timeLeft":0,"duration":0,"ammoLeft":0,"ammoMax":0,"opReadyAt":never,"nextCastAt":never,"manual":skill["skillType"].as_str().unwrap_or("MANUAL").eq_ignore_ascii_case("manual"),
             "triggerAllies":false,"healSkill":false,"triggerRanges":[],"bb":{},"_trigKeys":null,"_trigSet":null,
             "activations":0,"lastStart":never,"ammo":0,"initSp":0,"triggerEnemies":false,"triggerHpAtMost":1,
             "triggerGrid":null,"attackTriggerRanges":{"$set":[]},"_buffKey":format!("skill:{id}"),
-            "hasAttack":false,"onHit":null,"onAttack":null,"onTick":null})).map_err(|e|format!("invalid summon skill: {e}"))?,
-        );
-        Ok(())
+            "hasAttack":false,"onHit":null,"onAttack":null,"onTick":null})).map_err(|e|format!("invalid inert skill: {e}"))
     }
 
     fn spawn_pursuer(
