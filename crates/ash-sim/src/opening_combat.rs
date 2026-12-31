@@ -303,7 +303,7 @@ fn band_progress(rules: &RoundRules, ps: &Value, max_level: u8, round: i64) -> O
         );
     }
     if let Some(p) = buff(effects, "n_round_refresh_cnt_gain_coin") {
-        return if number(p, "round") == round {
+        return if super::purchase::refresh_income_round(p, round) {
             progress(
                 "refresh-income",
                 number(stats, "refreshes"),

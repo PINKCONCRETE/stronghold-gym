@@ -53,6 +53,9 @@ function stageRules(id,rec){
 }
 const grant=data.bonds.deputShip?.buffs?.find(b=>b.key==='bond_activated_add_layer')?.bb;
 const deputLayers=grant?[grant.layer,grant.more_layer??grant.layer]:null;
+const skillfulRefresh=data.bonds.skillfulShip?.buffs?.find(b=>b.key==='bond_layer_refresh_shop_award_equip');
+const awardLayer={...skillfulRefresh?.bb,...skillfulRefresh?.bbStr}.layer;
+const skillfulRefreshThreshold=Number.isFinite(awardLayer)?awardLayer:null;
 const bondFacts=gd0.bondIds.map(id=>{
   const b=gd0.bond(id);
   return {id,core:!!b.isCore,faction:!!b.isFaction,thresholds:b.thresholds??[],noStack:!!b.noStack,deck:b.countMode==='BOARD_AND_DECK',
@@ -72,6 +75,14 @@ const bandOpening=Object.fromEntries(Object.entries(data.bands).map(([id,b])=>{
 const skills=Object.fromEntries(Object.entries(data.bands).flatMap(([id,b])=>(b.skills??[]).map(s=>[s.effectId,
   {cost:s.cost,next:s.next??null,unlock:s.unlockType??null,params:s.unlockParam??[],effects:stageRules(id,s)} ])));
 const prices=[];
+// Keep the same order as the rules table. Weighted and tier pools use
+// different selection semantics and must not fall back to a uniform draw.
+function uniformGarrisonItems(g) {
+  if(g.effectKey!=='SERVER_POOL_EQUIP') return;
+  const p=data.choices?.pools?.[g.bbStr?.pool];
+  if(p?.kind!=='equip'||!Array.isArray(p.items)||p.weighted?.length||p.goldenWeights?.length||p.also?.length)return;
+  return [...new Set(p.items.filter(id=>gd0.item(id)))];
+}
 function equipRule(item) {
   if(item.itemType!=='EQUIP'||item.canFuse||item.canGiveBond||item.isGolden)return;
   const buffs=item.buffs??[];
@@ -97,7 +108,7 @@ const cardStats=Object.fromEntries(Object.entries({...data.chess,...data.items})
   const loadout=isChess?{...resolveLoadout({},c,id=>gd0.chess(id)),potential:cv?.potential??null,cultivate:cv?.cultivate??null}:null;
   const worn=isChess?loadoutRecord(c,loadout):c;
   const garrisons=(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(x=>x&&(['onGain','onPrice','onRefresh','onRoundStart','onPrepStart','onPrepEnd','onBattleResult','onSold','onMerge'].includes(eventFor(x))||hasShowTag(x.descRaw||x.desc))).map(g=>({
-    id:g.garrisonId,tag:hasShowTag(g.descRaw||g.desc),event:eventFor(g),key:g.effectKey,bb:g.bb??{},str:g.bbStr??{},requireActive:requireActiveOf(g),
+    id:g.garrisonId,uniformItems:uniformGarrisonItems(g),tag:hasShowTag(g.descRaw||g.desc),event:eventFor(g),key:g.effectKey,bb:g.bb??{},str:g.bbStr??{},requireActive:requireActiveOf(g),
     covered:(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(other=>other!==g&&other?.effectType==='SERVER_ADD_MULTIPLE_BOND'&&other.eventType===g.eventType&&other.desc===g.desc).flatMap(other=>(other.bbStr?.bond??'').split(',').map(x=>x.trim()))}));
   const traitEvents=Object.values(data.garrisons).filter(g=>g.operatorTrait?.charId===c.charId&&g.operatorTrait&&g.operatorTrait.elite===!!c.isGolden).flatMap(g=>(g.operatorTrait.spec.meta?.on??[]).map(v=>v.when));
   return [id,{tier:c.tier??1,prof:c.profession??'',pos:c.position??'',fly:!!c.canHitFly,
@@ -152,4 +163,4 @@ for(const fmt of ['alliance','solo_rapid','solo_standard']){
   }
 }
 writeFileSync(process.argv[2]??'crates/ash-sim/src/opening_catalog.json',JSON.stringify({revision:rev,catalogs,modes,aliases,stageFacts,bondFacts,bandFacts,
-  roundRules:{bandOpening,skills,prices,entries:data.factions.entries,cardStats,enemyStats,deputLayers}})+'\n');
+  roundRules:{bandOpening,skills,prices,entries:data.factions.entries,cardStats,enemyStats,deputLayers,skillfulRefreshThreshold}})+'\n');

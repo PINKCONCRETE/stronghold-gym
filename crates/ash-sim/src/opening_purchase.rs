@@ -8,6 +8,64 @@ pub(super) fn num(obj: &Value, key: &str) -> i64 {
 pub(super) fn increment(obj: &mut Value, key: &str, by: i64) {
     obj[key] = json!(num(obj, key) + by);
 }
+pub(super) fn refresh_income_round(p: &Value, round: i64) -> bool {
+    let period = num(p, "round");
+    period > 0 && round % period == 0
+}
+fn eligible_refresh(p: &Value, round: i64, count: i64) -> bool {
+    refresh_income_round(p, round) && count <= num(p, "refresh_count")
+}
+fn grant_uniform_item(
+    choices: &Value,
+    seat: usize,
+    player: &mut Value,
+    live: &RoundOpening,
+    prices: &Prices,
+    meta: &mut Rng,
+    next_uid: &mut u32,
+) -> Result<(), String> {
+    let choices = choices
+        .as_array()
+        .ok_or("unsupported equipment draw pool")?;
+    let mut available = Vec::new();
+    for option in choices {
+        let id = option.as_str().ok_or("invalid equipment draw")?;
+        let item = prices.items.get(id).ok_or("equipment outside shop pool")?;
+        let held = live
+            .seats
+            .iter()
+            .enumerate()
+            .map(|(i, original)| {
+                let current = if seat == i { &*player } else { original };
+                held_items(current)
+                    .filter(|piece| piece["id"] == id)
+                    .count() as i64
+            })
+            .sum::<i64>();
+        if item.cap.is_none_or(|cap| held < cap) {
+            available.push(id);
+        }
+    }
+    if available.is_empty() {
+        return Ok(());
+    }
+    let id = available[meta.int(available.len())];
+    let rules = &OpeningBook::pinned()?.rules.round_rules;
+    if rules.card_stats[id]["equip"].is_null() || held_items(player).any(|p| p["id"] == id) {
+        return Err(format!(
+            "equipment draw requires an effect or merge for {id}"
+        ));
+    }
+    let slot = player["temp"]
+        .as_array()
+        .and_then(|items| items.iter().rposition(Value::is_null))
+        .ok_or("equipment draw requires overflow")?;
+    *next_uid += 1;
+    player["temp"][slot] = json!({"uid":*next_uid,"kind":"item","id":id,"poolCopies":0,
+        "boughtRound":live.round,"meta":{}});
+    Ok(())
+}
+
 fn has_bond(card: &Value, b: &Value) -> bool {
     card["bonds"].as_array().is_some_and(|v| v.contains(b))
 }
@@ -107,9 +165,15 @@ impl MatchOpening {
         if let Some((hook, _)) = rules.effects(&ps).refresh.first() {
             return Err(format!("manual refresh band callback {hook}"));
         }
-        if ["miraShip", "skillfulShip"]
-            .iter()
-            .any(|id| ps["bonds"][*id]["active"] == true)
+        // The skillful hook is gated by an optional item award on the first
+        // manual refresh. Without that buff the referee uses an infinite threshold.
+        let skillful = &ps["bonds"]["skillfulShip"];
+        if ps["bonds"]["miraShip"]["active"] == true
+            || (skillful["active"] == true
+                && num(&ps["round"], "refreshes") == 0
+                && rules
+                    .skillful_refresh_threshold
+                    .is_some_and(|threshold| num(skillful, "layers") >= threshold))
         {
             return Err("manual refresh bond callback".into());
         }
@@ -159,6 +223,15 @@ impl MatchOpening {
         ps["shop"]["slots"] = row["slots"].clone();
         ps["shop"]["layout"] = row["layout"].clone();
         increment(&mut ps["shop"], "refreshSeq", 1);
+        // commandPassive.onRefresh sees the incremented counter on both free
+        // and paid rolls. The refund cannot finance a roll retroactively.
+        for (key, p) in &rules.effects(&ps).buffs {
+            if key == "n_round_refresh_cnt_gain_coin"
+                && eligible_refresh(p, i64::from(live.round), num(&ps["round"], "refreshes"))
+            {
+                inventory::gain_funds(&mut ps, num(p, "coin"));
+            }
+        }
         rules.check_post_move_command(&ps, live.round)?;
         increment(&mut ps, "prepSteps", 1);
         let wire = self.commit_prep_seat(seat, ps)?;
@@ -253,7 +326,7 @@ impl MatchOpening {
             .as_array()
             .is_some_and(|v| v.iter().any(|e| e == "gain" || e == "buy"))
         {
-            return Err(format!("R1 operator trait gain/buy {id}"));
+            return Err(format!("R{round} operator trait gain/buy {id}"));
         }
         let stock = if chess {
             Some(
@@ -285,7 +358,8 @@ impl MatchOpening {
                 "prepSteps",
             ],
         );
-        let next_uid = self.uid_seq + 1 + u32::from(promote);
+        let mut next_uid = self.uid_seq + 1 + u32::from(promote);
+        let mut meta = self.rng["meta"];
         if reward {
             ps["offers"]
                 .as_array_mut()
@@ -356,6 +430,46 @@ impl MatchOpening {
                 let mut count = num(bb, "count");
                 match key {
                     "SERVER_ADD_BOND" => {}
+                    "SERVER_ADD_BOND_METHOD" if g["str"]["add_method"] == "shoplv" => {
+                        count = (num(&ps["shop"], "level") * bb["multi"].as_i64().unwrap_or(1))
+                            .min(bb["max"].as_i64().unwrap_or(i64::MAX));
+                    }
+                    "SERVER_ADD_BOND_CHESS_ALL" => {
+                        // A fresh purchase has the base card's own bonds. An
+                        // equipped promotion may have inherited conversions.
+                        if promote && held_items(&ps).next().is_some() {
+                            return Err("promotion requires live item bonds".into());
+                        }
+                        if !ps["bonds"].is_object() {
+                            book.rules
+                                .features
+                                .board_bonds(&mut ps, rules, &self.config.off)?;
+                        }
+                        for bond in card["bonds"].as_array().into_iter().flatten() {
+                            combat::add_layers(
+                                &mut ps,
+                                book,
+                                bond.as_str().ok_or("invalid bond")?,
+                                count,
+                                g["requireActive"] == true,
+                            )?;
+                        }
+                        continue;
+                    }
+                    "SERVER_POOL_EQUIP" => {
+                        for _ in 0..bb["count"].as_i64().unwrap_or(1).clamp(0, 10) {
+                            grant_uniform_item(
+                                &g["uniformItems"],
+                                seat,
+                                &mut ps,
+                                st,
+                                &rules.prices[self.config.round_one.price_book],
+                                &mut meta,
+                                &mut next_uid,
+                            )?;
+                        }
+                        continue;
+                    }
                     "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
                         let counter = format!(
                             "garrison:upgrade:{}:{key}",
@@ -371,7 +485,7 @@ impl MatchOpening {
                             continue;
                         }
                     }
-                    _ => return Err(format!("R1 unimplemented onGain garrison {key}")),
+                    _ => return Err(format!("R{round} unimplemented onGain garrison {key}")),
                 }
                 if g["str"]["conditionkey"] == "character_same_row" && num(bb, "check_count") > 0 {
                     continue;
@@ -464,6 +578,10 @@ impl MatchOpening {
                 .insert("shop", result.rng);
         } else if let Some(index) = stock {
             self.pool.take(index, 1, true);
+        }
+        if self.rng["meta"].state() != meta.state() {
+            self.rng.insert("meta", meta);
+            self.prep_live.as_mut().unwrap().rng.insert("meta", meta);
         }
         self.uid_seq = next_uid;
         Ok(wire)

@@ -155,6 +155,7 @@ pub(super) struct RoundRules {
     pub(super) card_stats: BTreeMap<String, Value>,
     pub(super) enemy_stats: BTreeMap<String, Value>,
     pub(super) deput_layers: Option<[i64; 2]>,
+    pub(super) skillful_refresh_threshold: Option<i64>,
     prices: Vec<Prices>,
     band_opening: BTreeMap<String, Band>,
     skills: BTreeMap<String, Command>,
