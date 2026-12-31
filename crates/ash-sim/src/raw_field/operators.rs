@@ -10,6 +10,7 @@ pub(super) struct Roster {
     pub ids: Vec<usize>,
     pub pieces: Map<String, Value>,
     pub buff_seq: usize,
+    abyssal: Vec<usize>,
     callbacks: Vec<(String, Value)>,
     pub timers: Vec<Value>,
 }
@@ -31,7 +32,7 @@ fn skill_state(id: usize, spec: &Value) -> Value {
         "onHit":spec["onHit"],"onAttack":null,"onTick":spec["onTick"],
         "endRules":{"onEnd":spec["onEnd"],"baseProfile":spec["profile"],"changesRange":spec["changesRange"]==true,"grid":spec["grid"],"extraKeys":[]},
         "startRules":{"onStart":spec["onStart"],"params":spec["params"],"mods":spec["mods"],"flags":spec["flags"],"targeting":targeting},
-        "skillAnimUntil":null,"activateOnDeploy":false
+        "skillAnimUntil":null,"activateOnDeploy":spec["activateOnDeploy"]==true
     });
     // The format-5 exporter omits a targeting-only DEFAULT cast's window.
     if !window.is_null() && (spec["hasAttack"] == true || skill["trigger"]["rule"] != "DEFAULT") {
@@ -57,6 +58,13 @@ impl Roster {
         self.callbacks.push((event.into(), h));
     }
     pub(super) fn take_registrations(&mut self, domain: Value) -> Value {
+        // Resolve the aura after the last holder has been registered. A
+        // later seat or a duplicate can be a recipient at any deployment.
+        for t in &mut self.timers {
+            if t["rule"]["kind"] == "abyssal_aura" {
+                t["members"] = json!(self.abyssal);
+            }
+        }
         let mut result = json!({});
         for (event, h) in self.callbacks.drain(..) {
             if result[&event].is_null() {
@@ -111,6 +119,13 @@ impl Roster {
                 rule["key"] = json!(format!("{prefix}{id}"));
             }
             match instruction["op"].as_str() {
+                Some("observe_injury")=>{
+                    self.buff_seq+=1;
+                    let mut b=stat_talent(instruction["key"].as_str().ok_or("missing observer name")?,Value::Null,self.buff_seq);
+                    b["details"]["tags"]=json!([]);
+                    b["details"]["observeInjury"]=json!({"$callback":instruction["callback"]});
+                    buffs.push(b);
+                }
                 Some("stat") => {
                     self.buff_seq += 1;
                     buffs.push(stat_talent(instruction["key"].as_str().ok_or("invalid talent buff key")?,
@@ -299,6 +314,7 @@ impl Roster {
             "melee":profile["melee"]==true,"damage":profile["dmgType"],"anim":null,"attackMoves":false,"canTarget":null,
             "blockFree":false,"speedFloor":0,"fearMove":false,"origin":[col,row]});
         let trait_state = match definition["builder"].as_str() {
+            Some("chess_char_3_11_a") => json!({"ammo":profile["ammoMax"],"reloadAcc":0}),
             Some("chess_char_1_17_a") => json!({"stored":0}),
             Some("chess_char_3_20_a") => self.funnel(id, spec, true),
             Some("char_328_cammou") => self.funnel(id, spec, false),
@@ -320,6 +336,21 @@ impl Roster {
                 .into()
         };
         self.run_program(id, spec, &mut buffs)?;
+        // The versioned hunter group includes Andreana. Faction and active
+        // bond are both broader than the group selected by the talent.
+        if matches!(
+            body["charId"].as_str(),
+            Some(
+                "char_143_ghost"
+                    | "char_263_skadi"
+                    | "char_474_glady"
+                    | "char_4145_ulpia"
+                    | "char_1023_ghost2"
+                    | "char_218_cuttle"
+            )
+        ) {
+            self.abyssal.push(id);
+        }
         let mut snow = spec["snowConfig"].clone();
         if snow.is_object() {
             for (k, v) in [
@@ -343,7 +374,7 @@ impl Roster {
         if spec["skill"]["id"] == "skchr_wildmn_2" {
             extras["wildManeDeploys"] = json!(0);
         }
-        let unit = json!({"id":id,"kind":"op","side":"ally","defId":key,"owner":owner,"alive":false,"action":action,
+        let mut unit = json!({"id":id,"kind":"op","side":"ally","defId":key,"owner":owner,"alive":false,"action":action,
             "skill":skill,"deployment":{"home":[row,col],"body":null,"downAtHome":false,"profession":body["profession"],
             "persist":{"redeployMul":1,"freeRedeploys":0},"aggro":0,"uid":uid},"extras":extras,"route":null,"spawnSeq":0,"deploySeq":0,
             "spawnMeta":null,"terrainMem":{},"deployed":false,"removed":false,"hidden":false,"deployedAt":null,"nation":body["nation"],
@@ -353,6 +384,12 @@ impl Roster {
             "active":false,"overrides":{}},"hasBodyRect":false,"practice":false,"enemyAbility":null,"leader":false,"taken":0,"lastHit":null,
             "skillActive":false,"chargeTimes":motes,"base":base,"cultivation":cultivation,"hp":base["maxHp"],"dirty":true,"cachedMax":null,
             "bossPool":false,"heal":0,"customHealThrough":false,"regenAcc":null,"buffs":buffs});
+        if let Some(delta) = spec["deploymentCostDelta"].as_f64() {
+            let cost = base["cost"]
+                .as_f64()
+                .ok_or("missing base deployment cost")?;
+            unit["base"]["cost"] = json!((cost + delta).max(0.));
+        }
         let mut visual = json!({"id":id,"kind":"op","side":"ally","ownerId":owner,"defId":key,"name":body["name"],
             "tier":body["tier"],"golden":body["golden"],"spine":body["spine"],"avatar":body["avatar"],
             "facing":if dir=="LEFT"{-1}else{1},"dir":dir,"skillIndex":spec["skill"]["index"]});

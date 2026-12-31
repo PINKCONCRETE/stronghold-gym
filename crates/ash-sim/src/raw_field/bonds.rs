@@ -74,6 +74,21 @@ impl FieldCatalog {
             .ok_or_else(|| format!("missing addon bond parameters for {id}"))
     }
 
+    pub(crate) fn precision_mods(&self, layers: f64, wide: bool) -> Result<Value> {
+        let bb = self.addon_params("preciShip")?;
+        let value = |k: &str| {
+            bb[k]
+                .as_f64()
+                .ok_or_else(|| format!("missing precision parameter {k}"))
+        };
+        let mut mods = json!({"atkPct":value("base_atk")?+value("atk_per_stack")?*layers});
+        if wide {
+            mods["defIgnorePct"] = json!(value("power_def_penetrate")?);
+            mods["resIgnorePct"] = json!(value("power_magic_resist_penetrate")?);
+        }
+        Ok(mods)
+    }
+
     // Combat receives layers after prep-end grants. Both initial installation
     // and deferred layer refreshes must use the same formula, exactly once.
     pub(crate) fn team_passive(&self, id: &str, layers: f64) -> Result<Value> {
@@ -160,6 +175,27 @@ impl FieldCatalog {
         let mut readers = Vec::new();
         let mut layer_keys = Vec::new();
         for p in players {
+            if tier(p, "docShip") > 0 {
+                let def = &self.bonds["docShip"];
+                if reached(p, "docShip", def) || tier(p, "docShip") > 1 {
+                    return Err("unsupported powered docShip shelter".into());
+                }
+                let ids: Vec<_> = members(roster, p, "docShip", false)
+                    .into_iter()
+                    .map(|i| roster.units[i]["id"].clone())
+                    .collect();
+                if !ids.is_empty() {
+                    let bb = &def["params"];
+                    for (interval, element, base, per) in [
+                        (0.25, false, "heal_base", "heal_per_stack"),
+                        (1., true, "ep_heal_base", "ep_heal_per_stack"),
+                    ] {
+                        roster.timers.push(json!({"seq":roster.timers.len()+1,"owner":null,"members":ids,
+                            "interval":interval,"due":interval,"count":0,"cancelled":false,
+                            "rule":{"kind":"doc_recovery","pid":p["playerId"],"base":bb[base],"per":bb[per],"element":element}}));
+                    }
+                }
+            }
             let id = "lethaniaShip";
             if tier(p, id) == 0 {
                 continue;
@@ -235,9 +271,47 @@ impl FieldCatalog {
         let mut player_layers = Vec::new();
         let mut indom = Vec::new();
         let mut swift = serde_json::Map::new();
+        let mut arcane = serde_json::Map::new();
         let mut aura = false;
         for p in players {
             let pid = p["playerId"].as_str().ok_or("missing player ID")?;
+            if tier(p, "arcaneShip") > 0 {
+                let def = &self.bonds["arcaneShip"];
+                let bb = &def["params"];
+                if reached(p, "arcaneShip", def)
+                    || tier(p, "arcaneShip") > 1
+                    || !bb["atk_base"].is_number()
+                    || !bb["atk_per_stack"].is_number()
+                    || !bb["base_damage_scale"].is_null()
+                {
+                    return Err("unsupported powered arcaneShip reveal or resistance rules".into());
+                }
+                let ids: Vec<_> = members(roster, p, "arcaneShip", false)
+                    .into_iter()
+                    .map(|i| &roster.units[i]["id"])
+                    .collect();
+                arcane.insert(pid.to_owned(), json!({"tier":1,"members":ids,"bb":bb}));
+                player_layers.push(format!("{pid}|arcaneShip"));
+            }
+            if tier(p, "preciShip") > 0 {
+                let wide = tier(p, "preciShip") >= 2;
+                let mods = self
+                    .precision_mods(number(&p["bonds"]["preciShip"], "layers", 0.).max(0.), wide)?;
+                let own = members(roster, p, "preciShip", false);
+                for i in 0..roster.units.len() {
+                    let u = &roster.units[i];
+                    if u["owner"] != pid || u["kind"] != "op" {
+                        continue;
+                    }
+                    let ranged = self.operators
+                        [u["defId"].as_str().ok_or("missing precision operator")?]["ground"]
+                        == false;
+                    if own.contains(&i) || (wide && ranged) {
+                        passive(roster, i, "bond:preciShip", mods.clone());
+                    }
+                }
+                player_layers.push(format!("{pid}|preciShip"));
+            }
             if tier(p, "swiftShip") > 0 {
                 let ids: Vec<_> = members(roster, p, "swiftShip", false)
                     .into_iter()
@@ -283,6 +357,43 @@ impl FieldCatalog {
                     "base":number(bb,"base_prob",0.),"per":number(bb,"prob_per_stack",0.),"sp":number(bb,"sp",0.),
                     "temporary":number(&p["tempLayers"],"indomShip",0.)}));
                 player_layers.push(format!("{pid}|indomShip"));
+            }
+            // Static 协防 applies once, including in ordinary fields. The
+            // reduction covers every operator of this player. Only members
+            // receive the extra outgoing damage in the pinned regulation.
+            if tier(p, "emptyShip") > 0 {
+                let def = &self.bonds["emptyShip"];
+                let bb = &def["params"];
+                let taken = (1. - number(bb, "damage_resistance", 0.)).max(0.);
+                let own = members(roster, p, "emptyShip", def["core"] == true);
+                for i in 0..roster.units.len() {
+                    let u = &roster.units[i];
+                    if u["owner"] != pid || u["kind"] != "op" {
+                        continue;
+                    }
+                    passive(
+                        roster,
+                        i,
+                        "bond:emptyShip",
+                        json!({"physTakenMul":taken,"artsTakenMul":taken}),
+                    );
+                    if own.contains(&i) {
+                        let u = &roster.units[i];
+                        let elite = roster.pieces[&u["id"].to_string()]["visual"]["golden"] == true
+                            || u["defId"].as_str().is_some_and(|id| id.ends_with("_b"));
+                        let key = if elite {
+                            "damage_scale_extra"
+                        } else {
+                            "damage_scale_normal"
+                        };
+                        passive(
+                            roster,
+                            i,
+                            "bond:emptyShip:dmg",
+                            json!({"dmgDealtMul":number(bb,key,1.)}),
+                        );
+                    }
+                }
             }
             if tier(p, "soloShip") > 0 {
                 solo = true;
@@ -336,6 +447,14 @@ impl FieldCatalog {
             }
             roster.timers.push(json!({"seq":roster.timers.len()+1,"owner":null,"members":null,
                 "interval":skillful::INTERVAL,"due":skillful::INTERVAL,"count":0,"cancelled":false,"rule":poll}));
+        }
+        if !arcane.is_empty() {
+            global(
+                hooks,
+                "damaged",
+                0,
+                json!({"kind":"after_hit","effect":{"name":"bond_damage","players":arcane}}),
+            );
         }
         if !swift.is_empty() {
             global(

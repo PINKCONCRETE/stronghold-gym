@@ -42,9 +42,14 @@ impl Field {
     ) -> Result<()> {
         let u = &self.units[i];
         let tg = &sk["startRules"]["window"]["targeting"];
+        let gospel = sk["id"] == super::map_medics::GOSPEL
+            && sk["rule"] == "ACTIVE_RANGE"
+            && sk["healSkill"] == true
+            && sk["triggerEnemies"] == false
+            && sk["onHit"] == super::map_medics::EXTRA;
         if !tg.is_object()
             || !sk["triggerGrid"].is_array()
-            || sk["healSkill"] == true
+            || (sk["healSkill"] == true && !gospel)
             || sk["triggerAllies"] == true
         {
             return Err(format!("unsupported ACTIVE_RANGE predicate {}", sk["id"]));
@@ -61,6 +66,12 @@ impl Field {
             grid_keys(u, grid, extend as i32)
         })?;
         let keys = sk.range_keys();
+        if gospel {
+            if self.has_injured_ally(i, keys)? {
+                self.start_duration(i, sk, observe)?;
+            }
+            return Ok(());
+        }
         let custom_spec;
         let spec = if custom {
             custom_spec = json!({"canHitFly":true});
@@ -133,6 +144,8 @@ impl Field {
                                     | super::varkis::HIT
                                     | super::tier_one::MOUSSE_HIT
                                     | super::tier_one::FROSTLEAF_HIT
+                                    | super::skywalker::HIT
+                                    | super::tier_one::AOSTA_HIT
                             )
                         ) =>
                     {
@@ -153,6 +166,7 @@ impl Field {
                         k.as_str()
                     }
                     "healScale" | "projectile" if sk["id"] == "skchr_quercu_2" => k.as_str(),
+                    "healScale" if sk["id"] == "skchr_papyrs_1" => "healScale",
                     "dmgMul"
                         if sk["id"] == "skchr_whitew_2"
                             && v["$callback"] == super::tier_one::LAPPLAND_DAMAGE =>
@@ -161,6 +175,7 @@ impl Field {
                     }
                     "splashRadius" if sk["id"] == "skchr_meteo_1" => "splashRadius",
                     "hits" if sk["id"] == "skchr_swllow_2" => "hits",
+                    "chain" if sk["id"] == "skchr_halo_1" => "chain",
                     "canHitFly" | "groundOnly" | "hitAllBlocked" | "maxTargets" | "priority"
                     | "strictAttackRange" | "attackRangeRadius" | "rangeTiles" => {
                         let target = std::sync::Arc::make_mut(&mut u.act_mut().target_spec);

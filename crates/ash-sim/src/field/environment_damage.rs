@@ -8,7 +8,9 @@ use serde_json::json;
 
 #[derive(Clone, Copy)]
 enum Periodic {
-    Arts,
+    Arts {
+        credit: Option<usize>,
+    },
     Burn {
         credit: usize,
     },
@@ -21,7 +23,17 @@ enum Periodic {
 
 impl Field {
     pub(super) fn periodic_enemy_arts(&mut self, j: usize, raw: f64) -> Result<()> {
-        self.periodic_damage(j, raw, Periodic::Arts)
+        self.periodic_damage(j, raw, Periodic::Arts { credit: None })
+    }
+
+    pub(super) fn credited_arts(&mut self, j: usize, raw: f64, credit: usize) -> Result<()> {
+        self.periodic_damage(
+            j,
+            raw,
+            Periodic::Arts {
+                credit: Some(credit),
+            },
+        )
     }
 
     pub(super) fn periodic_enemy_anger(&mut self, j: usize, raw: f64, credit: usize) -> Result<()> {
@@ -72,9 +84,30 @@ impl Field {
         if (!ally && t.side != "enemy") || t.practice {
             return Err("unsupported periodic damage recipient".into());
         }
+        // Source-free BUFF damage still emits hit. Re-evaluate any active
+        // ground coverage, including after movement within the same tick.
+        let mut wards = Vec::new();
+        let mut ward_mul = 1.;
+        for n in 0..self.hooks.get("hit").map_or(0, Vec::len) {
+            if let Rule::AlchemyCoverage(zone) = self.hooks["hit"][n].rule {
+                self.sync_alchemy(zone)?;
+            }
+            let h = &self.hooks["hit"][n];
+            if let Rule::SaltWard(ward) = h.rule
+                && matches!(kind, Periodic::Burn { .. })
+                && self.ward_covers(h.owner, j)?
+            {
+                ward_mul *= ward.scale;
+                wards.push(ward);
+            }
+        }
+        let t = &mut self.units[j];
+        t.read_stats()?;
         let life = self.lifecycle.as_ref().unwrap();
         for h in self.hooks.get("hit").into_iter().flatten() {
             let inactive = match &h.rule {
+                Rule::AlchemyCoverage(_) if h.owner.is_none() => true,
+                Rule::SaltWard(_) if h.owner.is_some() => true,
                 // 摆渡人 requires an actual Minos attacker. Burst credit is not a source.
                 Rule::MinosPeak { .. } | Rule::WeaknessDamage { .. } => true,
                 Rule::Unknown { symbol }
@@ -82,9 +115,11 @@ impl Field {
                 {
                     true
                 }
-                Rule::GuardedHit { guard, .. } => match guard.as_str() {
+                Rule::GuardedHit { guard, effect } => match guard.as_str() {
                     "source" | "pack" | "pack_owner" => true,
-                    "target" => h.owner != Some(t.id),
+                    // Liesel boosts only attacks made by the registered caster.
+                    "liesel" => h.owner.is_some(),
+                    "target" => h.owner != Some(t.id) || effect["name"] == "blocked_source",
                     _ => false,
                 },
                 Rule::CombatGuard { guard } => match guard {
@@ -113,6 +148,15 @@ impl Field {
             "modifierApplied",
             "damageApplied",
         ] {
+            if name == "damageOutput"
+                && self.hooks.get(name).is_some_and(|hs| {
+                    hs.iter().all(|h| {
+                        !h.once && h.owner.is_some() && matches!(h.rule, Rule::MushaRecovery { .. })
+                    })
+                })
+            {
+                continue;
+            }
             if self.hooks.contains_key(name) {
                 return Err(format!("sourceless {name} registration"));
             }
@@ -135,20 +179,21 @@ impl Field {
                 raw * (stat("dmgTakenMul")? * stat("trueTakenMul")?),
                 None,
             ),
-            Periodic::Arts | Periodic::Burn { .. } => {
+            Periodic::Arts { .. } | Periodic::Burn { .. } => {
                 let input = raw + stat("artsAttackAddition")?;
-                let base =
-                    (input * (1.0 - stat("res")?.clamp(0.0, 100.0) / 100.0)).max(input * 0.05);
+                let base = (input * (1.0 - stat("res")?.clamp(0.0, 100.0) / 100.0))
+                    .max(input * 0.05)
+                    * ward_mul;
                 (
                     "arts",
                     "artsTakenMul",
                     "arts",
                     base,
                     base * (stat("dmgTakenMul")? * stat("artsTakenMul")?),
-                    if let Periodic::Burn { credit } = kind {
-                        Some(credit)
-                    } else {
-                        None
+                    match kind {
+                        Periodic::Burn { credit } => Some(credit),
+                        Periodic::Arts { credit } => credit,
+                        _ => unreachable!(),
                     },
                 )
             }
@@ -268,6 +313,11 @@ impl Field {
                 }
                 | Rule::PianistStacks { .. }
                 | Rule::DamagedCold { .. } => {}
+                Rule::GloveReset { seq } => {
+                    if h.owner == Some(id) && dealt > 0. {
+                        self.reset_glove(j, *seq, true)?;
+                    }
+                }
                 Rule::AfterHit { effect } => match effect["name"].as_str() {
                     Some("yan_rider" | "kaz_rider" | "defibrillate") => {}
                     Some("arcane_res") if ally => {}
@@ -281,6 +331,9 @@ impl Field {
                 Rule::Unknown { symbol } if symbol == super::injury_runtime::TRACK_HIT => {}
                 other => return Err(format!("sourceless damaged[{n}]: {other:?}")),
             }
+        }
+        if !wards.is_empty() {
+            self.defer_injury(None, j, amount, &wards)?;
         }
         // Both the terrain tick and burst HP damage can charge a hurt skill.
         if ally {

@@ -456,8 +456,19 @@ impl Field {
                 let &j = self.index.get(id).ok_or("invalid blocking reference")?;
                 used += self.units[j].spawn_meta.block_weight();
             }
-            if used > cap {
-                return Err("release excess block capacity".into());
+            // Capacity can drop while a duration skill expires. The last
+            // enemy blocked is released first, consuming its actual weight.
+            let blocker = self.units[i].id;
+            while used > cap {
+                let Some(id) = self.units[i].act_mut().blocking.pop() else {
+                    break;
+                };
+                let j = self.lookup(id)?;
+                used -= self.units[j].spawn_meta.block_weight();
+                if self.units[j].act().blocked_by == Some(blocker) {
+                    self.units[j].act_mut().blocked_by = None;
+                    self.stealth_after_release(j)?;
+                }
             }
         }
         let u = &self.units[i];

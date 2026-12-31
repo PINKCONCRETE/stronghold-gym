@@ -88,6 +88,26 @@ impl Field {
         Ok(())
     }
 
+    fn instant_operator_cast(&self, i: usize, sk: &SkillState) -> bool {
+        self.has_operator_captures(i)
+            && (sk["kind"] == "instant"
+                || (sk["kind"] == "charges"
+                    && match sk["id"].as_str() {
+                        Some("skchr_chnut_1") => {
+                            sk["hasAttack"] == false
+                                && sk["startRules"]["onStart"] == super::tier_one::CHESTNUT_START
+                        }
+                        Some("skchr_papyrs_1") => {
+                            sk["hasAttack"] == true && sk["healSkill"] == true
+                        }
+                        Some("skchr_greyy2_2") => {
+                            sk["hasAttack"] == false
+                                && sk["startRules"]["onStart"] == super::bombarder::START
+                        }
+                        _ => false,
+                    }))
+    }
+
     pub(super) fn activate_before_attack(
         &mut self,
         i: usize,
@@ -96,13 +116,16 @@ impl Field {
         let u = &self.units[i];
         let mut sk = u.skill.clone().ok_or("missing skill state")?;
         let rules = sk.get("startRules").cloned().ok_or("missing cast rules")?;
-        if sk["id"] == "skchr_acrbot_1" {
-            return Err("Acrbot S1 cleanse, status immunity and friendly attacks".into());
-        }
         let volley = rules["onStart"] == super::hunter::START
             && matches!(sk["kind"].as_str(), Some("charges" | "instant"));
-        let attack_window = self.has_operator_captures(i);
-        let instant = sk["kind"] == "instant" && attack_window;
+        // S2 only changes the melee target count. Its declarative window
+        // contains no attack callback or other captures to bind.
+        let attack_window = self.has_operator_captures(i)
+            || (sk["id"] == "skchr_astesi_2"
+                && sk["kind"] == "duration"
+                && rules["window"]["attack"] == json!({"hitAllBlocked":true})
+                && rules["window"]["targeting"]["$undefined"] == true);
+        let instant = self.instant_operator_cast(i, &sk);
         if sk["startRules"]["onStart"] == super::bombard::START && sk["kind"] == "ammo" {
             return self.begin_lock(i, &mut sk, observe);
         }
@@ -121,7 +144,13 @@ impl Field {
                 && !(attack_window
                     && matches!(
                         sk["id"].as_str(),
-                        Some("skchr_whitew_2" | "skchr_leto_2" | "skchr_pithst_1")
+                        Some(
+                            "skchr_whitew_2"
+                                | "skchr_leto_2"
+                                | "skchr_pithst_1"
+                                | "skchr_bluep_1"
+                                | "skchr_kaitou_2"
+                        )
                     )))
             || u.flag("silence")
             || (sk["manual"] == true
@@ -223,7 +252,7 @@ impl Field {
         let id = u.id;
         let rules = sk["startRules"].clone();
         let locks = sk["kind"] == "ammo" && rules["onStart"] == super::bombard::START;
-        let instant = sk["kind"] == "instant" && self.has_operator_captures(i);
+        let instant = self.instant_operator_cast(i, sk);
         if (!locks && !instant && sk["kind"] != "duration") || sk["active"] == true {
             return Err("unsupported cast window".into());
         }
@@ -271,13 +300,17 @@ impl Field {
             .active = true;
         let attack = &rules["window"]["attack"];
         if instant && sk["pending"] == true {
-            let attack = self
-                .operator_captures(i)?
-                .get("attack")
-                .ok_or("missing instant attack")?;
-            self.apply_window(i, sk, &json!({"attack":attack}))?;
-        } else if matches!(sk["id"].as_str(), Some("skchr_leto_2" | "skchr_pithst_1"))
-            && rules["targeting"] == true
+            let captures = self.operator_captures(i)?;
+            let attack = captures.get("attack").ok_or("missing instant attack")?;
+            self.apply_window(
+                i,
+                sk,
+                &json!({"attack":attack,"targeting":captures["targeting"]}),
+            )?;
+        } else if matches!(
+            sk["id"].as_str(),
+            Some("skchr_leto_2" | "skchr_pithst_1" | "skchr_kaitou_2")
+        ) && rules["targeting"] == true
         {
             let targeting = self
                 .operator_captures(i)?
@@ -291,6 +324,42 @@ impl Field {
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
+            Some(super::gravel::START) if sk["id"] == super::gravel::SKILL => {
+                self.gravel_shadow(i, sk)?;
+            }
+            Some(super::liesel::START) if sk["id"] == super::liesel::SKILL => {
+                self.cast_liesel(i, sk)?;
+            }
+            Some(super::rosesa::START) if sk["id"] == super::rosesa::SKILL => {
+                let [x, y] = self.units[i].position;
+                self.event(json!(["fx","saltWard",x,y,{"id":id}]));
+            }
+            Some(super::bubble::START) if sk["id"] == super::bubble::SKILL => {
+                self.start_counter(i)?;
+            }
+            Some(super::musha::START) if sk["id"] == super::musha::SKILL => {
+                self.utage_breach(i, sk)?;
+            }
+            Some(super::skywalker::START) if sk["id"] == super::skywalker::SKILL => {
+                self.release_blocked(i)?;
+                let [x, y] = self.units[i].position;
+                self.event(json!(["fx","takeoff",x,y,{"id":id}]));
+            }
+            Some(super::primcaster::START) if sk["id"] == "skchr_christ_2" => {
+                self.cast_spirit(i, sk)?;
+            }
+            Some(super::podego::START) if sk["id"] == "skchr_podego_2" => {
+                self.cast_spores(i, sk)?;
+            }
+            Some(super::tinman::START) if sk["id"] == super::tinman::SKILL => {
+                self.cast_alchemy(i, sk)?;
+            }
+            Some(super::bombarder::START) if sk["id"] == "skchr_greyy2_2" => {
+                self.cast_ball(i, sk)?;
+            }
+            Some(super::gifts::RAGE_START) if sk["id"] == super::gifts::RAGE => {
+                self.acrbot_cleanse(i)?;
+            }
             Some(super::indigo::START) if sk["id"] == "skchr_indigo_2" => {
                 self.units[i].extras.as_mut().unwrap()["memory"]["indigoAcc"] = json!(0);
             }
@@ -378,6 +447,40 @@ impl Field {
             }
             _ => return Err(format!("unmapped skill onStart {}", rules["onStart"])),
         }
+        self.dispatch_skill_start(i, sk, observe)?;
+        if instant && sk["pending"] != true {
+            self.end_skill_window(i, sk, false, observe)?;
+        }
+        Ok(())
+    }
+
+    fn grant_garrison_sp(&mut self, i: usize, payload: &Value) -> Result<()> {
+        let source = &self.units[i];
+        let mut keys = base_range(source, payload, 0)?;
+        keys.retain(|&k| k != source.tile[0] * 21 + source.tile[1]);
+        let amount = payload["sp"].as_f64().ok_or("missing skill garrison SP")?;
+        for n in 0..self.allies.len() {
+            let j = self.index[&self.allies[n]];
+            let target = &self.units[j];
+            if target.active()
+                && target.kind == "op"
+                && target.owner == self.units[i].owner
+                && keys.contains(&(target.tile[0] * 21 + target.tile[1]))
+            {
+                self.gain_sp(j, amount, "garrison", false)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispatch_skill_start(
+        &mut self,
+        i: usize,
+        sk: &mut SkillState,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
+        let id = self.units[i].id;
+        let locks = sk["kind"] == "ammo" && sk["startRules"]["onStart"] == super::bombard::START;
         for h in self.hooks.get("skillStart").cloned().unwrap_or_default() {
             if let Rule::Librator { .. } = h.rule {
                 if h.once {
@@ -402,6 +505,12 @@ impl Field {
                     Rule::SkillGarrison { grants } => {
                         for row in grants.iter().filter(|g| g["id"] == id) {
                             let spec = &row["strings"];
+                            if spec["garrison_type"] == "garrison_trigger_buff"
+                                && row["spRange"].is_object()
+                            {
+                                self.grant_garrison_sp(i, &row["spRange"])?;
+                                continue;
+                            }
                             if spec["garrison_type"] != "garrison_add_bond"
                                 || spec["bond_add_type"] != "by_count"
                                 || !spec["conditionkey"].is_null()
@@ -553,10 +662,16 @@ impl Field {
                 }
                 continue;
             }
+            if !h.once && matches!(&h.rule, Rule::Unknown{symbol} if symbol == super::hunter::BEAST)
+            {
+                if h.owner == Some(id) {
+                    self.hunter_beast(i, sk, observe)?;
+                }
+                continue;
+            }
             if !h.once
                 && matches!(&h.rule,Rule::Unknown{symbol}
-                if (symbol=="e6a7433decc03f9979fba28ae432c85cac75c54e34bfd0a00863d0bd0f49ea60" && sk["kind"]!="ammo")
-                || (symbol=="6c2266b41a1a1f937a1c6fd53e0b05f5e87c3e9e4ba327c991885c7dad2526ee" && h.owner!=Some(id)))
+                if symbol=="e6a7433decc03f9979fba28ae432c85cac75c54e34bfd0a00863d0bd0f49ea60" && sk["kind"]!="ammo")
             {
                 continue;
             }
@@ -578,9 +693,6 @@ impl Field {
                     u.invalidate_stats();
                 }
             }
-        }
-        if instant && sk["pending"] != true {
-            self.end_skill_window(i, sk, false, observe)?;
         }
         Ok(())
     }
@@ -675,8 +787,22 @@ impl Field {
                 Some(sk["bb"]["dynamic_dec_per_sec"].as_f64().unwrap_or(0.)),
             )?;
         }
+        let landing =
+            rules["onEnd"] == super::skywalker::END && sk["id"] == super::skywalker::SKILL;
+        if landing {
+            self.release_blocked(i)?;
+        }
+        let shadow = rules["onEnd"] == super::gravel::END && sk["id"] == super::gravel::SKILL;
+        if shadow {
+            self.remove_layer_buff(i, super::gravel::KEY)?;
+        }
+        let counter = rules["onEnd"] == super::bubble::END && sk["id"] == super::bubble::SKILL;
+        if counter {
+            self.remove_layer_buff(i, "bubble:counter")?;
+        }
         let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
+            Some(_) if landing || counter || shadow => {}
             Some(super::tier_one::LETO_END) if sk["id"] == "skchr_leto_2" => {
                 let profile = u.extras.as_mut().unwrap()["memory"]["letoProf"].take();
                 if !profile.is_object() {

@@ -287,6 +287,7 @@ impl Field {
                 )?,
                 Rule::Stylist { .. } if !h.once && h.owner != Some(id) => {}
                 Rule::Librator { .. } if !h.once && h.owner != Some(id) => {}
+                Rule::GloveReset { .. } if !h.once && h.owner.is_some_and(|owner| owner != id) => {}
                 Rule::ConditionalStat(_) if h.owner != Some(id) && !h.once => {}
                 Rule::Wildfire { .. } if h.owner != Some(id) => {}
                 Rule::InjuryAura(aura) if !h.once => self.sync_injury_aura(

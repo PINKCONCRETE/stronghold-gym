@@ -1237,6 +1237,11 @@ impl Field {
                         self.units[i].extras.as_mut().unwrap()["trait"]["stored"] = json!(0);
                     }
                 }
+                Rule::GloveReset { seq } => {
+                    if h.owner == Some(id) {
+                        self.reset_glove(i, seq, false)?;
+                    }
+                }
                 Rule::IndomDeploy => self.spend_free_deploy(i)?,
                 Rule::RedeployCommand { player, key, mul } if h.owner.is_none() => {
                     self.redeploy_command(i, &player, &key, mul)?;
@@ -1409,6 +1414,16 @@ impl Field {
                     ..
                 } => {
                     let owner = h.owner.map(|owner| self.lookup(owner)).transpose()?;
+                    if d["symbol"]
+                        == "45bf62a2ede8bd70ce206cb32dcdfbbf327ccc5f76ce8a90f7314b28439e4026"
+                        && owner == Some(i)
+                    {
+                        let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
+                        memory["haloT"] = json!(0);
+                        memory["haloN"] = json!(0);
+                        self.remove_layer_buff(i, "halo:stack")?;
+                        continue;
+                    }
                     if let Some(assignment) = d.get("assignment") {
                         let object = assignment["object"]
                             .as_str()

@@ -72,6 +72,9 @@ pub(super) enum HitOrigin {
     Normal,
     SkillAttack,
     Splash,
+    // Untagged ability damage is neither an attack nor an ADDITION.
+    Ability,
+    Counter,
     Addition,
     Precomputed,
     EnemyAbility,
@@ -91,10 +94,22 @@ impl HitOrigin {
     pub(super) fn is_ordinary(self) -> bool {
         matches!(self, Self::Normal | Self::SkillAttack | Self::Splash)
     }
+    fn ignores_selection(self, source: &super::Unit, ty: &str) -> bool {
+        // The pinned PollutedDie kit has just one ability. Its cloud sets
+        // ignoreSelect even though the dead ground unit retains damage credit.
+        // Ordinary attacks from the very same unit still miss airborne allies.
+        self == Self::EnemyAbility
+            && ty == "true"
+            && source.enemy_ability["list"].as_array().is_some_and(|list| {
+                matches!(list.as_slice(), [a] if a["death"]["$callback"] == super::enemy_zones::POLLUTED_DEATH)
+            })
+    }
     fn attack(self) -> Option<bool> {
         match self {
             Self::Normal | Self::SkillAttack | Self::Splash => Some(true),
             Self::Addition
+            | Self::Ability
+            | Self::Counter
             | Self::Precomputed
             | Self::EnemyAbility
             | Self::Periodic
@@ -107,6 +122,7 @@ impl HitOrigin {
 }
 
 pub(super) struct HitModifiers {
+    wards: Vec<super::rosesa::Ward>,
     multiplier: f64,
     scale: f64,
     penetration: f64,
@@ -263,17 +279,24 @@ impl Field {
             if hook.once {
                 return Err("one-shot garrison kill hook".into());
             }
-            if self.units[j].side != "enemy" {
-                continue;
-            }
             let mut rows = rows.clone();
             for row in &mut rows {
                 let carrier = &self.units[self.lookup(row.owner)?];
-                if row.payload || !carrier.active() {
+                let t = &self.units[j];
+                // Personal kill credit also applies to a projectile that lands
+                // after its owner leaves. Range observers require a live holder.
+                let personal = matches!(row.mode.as_str(), "killer" | "killer_or_ally");
+                if row.payload || (!personal && (!carrier.active() || t.side != "enemy")) {
                     continue;
                 }
-                let t = &self.units[j];
                 let in_range = match row.mode.as_str() {
+                    "killer" | "killer_or_ally" => {
+                        killer.is_some_and(|k| self.units[k].id == row.owner)
+                            && (t.side == "enemy"
+                                || (row.mode == "killer_or_ally"
+                                    && t.side == "ally"
+                                    && t.kind == "op"))
+                    }
                     "global" => true,
                     "none" => false,
                     "grid" => {
@@ -334,7 +357,7 @@ impl Field {
                     {
                         return Err(format!("unsupported kill grant {}", row.gid));
                     }
-                    self.grant_holder_layers(self.lookup(row.owner)?, grant, false)?;
+                    self.grant_holder_layers(self.lookup(row.owner)?, grant, personal)?;
                 }
             }
             self.hooks.get_mut("kill").unwrap()[n].rule = Rule::GarrisonKill { rows };
@@ -367,8 +390,10 @@ impl Field {
         let attack = origin.attack();
         let mut ty = damage.map(|(ty, _)| ty);
         let mut retyped = None;
+        let mut wards = Vec::new();
         let Some(hooks) = self.hooks.get(name) else {
             return Ok(HitModifiers {
+                wards,
                 multiplier: 1.0,
                 scale: 1.0,
                 penetration: 0.0,
@@ -383,6 +408,24 @@ impl Field {
         let count = hooks.len();
         for n in range.start..range.end.min(count) {
             let h = &self.hooks[name][n];
+            if name == "hit"
+                && !h.once
+                && let Rule::SaltWard(ward) = h.rule
+            {
+                if matches!(ty, Some("phys" | "arts")) && self.ward_covers(h.owner, j)? {
+                    multiplier *= ward.scale;
+                    wards.push(ward);
+                }
+                continue;
+            }
+            if name == "hit"
+                && !h.once
+                && h.owner.is_none()
+                && let Rule::AlchemyCoverage(zone) = h.rule
+            {
+                self.sync_alchemy(zone)?;
+                continue;
+            }
             // The band acts during hit at priority 5. Subsequent listeners see
             // the changed type. Garrison weakness acts later at damageCalculate.
             if let Rule::WeaknessDamage { members } = &h.rule
@@ -642,6 +685,149 @@ impl Field {
                     other => return Err(format!("unknown hit guard {other}")),
                 }
                 match effect["name"].as_str() {
+                    Some("bleed") if guard == "source" => {
+                        if attack.ok_or("missing bleed attack identity")?
+                            && origin != HitOrigin::Splash
+                            && self.units[j].alive
+                            && self.units[j].act().blocked_by.is_none()
+                        {
+                            self.apply_bleed(
+                                i,
+                                j,
+                                effect["duration"]
+                                    .as_f64()
+                                    .ok_or("missing bleed duration")?,
+                                effect["scale"].as_f64().ok_or("missing bleed factor")?,
+                            )?;
+                        }
+                        continue;
+                    }
+                    Some("apoptosis_bonus") if guard == "source" => {
+                        if self.units[i].skill_active
+                            && matches!(ty, Some("arts" | "phys"))
+                            && attack.ok_or("missing Kaitou attack identity")?
+                            && self.units[j].hp > 0.
+                            && self.units[j]
+                                .buffs
+                                .iter()
+                                .any(|b| b.key == "apoptosisBurst")
+                        {
+                            let raw = self.units[i].attack()?
+                                * effect["scale"].as_f64().ok_or("missing Kaitou bonus")?;
+                            self.hit_damage(
+                                i,
+                                j,
+                                "elemental",
+                                raw,
+                                HitOrigin::Ability,
+                                &mut |_, _, _| Ok(()),
+                            )?;
+                        }
+                        continue;
+                    }
+                    Some("poison") if guard == "source" => {
+                        if attack.ok_or("missing poison attack identity")?
+                            && origin != HitOrigin::Splash
+                            && self.units[j].hp > 0.
+                        {
+                            let duration = effect["duration"]
+                                .as_f64()
+                                .ok_or("missing poison duration")?;
+                            let damage =
+                                effect["damage"].as_f64().ok_or("missing poison damage")?;
+                            self.blue_poison(i, j, duration, damage)?;
+                        }
+                        continue;
+                    }
+                    Some("breach") if guard == "source" => {
+                        if ty == Some("phys")
+                            && self.units[i].skill_active
+                            && attack.ok_or("missing breach attack identity")?
+                        {
+                            retyped = Some("arts");
+                            ty = retyped;
+                        }
+                        continue;
+                    }
+                    Some("frostleaf_arts") if guard == "source" => {
+                        // Frostleaf's LOR-X runs on the main hit, before damageCalculate.
+                        if attack.ok_or("missing main attack identity")?
+                            && origin != HitOrigin::Splash
+                            && self.units[i].active()
+                            && self.units[j].alive
+                        {
+                            let scale = effect["scale"]
+                                .as_f64()
+                                .ok_or("missing Frostleaf module scale")?;
+                            let raw = self.units[i].attack()? * scale;
+                            self.hit_damage(
+                                i,
+                                j,
+                                "arts",
+                                raw,
+                                HitOrigin::Ability,
+                                &mut |_, _, _| Ok(()),
+                            )?;
+                        }
+                        continue;
+                    }
+                    Some("air_attack") if guard == "source" => {
+                        if self.units[i].active()
+                            && self.units[i].flag("liftoff")
+                            && attack.ok_or("missing airborne attack identity")?
+                        {
+                            amount_scale *= effect["scale"]
+                                .as_f64()
+                                .ok_or("missing airborne attack multiplier")?;
+                        }
+                        continue;
+                    }
+                    Some("distance_damage") if guard == "source" => {
+                        let radius = effect["radius"].as_f64().ok_or("missing scope radius")?;
+                        let [x, y] = self.units[i].position;
+                        let [tx, ty_pos] = self.units[j].position;
+                        let dx = tx - x;
+                        let dy = ty_pos - y;
+                        if ty.ok_or("missing scope damage type")? != "element"
+                            && (dx * dx + dy * dy).sqrt() >= radius - 1e-6
+                        {
+                            multiplier *=
+                                effect["scale"].as_f64().ok_or("missing scope multiplier")?;
+                        }
+                        continue;
+                    }
+                    Some("main_sluggish") if guard == "source" => {
+                        if attack.ok_or("missing main hit identity")?
+                            && origin != HitOrigin::Splash
+                            && self.units[j].alive
+                            && self.draw() < effect["prob"].as_f64().ok_or("missing slow chance")?
+                        {
+                            let duration =
+                                effect["duration"].as_f64().ok_or("missing slow duration")?;
+                            self.enemy_status(Some(i), j, "sluggish", duration, false)?;
+                        }
+                        continue;
+                    }
+                    // Ghost checks *any* blocker and scales the pre-DEF amount.
+                    Some("attack_blocked_target") if guard == "source" => {
+                        if self.units[j].act().blocked_by.is_some()
+                            && attack.ok_or("missing blocked-target attack identity")?
+                        {
+                            amount_scale *= effect["factor"]
+                                .as_f64()
+                                .ok_or("missing blocked-target attack scale")?;
+                        }
+                        continue;
+                    }
+                    // Branch only reduces damage from enemies she blocks herself.
+                    Some("blocked_source") if guard == "target" => {
+                        if self.units[i].act().blocked_by == Some(self.units[j].id) {
+                            multiplier *= effect["factor"]
+                                .as_f64()
+                                .ok_or("missing blocked-source damage scale")?;
+                        }
+                        continue;
+                    }
                     Some("passenger_analysis") => {
                         if ty == Some("element") {
                             continue;
@@ -882,6 +1068,7 @@ impl Field {
             }
             let mut tremble = None;
             let skip = match &h.rule {
+                Rule::AcrbotRage if name == "beforeAttack" && !h.once && h.owner.is_some() => h.owner != Some(s.id),
                 _ if name == "fatal" && !t.is_salt_cannon() && h.cannon_listener(super::salt_cannon::FATAL) => true,
                 Rule::CombatGuard { guard } => match guard {
                     CombatGuard::FatalOwner=>h.owner.is_some()&&h.owner!=Some(t.id),
@@ -1020,6 +1207,7 @@ impl Field {
             }
         }
         Ok(HitModifiers {
+            wards,
             multiplier,
             scale: amount_scale,
             penetration: ignore,
@@ -1144,7 +1332,18 @@ impl Field {
             }
             return self.strike_with_targets(i, false, observe);
         }
+        self.perform_strike(i, targets, indigo, observe)
+    }
+
+    pub(super) fn perform_strike(
+        &mut self,
+        i: usize,
+        mut targets: Vec<super::EntityId>,
+        indigo: bool,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         let u = &self.units[i];
+        let id = u.id;
         let prof = u
             .extras
             .as_ref()
@@ -1176,22 +1375,46 @@ impl Field {
             .is_some_and(|v| v["$callback"] == super::tier_one::LAPPLAND_DAMAGE)
             && prof.get("isSkill").is_some_and(|v| v == true)
             && self.has_operator_captures(i);
-        let fastshot = prof
+        let spread = prof
             .get("dmgMul")
-            .is_some_and(|v| v["$callback"] == super::tier_one::FASTSHOT)
-            && prof.get("flyScale").and_then(Value::as_f64) == Some(1.);
+            .is_some_and(|v| v["$callback"] == super::tier_one::AOSTA_FRONT)
+            && self.has_operator_captures(i);
+        let fastshot = prof.get("dmgMul").is_some_and(|v| {
+            v["$callback"] == super::tier_one::FASTSHOT
+                || (v["$callback"] == super::tier_one::SWALLOW_CRIT
+                    && self.has_operator_captures(i))
+        }) && prof.get("flyScale").and_then(Value::as_f64) == Some(1.);
         let pack = prof
             .get("dmgMul")
             .is_some_and(|v| v["$callback"] == super::reinforcements::PACK_DAMAGE);
+        let bombarder = super::bombarder::profile(prof) && self.has_operator_captures(i);
+        let split = match prof.get("hitDmgMul") {
+            None => 1.,
+            Some(value)
+                if value.as_f64() == Some(0.5)
+                    && prof.get("hits").and_then(Value::as_u64) == Some(2)
+                    && prof.get("sub").is_some_and(|v| v == "executor")
+                    && prof.get("attack").is_some_and(|v| v == "melee")
+                    && self.units[i]
+                        .skill
+                        .as_ref()
+                        .is_some_and(|s| s["id"] == super::gravel::SKILL) =>
+            {
+                0.5
+            }
+            _ => return Err("unsupported split attack".into()),
+        };
         for k in prof.keys() {
             // installStalker consumes this value only when it registers the persistent dodge buff.
             if stalker && k == "dodge" {
                 continue;
             }
             if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
+                || (bombarder && super::bombarder::profile_key(k))
                 || (indigo && super::indigo::profile_key(k))
                 || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
                 || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
+                || (spread && matches!(k.as_str(), "dmgMul" | "frontScale" | "frontGrid"))
             {
                 continue;
             }
@@ -1220,6 +1443,7 @@ impl Field {
                     | "splashOthersOnly"
                     | "groundOnly"
                     | "hits"
+                    | "hitDmgMul"
                     | "hitsFn"
                     | "dpOnKill"
                     | "chain"
@@ -1260,7 +1484,17 @@ impl Field {
         let frostleaf = prof
             .get("skillOnHit")
             .is_some_and(|v| v["$callback"] == super::tier_one::FROSTLEAF_HIT);
-        if prof.contains_key("skillOnHit") && !directional && !varkis && !mousse && !frostleaf {
+        let airborne = prof
+            .get("skillOnHit")
+            .is_some_and(|v| v["$callback"] == super::skywalker::HIT);
+        if prof.contains_key("skillOnHit")
+            && !directional
+            && !varkis
+            && !mousse
+            && !frostleaf
+            && !airborne
+            && !(spread && prof["skillOnHit"]["$callback"] == super::tier_one::AOSTA_HIT)
+        {
             return Err("unmapped skill hit callback".into());
         }
         let fragile_hit = prof.get("skillOnEachHit").is_some_and(|v| {
@@ -1343,9 +1577,22 @@ impl Field {
             None => false,
         };
         let profile_hits = prof.get("hits").and_then(Value::as_f64).unwrap_or(1.0);
+        if airborne {
+            self.airborne_targets(i, &mut targets)?;
+        }
         let mut first = self.lookup(targets[0])?;
         for n in 0..self.hooks.get("beforeAttack").map_or(0, Vec::len) {
             let h = &self.hooks["beforeAttack"][n];
+            if h.owner == Some(id) && !h.once && matches!(h.rule, Rule::AcrbotRage) {
+                if self.units[i].acrbot_raging() {
+                    self.acrbot_targets(i, &mut targets)?;
+                    if targets.is_empty() {
+                        return Ok(());
+                    }
+                    first = self.lookup(targets[0])?;
+                }
+                continue;
+            }
             if indigo
                 && h.owner == Some(id)
                 && !h.once
@@ -1451,7 +1698,12 @@ impl Field {
                     } else {
                         HitOrigin::Normal
                     };
-                    self.hit_damage(i, j, &ty, raw * mult, origin, observe)?;
+                    // Only the first part may grant defensive SP. Enemy targets
+                    // have no ally skill clock, so never extend this to allies.
+                    if split != 1. && self.units[j].side != "enemy" {
+                        return Err("split attack against non-enemy".into());
+                    }
+                    self.resolve_strike(i, j, &ty, raw * mult, (origin, split), observe)?;
                     if caledo && self.units[j].alive {
                         self.caledo_main_hit(i, j)?;
                     }
@@ -1476,6 +1728,9 @@ impl Field {
                 }
                 if mousse {
                     self.mousse_debuff(i, j)?;
+                }
+                if airborne {
+                    self.airborne_hit(i, j)?;
                 }
             }
         }
@@ -1600,23 +1855,49 @@ impl Field {
         origin: HitOrigin,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
+        self.resolve_strike(i, j, ty, raw, (origin, 1.), observe)
+    }
+
+    fn resolve_strike(
+        &mut self,
+        i: usize,
+        j: usize,
+        ty: &str,
+        raw: f64,
+        (origin, split): (HitOrigin, f64),
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         if !self.units[j].active() || self.units[j].removed || self.units[j].hidden {
             return Ok(());
         }
         self.units[j].read_stats()?;
         let t = &self.units[j];
-        if t.side == self.units[i].side
+        let friendly = t.side == self.units[i].side;
+        if (friendly
+            && !(t.side == "ally"
+                && i != j
+                && t.kind != "device"
+                && matches!(origin, HitOrigin::Normal | HitOrigin::SkillAttack)
+                && self.units[i].acrbot_raging()))
             || t.practice
-            || (t.flag("liftoff") && origin != HitOrigin::Reflection)
         {
             return Err("nonstandard damage recipient".into());
         }
-        if t.flag("sleep") || t.flag("invulnerable") {
+        if t.flag("sleep")
+            || t.flag("invulnerable")
+            || (t.flag("liftoff")
+                && self.units[i].ground_enemy()
+                && !origin.ignores_selection(&self.units[i], ty))
+        {
             return Ok(());
         }
         let mods = self.hit_context("hit", i, j, 0..usize::MAX, origin, Some((ty, raw)))?;
+        if !self.units[j].active() {
+            return Ok(());
+        }
         self.units[j].read_stats()?;
-        let hook_mul = mods.multiplier;
+        // The split coefficient scales the post-DEF result, not the ATK.
+        let hook_mul = split * mods.multiplier;
         let raw = raw * mods.scale;
         let mut ty = mods.retyped.unwrap_or(ty);
         let calculation_count = if matches!(
@@ -1633,6 +1914,22 @@ impl Field {
                 return Err("one-shot damageCalculate listener".into());
             }
             match &h.rule {
+                Rule::LordArts { scale } => {
+                    if h.owner == Some(self.units[i].id)
+                        && self.units[j].side == "enemy"
+                        && self.units[j].alive
+                        && self.units[j].hp > 0.
+                    {
+                        // Lappland attaches the addition during damageCalculate.
+                        // A precomputed child skips source hooks, including this one.
+                        let raw = self.units[i].attack()? * *scale;
+                        self.hit_damage(i, j, "arts", raw, HitOrigin::Precomputed, observe)?;
+                        if !self.units[j].active() {
+                            return Ok(());
+                        }
+                        self.units[j].read_stats()?;
+                    }
+                }
                 Rule::WeaknessDamage { members } => {
                     if self.units[j].side == "enemy"
                         && members.contains(&self.units[i].id)
@@ -1700,6 +1997,7 @@ impl Field {
         ] {
             for hook in self.hooks.get(name).into_iter().flatten() {
                 let ignored = match (&hook.rule, name) {
+                    (Rule::MushaRecovery { .. }, "damageOutput") if hook.owner.is_some() => true,
                     (Rule::Unknown { symbol }, "hpDamage")
                         if symbol
                             == "1907086f5ad2aad470e2b3fcfe2ace9684abb8ca1a1d9848d229585f274f52fc"
@@ -1767,10 +2065,26 @@ impl Field {
                 )
             }
             "true" => (raw, raw, 1.0, "trueTakenMul"),
+            "elemental" if t.side == "enemy" && !t.boss_pool && !t.leader => {
+                // Elemental HP damage uses EP resistance, not the arts stat.
+                let res = self
+                    .spawn_config
+                    .defs
+                    .get(&t.def_id)
+                    .and_then(|d| d["epDamageResistance"].as_f64())
+                    .unwrap_or(0.);
+                let base = (raw * (1. - res.clamp(0., 100.) / 100.)).max(raw * 0.05);
+                (base, base, 1.0, "elementalTakenMul")
+            }
             _ => return Err(format!("damage type {ty}")),
         };
         let base = base * (hook_mul * (stat(i, "dmgDealtMul")? * mul));
-        let estimate = base * (stat(j, "dmgTakenMul")? * stat(j, key)?);
+        let taken = if ty == "elemental" {
+            1.
+        } else {
+            stat(j, "dmgTakenMul")?
+        };
+        let estimate = base * (taken * stat(j, key)?);
         if t.leader
             && estimate.ceil() >= 300000.0
             && matches!(
@@ -1781,6 +2095,9 @@ impl Field {
             let [x, y] = t.position;
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":t.id,"n":estimate.ceil()}]));
             return Ok(());
+        }
+        if base > 0. && t.side == "enemy" && self.hooks.contains_key("damageOutput") {
+            self.musha_output(i)?;
         }
         let injury = self.ordered_hp_injury(
             Some(i),
@@ -1832,7 +2149,10 @@ impl Field {
         t.taken += dealt;
         t.last_hit = Some(self.time);
         let target = t.id;
-        self.credit_damage(i, dealt)?;
+        // Friendly fire still counts as damage taken and can award a kill.
+        if !friendly {
+            self.credit_damage(i, dealt)?;
+        }
         if amount >= 0.5 {
             let mut ev = json!(["dmg", target, js_round(amount), ty]);
             if amount + EPS >= expected * hook_mul * 1.5 {
@@ -1844,6 +2164,9 @@ impl Field {
             observe("poolHit", Some(target.into()), self)?;
         }
         self.after_damage(i, j, dealt, ty, origin, observe)?;
+        if !mods.wards.is_empty() {
+            self.defer_injury(Some(i), j, amount, &mods.wards)?;
+        }
         if self.units[j].side == "ally" && ty != "element" {
             self.ally_damaged_skill(j, observe)?;
         }

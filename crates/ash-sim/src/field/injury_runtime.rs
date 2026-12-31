@@ -92,7 +92,7 @@ impl Field {
                 amount = b.apply_injury_scale(ty, key, amount)?;
             }
             let d = b.details.as_ref().unwrap();
-            let dodge = if ty == "phys" {
+            let dodge = if ty == "phys" && origin != HitOrigin::Counter {
                 b.mods["dodgePhys"].as_f64().unwrap_or(0.)
             } else {
                 0.
@@ -196,6 +196,12 @@ impl Field {
             let Some((key, provider, descriptor)) = registered else {
                 continue;
             };
+            if (key == "bubble:spikeObserver" && descriptor["$callback"] == super::bubble::SPIKE)
+                || (key == "bubble:counter" && descriptor["$callback"] == super::bubble::COUNTER)
+            {
+                self.bubble_injury(target, source, key == "bubble:counter", observe)?;
+                continue;
+            }
             let id = provider.ok_or("missing injury observer source")?;
             let owner = self.lookup(id)?;
             let aura = self

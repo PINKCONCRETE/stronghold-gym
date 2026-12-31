@@ -66,7 +66,13 @@ async function verifySamples(data) {
         [u.elem.burn, ...['burnBurst', 'terrain:speedup', 'fear', 'ab:fearRun', 'ab:ember',
           'ab:ember:reborn', 'ab:hitCount', 'stealthOff:ab:ember', 'freeze'].map(k => !!u.findBuff(k))],
         u.buffs.filter(v => v.key?.startsWith('band:')).map(v => [v.key, v.mods, v.stacks, !!v.visible]),
-        [u.elem.neural, u.elem.apoptosis, !!u.findBuff('neuralBurst'), u.findBuff('palsy')?.stacks ?? 0]]);
+        [u.elem.neural, u.elem.apoptosis, !!u.findBuff('neuralBurst'), u.findBuff('palsy')?.stacks ?? 0],
+        !!u.findBuff('cold'), u.skill?.id === 'skchr_acrbot_1' ? u.atkCd : null,
+        u.buffs.filter(v => v.key === 'bond:emptyShip' || v.key === 'bond:emptyShip:dmg')
+          .map(v => [v.key, v.mods]),
+        [u.trait.ammo ?? null, u.trait.reloadAcc ?? null, !!u.findBuff('sluggish'), !!u.findBuff('silence'),
+          !!u.findBuff('talent:podego'), !!u.findBuff('swllow:ground')],
+        u.findBuff('papyrs:shield')?.shield ?? null]);
       const obstacles = [];
       b.grid.obstacle.forEach((mask, k) => {
         if (mask) obstacles.push([k, mask, b._occ[k]?.id ?? null]);

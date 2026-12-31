@@ -58,6 +58,19 @@ impl BodyRect {
 pub(super) type ColliderCache = std::cell::Cell<Option<([f64; 2], [i16; 5])>>;
 
 impl Unit {
+    pub(super) fn attack_target_limit(&self) -> usize {
+        let spec = &self.act().target_spec;
+        let base = if spec["hitAllBlocked"] == true {
+            js_round(self.base["blockCnt"].as_f64().unwrap_or(0.0) + self.add("blockCnt")).max(1.0)
+        } else {
+            spec["maxTargets"]
+                .as_f64()
+                .filter(|x| *x != 0.0)
+                .unwrap_or(1.0)
+        };
+        (base + self.add("maxTargets")).floor().max(1.0) as usize
+    }
+
     // Movement can also come from callbacks. Check the exact position on every lookup.
     #[inline]
     fn collider_tiles(&self) -> [i16; 5] {
@@ -392,16 +405,7 @@ impl Field {
         if !for_attack {
             return Ok(targets);
         }
-        let u = &self.units[i];
-        let base = if spec["hitAllBlocked"] == true {
-            js_round(u.base["blockCnt"].as_f64().unwrap_or(0.0) + u.add("blockCnt")).max(1.0)
-        } else {
-            spec["maxTargets"]
-                .as_f64()
-                .filter(|x| *x != 0.0)
-                .unwrap_or(1.0)
-        };
-        targets.truncate((base + u.add("maxTargets")).floor().max(1.0) as usize);
+        targets.truncate(self.units[i].attack_target_limit());
         Ok(targets)
     }
     pub(super) fn rank_enemies(

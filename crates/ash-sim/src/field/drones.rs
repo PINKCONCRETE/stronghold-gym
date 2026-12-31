@@ -126,12 +126,14 @@ impl Field {
         let [x, y] = self.units[j].position;
         self.event(json!(["fx","drone",js_round(x*100.)/100.,js_round(y*100.)/100.,{"id":self.units[i].id}]));
         let raw = self.units[i].attack()? * self.units[i].mul("atkScaleMul")? * scale;
+        // A released drone deals an independent skill hit. Only the
+        // attached funnel carries the addition tag that suppresses Arcane.
         self.hit_damage(
             i,
             j,
             "arts",
             raw,
-            super::strike::HitOrigin::Addition,
+            super::strike::HitOrigin::Ability,
             &mut |_, _, _| Ok(()),
         )?;
         self.click_stun(i, j, click_stun_params(sk)?)

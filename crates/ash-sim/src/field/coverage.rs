@@ -33,6 +33,7 @@ pub(super) enum DeployTalent {
         cap: f64,
         every: bool,
     },
+    AstesiaReset,
     FirstAttack {
         atk: f64,
     },
@@ -41,6 +42,8 @@ pub(super) enum DeployTalent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StatCondition {
+    ApoptosisInRange,
+    Grounded,
     Blocking,
     Unblocked,
     Always,
@@ -59,6 +62,7 @@ pub(super) struct ConditionalStat {
 pub(super) struct AlliedAura<'a> {
     pub key: &'a str,
     pub professions: &'a [String],
+    pub members: Option<&'a [super::EntityId]>,
     pub grid: Option<&'a Value>,
     pub skill: Option<&'a str>,
     pub mods: &'a Value,
@@ -70,6 +74,7 @@ impl Field {
         let AlliedAura {
             key,
             professions,
+            members,
             grid,
             skill,
             mods,
@@ -113,6 +118,7 @@ impl Field {
         for j in audience {
             let u = &self.units[j];
             if !selected_skill
+                || members.is_some_and(|ids| !ids.contains(&u.id))
                 || cells
                     .as_ref()
                     .is_some_and(|v| j == i || !v.contains(&(u.tile[0] * 21 + u.tile[1])))
@@ -144,6 +150,50 @@ impl Field {
                 .unwrap();
             b.data = Some(json!({"v":strength}));
             b.details.as_mut().ok_or("missing aura buff details")?["tags"] = json!(["aura"]);
+        }
+        Ok(())
+    }
+
+    // Each member supplies an independent, short-lived regeneration aura.
+    // It changes HP recovery, bypassing noHeal. Element recovery is a pulse.
+    pub(super) fn doc_recovery(
+        &mut self,
+        pid: &str,
+        members: &[super::EntityId],
+        ratio: f64,
+        element: bool,
+    ) -> Result<()> {
+        if ratio <= 0. {
+            return Ok(());
+        }
+        for &source in members {
+            let i = self.lookup(source)?;
+            if !self.units[i].active() {
+                continue;
+            }
+            let amount = ratio * self.units[i].attack()?;
+            if amount <= 0. {
+                continue;
+            }
+            let key = format!("bond:doc:regen:{source}");
+            for idx in 0..self.allies.len() {
+                let j = self.lookup(self.allies[idx])?;
+                let t = &self.units[j];
+                if !t.active()
+                    || t.removed
+                    || t.owner.as_deref() != Some(pid)
+                    || t.side != "ally"
+                    || !matches!(t.kind.as_str(), "op" | "token")
+                    || !self.units[i].range.contains(&(t.tile[0] * 21 + t.tile[1]))
+                {
+                    continue;
+                }
+                if element {
+                    self.heal_element(j, amount)?;
+                } else {
+                    self.replace(j, &key, 0.5, Some(source), json!({"hpRegen":amount}))?;
+                }
+            }
         }
         Ok(())
     }
@@ -634,6 +684,17 @@ impl Field {
                     }
                 }
             }
+            DeployTalent::AstesiaReset => {
+                if owner == target {
+                    let memory = &mut self.units[owner]
+                        .extras
+                        .as_mut()
+                        .ok_or("missing sky state")?["memory"];
+                    memory["astesiAcc"] = json!(0);
+                    memory["astesiN"] = json!(0);
+                    self.remove_layer_buff(owner, "astesi:sky")?;
+                }
+            }
             DeployTalent::FirstAttack { atk } => {
                 let unit = &mut self.units[target];
                 let memory = &mut unit.extras.as_mut().ok_or("missing deployment state")?["memory"];
@@ -724,10 +785,26 @@ impl Field {
         Ok(())
     }
     pub(super) fn check_stat_condition(&mut self, i: usize, rule: &ConditionalStat) -> Result<()> {
+        let mut seen = false;
+        if self.units[i].active() && matches!(rule.condition, StatCondition::ApoptosisInRange) {
+            let keys = self.units[i].range.clone();
+            for id in self.range_candidates(&keys, &json!({"canHitFly":true}))? {
+                if self.units[self.lookup(id)?]
+                    .buffs
+                    .iter()
+                    .any(|b| b.key == "apoptosisBurst")
+                {
+                    seen = true;
+                    break;
+                }
+            }
+        }
         let u = &mut self.units[i];
         let want = u.active()
             && match rule.condition {
                 StatCondition::Always => true,
+                StatCondition::Grounded => !u.flag("liftoff"),
+                StatCondition::ApoptosisInRange => seen,
                 StatCondition::Blocking => !u.act().blocking.is_empty(),
                 StatCondition::Unblocked => u.act().blocking.is_empty(),
                 StatCondition::HpAbove => {
@@ -779,6 +856,10 @@ impl Field {
         if self.units[i].alive {
             self.indefinite_buff(i, "trait:libratorBlock", json!({"blockCnt":-99}), false)?;
         }
+        self.release_blocked(i)
+    }
+
+    pub(super) fn release_blocked(&mut self, i: usize) -> Result<()> {
         let blocker = self.units[i].id;
         for id in std::mem::take(&mut self.units[i].act_mut().blocking) {
             let j = self.lookup(id)?;

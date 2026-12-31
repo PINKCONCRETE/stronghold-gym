@@ -9,23 +9,48 @@ use serde_json::{Value, json};
 #[derive(serde::Deserialize)]
 pub(super) struct CommandView {
     command: String,
-    progress: Option<(String, u64)>,
+    progress: Option<Progress>,
     overrides: Value,
     targets: Vec<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Progress {
+    Typed(String, u64),
+    Refresh { refreshes: u64, awards: u64 },
+    Special { upgrades: u64 },
+}
+
 impl CommandView {
     pub(super) fn matches_counter(&self, view: &Value) -> bool {
-        let Some((kind, total)) = &self.progress else {
-            return false;
-        };
-        let Some(current) = view["progress"]["current"].as_u64() else {
-            return false;
-        };
-        // Purchase progress wraps. The other counters are capped.
-        current <= *total
-            && (kind != "purchase" || current < *total)
-            && *view == json!({"progressType":kind,"progress":{"current":current,"total":total}})
+        let current = view["progress"]["current"].as_u64();
+        match &self.progress {
+            Some(Progress::Typed(kind, total)) => current.is_some_and(|n| {
+                // Purchase progress wraps. The other counters are capped.
+                n <= *total
+                    && (kind != "purchase" || n < *total)
+                    && *view == json!({"progressType":kind,"progress":{"current":n,"total":total}})
+            }),
+            Some(Progress::Refresh { refreshes, awards }) => {
+                // Regulation shows the full refresh bar only after the last award.
+                let Some(round) = view["roundProgress"]["current"].as_u64() else {
+                    return false;
+                };
+                current.is_some_and(|n| {
+                    round <= *awards
+                        && n <= *refreshes
+                        && (n == *refreshes) == (round == *awards)
+                        && *view
+                            == json!({"progress":{"current":n,"total":refreshes},
+                            "roundProgress":{"current":round,"total":awards}})
+                })
+            }
+            Some(Progress::Special { upgrades }) => view["remaining"].as_u64().is_some_and(|n| {
+                n <= *upgrades && *view == json!({"progressType":"special-refresh","remaining":n})
+            }),
+            None => false,
+        }
     }
 
     pub(super) fn inactive_replacements(&self, p: &Value) -> bool {

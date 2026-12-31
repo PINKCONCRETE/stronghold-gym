@@ -1,4 +1,4 @@
-use super::{Field, Result, Rule, js_round, strike::CombatGuard};
+use super::{Field, Result, Rule, Unit, js_round, strike::CombatGuard};
 use serde_json::{Value, json};
 
 // detmath.powi uses split products so all chain lengths round identically to the frozen engine.
@@ -57,28 +57,115 @@ pub(super) struct HealPlan {
     ratio: f64,
     min_hp: f64,
     chain: bool,
+    multi: usize,
     conditional: bool,
 }
 
 impl HealPlan {
-    fn new(p: &Value) -> Self {
+    fn new(p: &Value, gospel: bool) -> Self {
         let h = &p["heal"];
         let chain = h["mode"] == "chain";
+        let extended =
+            gospel && p["sub"] == "physician" && h["mode"] == "single" && p["maxTargets"] == 2;
+        let multi = if extended {
+            2
+        } else if h["mode"] == "multi" && p["sub"] == "ringhealer" {
+            h["count"].as_u64().unwrap_or(3).max(1) as usize
+        } else {
+            0
+        };
         Self {
             ratio: h["elementHealRatio"].as_f64().unwrap_or(0.0),
             min_hp: h["hpAtMost"].as_f64().unwrap_or(0.0),
             chain,
+            multi,
             conditional: !p["afterAttack"].is_null()
                 || !p["canAttack"].is_null()
                 || !p["targeting"].is_null()
-                || !(h["mode"] == "single" || chain || (h == true && h["mode"].is_null()))
-                || p["maxTargets"] != 1
+                || !(h["mode"] == "single"
+                    || multi > 0
+                    || chain
+                    || (h == true && h["mode"].is_null()))
+                || (p["maxTargets"] != 1 && !extended)
                 || !h["farMul"].is_null(),
         }
     }
 }
 
+impl Unit {
+    fn blocks_ally_healing(&self) -> bool {
+        self.flag("noHeal")
+            || self
+                .extras
+                .as_ref()
+                .is_some_and(|e| e["combat"]["noHeal"] == true)
+    }
+}
+
 impl Field {
+    /// The map medic checks her skill grid even while her ordinary heals
+    /// still use the smaller base grid. Only the extra heal tests isolation.
+    pub(super) fn has_injured_ally(&mut self, i: usize, keys: &[i32]) -> Result<bool> {
+        for n in 0..self.allies.len() {
+            let j = self.lookup(self.allies[n])?;
+            let a = &mut self.units[j];
+            if !a.active()
+                || a.hidden
+                || a.kind == "device"
+                || !keys.contains(&(a.tile[0] * 21 + a.tile[1]))
+            {
+                continue;
+            }
+            a.read_stats()?;
+            if (i == j || !a.blocks_ally_healing())
+                && a.hp < a.cached_max.ok_or("missing max HP")? - 1e-6
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn touch_extra_heal(&mut self, i: usize, j: usize, amount: f64) -> Result<()> {
+        if amount <= 0. {
+            return Ok(());
+        }
+        let source = self.units[i].id;
+        let a = &mut self.units[j];
+        a.read_stats()?;
+        let mut best = j;
+        let mut lowest = a.hp / a.cached_max.ok_or("missing primary max HP")?;
+        let pos = a.position;
+        let tile = a.tile;
+        for n in 0..self.allies.len() {
+            let k = self.lookup(self.allies[n])?;
+            let b = &mut self.units[k];
+            if k == j
+                || !b.active()
+                || b.hidden
+                || b.kind == "device"
+                || (tile[0] - b.tile[0]).abs() + (tile[1] - b.tile[1]).abs() != 1
+            {
+                continue;
+            }
+            let dx = b.position[0] - pos[0];
+            let dy = b.position[1] - pos[1];
+            if dx * dx + dy * dy > 1. + super::EPS {
+                continue;
+            }
+            b.read_stats()?;
+            if (b.id != source && b.flag("isolated")) || b.blocks_ally_healing() {
+                continue;
+            }
+            let ratio = b.hp / b.cached_max.ok_or("missing secondary max HP")?;
+            if ratio < lowest - super::EPS {
+                lowest = ratio;
+                best = k;
+            }
+        }
+        self.apply_direct_heal(i, best, amount)
+    }
+
     pub(super) fn healing_attack(
         &mut self,
         i: usize,
@@ -88,14 +175,27 @@ impl Field {
         let id = u.id;
         let sk = u.skill.as_ref().ok_or("missing healing skill state")?;
         let clock = sk.clock();
+        let touch = sk["id"] == super::map_medics::GOSPEL
+            && sk["onHit"] == super::map_medics::EXTRA
+            && sk["rule"] == "ACTIVE_RANGE"
+            && u.kind == "token";
+        let gospel = u.skill_active && touch;
+        let extra = if gospel {
+            sk["bb"]["attack@addition_heal_scale"]
+                .as_f64()
+                .ok_or("missing extra heal ratio")?
+        } else {
+            0.
+        };
         let HealPlan {
             ratio,
             min_hp,
             chain,
+            multi,
             conditional,
         } = *u
             .heal_plan
-            .get_or_insert_with(|| HealPlan::new(&u.extras.as_ref().unwrap()["combat"]));
+            .get_or_insert_with(|| HealPlan::new(&u.extras.as_ref().unwrap()["combat"], gospel));
         let armed = sk["charges"].as_f64().is_some_and(|n| n >= 1.0);
         let may_cast = armed
             && !u.skill_active
@@ -106,8 +206,9 @@ impl Field {
                     .as_f64()
                     .is_some_and(|t| self.time < t - super::EPS));
         let trigger_allies = may_cast && sk["triggerAllies"] == true;
+        let charged_chain = clock.pending && chain && sk["id"] == "skchr_papyrs_1";
         if conditional
-            || clock.pending
+            || (clock.pending && !charged_chain)
             || clock.conditional_heal
             || u.custom_heal_through
             || (u.skill_active && !sk["onAttack"].is_null())
@@ -135,6 +236,7 @@ impl Field {
         let quercus = rider == Some(super::tier_one::QUERCUS_HIT);
         if u.skill_active
             && !quercus
+            && !gospel
             && rider.is_some_and(|r| {
                 r != "2e3a965a29545d0120161ffdcb81d66049c7de60fb3e04552076729541fa0e1a"
             })
@@ -147,6 +249,7 @@ impl Field {
             1.0
         };
         let mut best: Option<(usize, f64, f64, u32, f64)> = None;
+        let mut group = Vec::new();
         for n in 0..self.allies.len() {
             let j = self.lookup(self.allies[n])?;
             let a = &self.units[j];
@@ -159,9 +262,7 @@ impl Field {
             }
             let a = &mut self.units[j];
             a.read_stats()?;
-            if i != j
-                && (a.flag("noHeal") || a.extras.as_ref().unwrap()["combat"]["noHeal"] == true)
-            {
+            if i != j && a.blocks_ally_healing() {
                 continue;
             }
             let max = a.cached_max.ok_or("missing max HP")?;
@@ -181,6 +282,9 @@ impl Field {
                 && (min_hp <= 0.0 || hp <= min_hp + 1e-9)
             {
                 let rank = if medic { -gauge } else { 0.0 };
+                if multi > 0 {
+                    group.push((j, hp, a.deploy_seq));
+                }
                 // Keep the first equal entry, as in the stable target sort.
                 if best.is_none_or(|(_, priority, health, seq, _)| {
                     rank.total_cmp(&priority)
@@ -205,6 +309,7 @@ impl Field {
             return self.healing_attack(i, observe);
         }
         if armed
+            && !touch
             && self.units[i]
                 .skill
                 .as_ref()
@@ -241,6 +346,27 @@ impl Field {
         let amount = atk * (scale * self.units[i].mul("atkScaleMul")?);
         self.heal_element(j, atk * ratio)?;
         self.apply_direct_heal(i, j, amount)?;
+        if gospel && amount > 0. {
+            // The extra target uses post-heal HP, while the amount uses
+            // pre-boost ATK. This runs once, even with two patients.
+            let memory = &mut self.units[i].extras.as_mut().unwrap();
+            memory["memory"]["touchExtraAt"] = memory["attacks"].clone();
+            self.touch_extra_heal(i, j, amount * extra)?;
+        }
+        // Selection is a snapshot taken before the first heal in the group.
+        // All patients share one attack sequence, animation and SP gain.
+        if multi > 0 {
+            group.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+            for (k, _, _) in group.into_iter().take(multi).skip(1) {
+                self.event(json!(["atk", id, self.units[k].id, vis]));
+                if self.record_events {
+                    observe("allyTarget", Some(id.into()), self)?;
+                }
+                let attack = self.units[i].attack()?;
+                let amount = attack * (scale * self.units[i].mul("atkScaleMul")?);
+                self.apply_direct_heal(i, k, amount)?;
+            }
+        }
         if quercus {
             self.quercus_hit(i, j)?;
         }
@@ -264,10 +390,7 @@ impl Field {
                     }
                     if k != i {
                         u.read_stats()?;
-                        if u.flag("isolated")
-                            || u.flag("noHeal")
-                            || u.extras.as_ref().unwrap()["combat"]["noHeal"] == true
-                        {
+                        if u.flag("isolated") || u.blocks_ally_healing() {
                             continue;
                         }
                     }
@@ -309,6 +432,13 @@ impl Field {
             self.heal_element(j, atk * ratio * (bonus - 1.0))?;
         }
         self.strike_hooks("attack", i, j)?;
+        // All bounces, including their shields, share the pending cast.
+        if charged_chain {
+            let mut sk = self.units[i].skill.take().ok_or("missing charged heal")?;
+            self.end_skill_window(i, &mut sk, false, observe)?;
+            self.units[i].skill = Some(sk);
+            self.units[i].read_stats()?;
+        }
         self.units[i].attack_cd = self.units[i].interval();
         Ok(())
     }
@@ -323,8 +453,33 @@ impl Field {
         amount: f64,
         silent: bool,
     ) -> Result<()> {
-        let target = self.units[j].id;
-        if !self.units[j].flag("healFree") && !self.units[j].boss_pool {
+        self.apply_heal(i, j, amount, silent, false)
+    }
+
+    pub(super) fn apply_heal(
+        &mut self,
+        i: usize,
+        j: usize,
+        amount: f64,
+        silent: bool,
+        ignore_heal_free: bool,
+    ) -> Result<()> {
+        // Direct skills bypass normal patient selection. A valid target
+        // can receive elemental recovery while rejecting an ally's HP heal.
+        let patient = &self.units[j];
+        if !patient.active() || patient.removed {
+            return Ok(());
+        }
+        if i != j {
+            if self.units[i].custom_heal_through {
+                return Err("unmapped healThrough on direct healing".into());
+            }
+            if patient.blocks_ally_healing() {
+                return Ok(());
+            }
+        }
+        let target = patient.id;
+        if (ignore_heal_free || !self.units[j].flag("healFree")) && !self.units[j].boss_pool {
             let mut amt = amount
                 * self.units[i].mul("healingDealtMul")?
                 * self.units[j].mul("healingTakenMul")?;
@@ -341,7 +496,14 @@ impl Field {
                         }
                         continue;
                     }
-                    if let Rule::HealTalent(talent) = h.rule {
+                    let talent = match &h.rule {
+                        Rule::HealTalent(t) => Some(*t),
+                        Rule::Unknown { symbol } if h.owner == Some(self.units[i].id) => {
+                            self.map_heal_talent(i, symbol)?
+                        }
+                        _ => None,
+                    };
+                    if let Some(talent) = talent {
                         if h.once {
                             return Err("one-shot heal talent".into());
                         }
@@ -419,8 +581,8 @@ impl Field {
                         && matches!(&h.rule,Rule::Unknown{symbol}|Rule::ExceptRegen{symbol} if matches!(symbol.as_str(),
                                 "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7" |
                                 "b4eea2745549fc67a66e42cc46a8424b90cf305a3c204fe173f4806f8918ba91" |
-                                "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545" |
-                                "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e"))
+                                super::map_medics::TOUCH_MULTIPLIER |
+                                super::map_medics::MEDIC_HEAL_SP))
                     {
                         continue;
                     }

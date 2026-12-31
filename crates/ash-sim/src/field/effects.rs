@@ -196,7 +196,21 @@ impl Field {
         }
         u.read_stats()?;
         let amount = ratio * u.cached_max.ok_or("missing max HP")?;
-        if amount <= 0.0 {
+        self.self_loss_amount(i, amount)
+    }
+
+    pub(super) fn self_loss_amount(&mut self, i: usize, amount: f64) -> Result<()> {
+        self.direct_loss(i, amount, Some(i))
+    }
+
+    pub(super) fn direct_loss(
+        &mut self,
+        i: usize,
+        amount: f64,
+        credit: Option<usize>,
+    ) -> Result<()> {
+        let u = &mut self.units[i];
+        if !u.alive || amount <= 0.0 {
             return Ok(());
         }
         if u.leader || u.boss_pool {
@@ -208,7 +222,11 @@ impl Field {
             if self.format < 5 || !matches!(u.kind.as_str(), "op" | "token") {
                 return Err(format!("fatal HP loss on entity {target}"));
             }
-            self.strike_hooks("fatal", i, i)?;
+            if let Some(source) = credit {
+                self.strike_hooks("fatal", source, i)?;
+            } else if self.hooks.contains_key("fatal") {
+                return Err("unmapped sourceless fatal losses".into());
+            }
         }
         let u = &mut self.units[i];
         let dealt = if u.practice {
@@ -220,6 +238,11 @@ impl Field {
         };
         u.taken += dealt;
         u.last_hit = Some(self.time);
+        if let Some(source) = credit
+            && self.units[source].side != self.units[i].side
+        {
+            self.credit_damage(source, dealt)?;
+        }
         if amount >= 0.5 {
             self.event(json!([
                 "dmg",
@@ -233,8 +256,8 @@ impl Field {
         }
         if let Some(list) = self.hooks.get_mut("damaged") {
             for h in list.iter() {
-                // Self-loss is neither an attack nor opposing-side damage. Only skip a handler
-                // when its pinned guard excludes this event; an applicable body is a blocker.
+                // Loss bypasses damage triggers. The damaged event still runs.
+                // Admit only listeners whose guard excludes this source and target.
                 let skip = match &h.rule {
                     // A standalone HP-loss request has neither a parent hit nor mark/reflection tags.
                     Rule::Unknown { symbol } if symbol == super::injury_runtime::TRACK_HIT => true,
@@ -243,13 +266,18 @@ impl Field {
                         Some("yan_rider" | "kaz_rider") => self.units[i].side != "enemy",
                         _ => false,
                     },
-                    Rule::DamagedCold { .. } => true,
+                    Rule::DamagedCold { .. } | Rule::GloveReset { .. } => true,
                     Rule::DamageFilter { filter, .. } => match filter {
                         DamageFilter::EnemyAbility => {
-                            self.units[i].side != "enemy" || self.units[i].enemy_ability.is_null()
+                            self.units[i].side != "enemy"
+                                && credit.is_none_or(|s| {
+                                    self.units[s].side != "enemy"
+                                        || super::strike::no_enemy_callback(&self.units[s], "dealt")
+                                })
                         }
                         DamageFilter::RequiresEnemySourceOnOwner => {
-                            h.owner != Some(target) || self.units[i].side != "enemy"
+                            h.owner != Some(target)
+                                || credit.is_none_or(|s| self.units[s].side != "enemy")
                         }
                         DamageFilter::ExceptHpLoss | DamageFilter::RequiresAttack => true,
                     },
@@ -265,7 +293,7 @@ impl Field {
             }
         }
         if fatal {
-            self.remove_ally(i, i, "killed", false, &mut |_, _, _| Ok(()))?;
+            self.remove_ally_with_credit(credit, i, "killed", false, &mut |_, _, _| Ok(()))?;
         }
         Ok(())
     }

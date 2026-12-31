@@ -2,6 +2,7 @@
 use super::{EntityId, Field, Result, Rule, Timer};
 use serde_json::{Value, json};
 
+const HAROLD_GUARD: &str = "8b158c0731ee36ff12473d8c6e7196fa9ac28967463eec5c502bffda43511a0c";
 pub(super) const GUN: &str = "enemy_9017_achunt";
 pub(super) const TICK: &str = "dc6749fef115eac42c9af6d82385c8f2414677477193d8e8ea2b4839cd14210d";
 const PATROL: &str = "3879049038bd1b62a24e59115ac816c86cee78795af6b4c748d26e08ffcd4bf4";
@@ -336,8 +337,7 @@ impl Field {
             .as_ref()
             .is_some_and(|p| p.overrides.get("hitSleep") == Some(&Value::Bool(true)))
             || u.extras.as_ref().unwrap()["enemyProfile"]["hitSleep"] == true;
-        let flying =
-            u.flag("levitate") || !u.flag("groundbind") && (u.act().fly || u.flag("float"));
+        let ground_enemy = u.ground_enemy();
         let blocking = u.active() && !u.removed && !u.act().blocking.is_empty();
         let source = u.id;
         let t = &mut self.units[j];
@@ -347,12 +347,13 @@ impl Field {
         t.read_stats()?;
         if t.flag("invulnerable")
             || t.flag("sleep") && !hit_sleep
-            || t.flag("liftoff") && !flying
+            || t.flag("liftoff") && ground_enemy
             || t.flag("burstLock")
         {
             return Ok(());
         }
-        let e = t.extras.as_mut().unwrap();
+        let t = &self.units[j];
+        let e = t.extras.as_ref().unwrap();
         if e["burstPending"]
             .as_object()
             .is_some_and(|p| p.values().any(|v| v == true))
@@ -360,7 +361,38 @@ impl Field {
             return Ok(());
         }
         let mut factor = 1.;
+        let mut harold_cut = 0.;
         for h in self.hooks.get("elementHit").into_iter().flatten() {
+            if !h.once && matches!(&h.rule, Rule::Unknown { symbol } if symbol == HAROLD_GUARD) {
+                let i = self.lookup(h.owner.ok_or("missing Harold holder")?)?;
+                let healer = &self.units[i];
+                let cut = self.operator_captures(i)?["talent"]["ep_damage_resistance"]
+                    .as_f64()
+                    .filter(|v| *v > 0.)
+                    .ok_or("missing Harold resistance")?
+                    .min(1.);
+                // Check the largest gauge before this hit, regardless of its
+                // element. Overlapping medics replace the weaker reduction.
+                if t.side == "ally"
+                    && healer.active()
+                    && cut > harold_cut
+                    && healer.range.contains(&(t.tile[0] * 21 + t.tile[1]))
+                    && [
+                        "burn",
+                        "neural",
+                        "necrosis",
+                        "apoptosis",
+                        "erosion",
+                        "anger",
+                    ]
+                    .iter()
+                    .any(|k| e["elem"][*k].as_f64().is_some_and(|v| v > 500.))
+                {
+                    factor *= (1. - cut) / (1. - harold_cut);
+                    harold_cut = cut;
+                }
+                continue;
+            }
             if let Rule::BlockingElementScale { scale } = h.rule
                 && !h.once
             {
@@ -423,8 +455,8 @@ impl Field {
         } else {
             1000.
         };
-        e["elem"][el] = json!(fill.min(max));
         let id = t.id;
+        self.units[j].extras.as_mut().unwrap()["elem"][el] = json!(fill.min(max));
         self.event(json!(["dmg", id, super::js_round(amount), el]));
         let e = self.units[i].extras.as_mut().unwrap();
         e["elementCredit"] = json!(e["elementCredit"].as_f64().unwrap_or(0.0) + amount);

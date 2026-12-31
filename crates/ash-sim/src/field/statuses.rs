@@ -58,6 +58,14 @@ impl Field {
         let count = self.hooks.get("damaged").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["damaged"][n];
+            if let Rule::GloveReset { seq } = hook.rule
+                && !hook.once
+            {
+                if hook.owner == Some(self.units[target].id) && amount > 0. {
+                    self.reset_glove(target, seq, true)?;
+                }
+                continue;
+            }
             if let Rule::PithstElements { normal, elite } = hook.rule {
                 if hook.once || hook.owner.is_none() {
                     return Err("invalid Pithst damaged hook".into());
@@ -298,10 +306,16 @@ impl Field {
             StatusPayload::Attract(p) => (None, Some(p)),
         };
         let enemy_source = source.is_some_and(|i| self.units[i].side != self.units[j].side);
+        let ground_enemy = source.is_some_and(|i| self.units[i].ground_enemy());
         let source_id = source.map(|i| self.units[i].id);
         let t = &mut self.units[j];
         let id = t.id;
         if !t.alive || duration <= 0.0 {
+            return Ok(false);
+        }
+        // A cancelled status has no descriptor or control effects to install.
+        // This also covers abnormalities whose application is not yet ported.
+        if t.acrbot_raging() && self.hooks.acrbot_immunity(id)?.iter().any(|s| s == key) {
             return Ok(false);
         }
         if (t.side != "enemy" && !matches!(key, "cold" | "freeze" | "stun" | "resist"))
@@ -329,8 +343,8 @@ impl Field {
         if enemy_source && t.flag("invulnerable") && t.flag("untargetable") {
             return Ok(false);
         }
-        if t.flag("liftoff") {
-            return Err(format!("status selection on airborne {id}"));
+        if t.flag("liftoff") && ground_enemy {
+            return Ok(false);
         }
         let immune = t.extras.as_ref().unwrap()["immune"]
             .as_array()
@@ -363,6 +377,7 @@ impl Field {
                 return Err("one-shot beforeStatus".into());
             }
             match &h.rule {
+                Rule::AcrbotImmunity { .. } if h.owner.is_some() => {}
                 Rule::Unknown { symbol }
                     if symbol
                         == "58293ad354cda3270e0976782efe3ac6ceb3c53d9548ed1a3f6d04c0ad57d571" =>
@@ -545,6 +560,16 @@ impl Field {
                         // The hook payload is immutable, but applying it can change the field.
                         let rows = std::sync::Arc::clone(rows);
                         self.garrison_status(j, key, &rows)?;
+                    }
+                }
+                Rule::PalsyFeast { scale } => {
+                    if key == "palsy"
+                        && entered
+                        && self.units[j].side == "enemy"
+                        && self.units[j].alive
+                    {
+                        let owner = self.lookup(h.owner.ok_or("missing feast owner")?)?;
+                        self.palsy_feast(owner, j, *scale)?;
                     }
                 }
                 other => return Err(format!("statusApplied {key} on {id}: {other:?}")),

@@ -644,6 +644,7 @@ impl Field {
                         && symbol
                             == "34e9976afdc65dc1133d80f06b8bdc4790794193fc3f81008b3706afb4f4adc8" =>
                     {}
+                Rule::GloveReset { .. } if !h.once && h.owner.is_some_and(|owner| owner != id) => {}
                 Rule::ConditionalStat(_) if h.owner != Some(id) && !h.once => {}
                 Rule::Wildfire { .. } if h.owner != Some(id) => {}
                 Rule::DeployFilter {

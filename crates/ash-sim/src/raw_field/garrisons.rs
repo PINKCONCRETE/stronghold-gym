@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 const START: &str = "act3autochess_gar_event_battlestart";
 const STACKMAX: &str = "act3autochess_gar_effect_bondstackmax";
 const READER: &str = "act1autochess_gar_eff_attrByBond";
+const SELF_KILL: &str = "act1autochess_gar_event_selfkillenemy";
 const KILL: &str = "act1autochess_gar_event_enemykilled_inrange";
 const DEPLOY: &str = "act2autochess_gar_event_onstart";
 const STATUS: &str = "act1autochess_gar_event_enemy_abflag_inrange";
@@ -66,6 +67,7 @@ impl FieldCatalog {
                         | STACKMAX
                         | READER
                         | KILL
+                        | SELF_KILL
                         | DEPLOY
                         | STATUS
                         | SP
@@ -148,7 +150,32 @@ impl FieldCatalog {
                     );
                 }
                 USE_SKILL => {
-                    let grants = list.iter().map(|r|json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]})).collect::<Vec<_>>();
+                    let mut grants = Vec::with_capacity(list.len());
+                    for r in list {
+                        let strings = &r["strings"];
+                        let mut grant =
+                            json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":strings});
+                        if strings["garrison_type"] == "garrison_trigger_buff" {
+                            let child = strings["garrison_trigger_buff_garrison_key"]
+                                .as_str()
+                                .and_then(|k| self.garrisons.get(k))
+                                .ok_or("missing skill garrison payload")?;
+                            let record = &child["record"];
+                            if record["effectKey"] != SP
+                                || child["mode"] != "grid"
+                                || child["excludeSelf"] != true
+                                || !record["bbStr"]["bond_id"].is_null()
+                                || !strings["conditionkey"].is_null()
+                            {
+                                return Err(format!(
+                                    "unsupported skill garrison payload {}",
+                                    r["gid"]
+                                ));
+                            }
+                            grant["spRange"] = json!({"grid":child["grid"],"extraKeys":[], "sp":record["bb"]["sp"]});
+                        }
+                        grants.push(grant);
+                    }
                     global(
                         hooks,
                         "skillStart",
@@ -165,11 +192,24 @@ impl FieldCatalog {
                         json!({"kind":"deploy_filter","filter":"equipped","descriptor":{"symbol":"7cebe15c21a6deacdd0f0b576b5ab41d5272614c510164c2eccf851851486e53","rows":rows}}),
                     );
                 }
-                KILL => {
+                KILL | SELF_KILL => {
                     let mut rows = Vec::new();
                     for r in list {
                         let mut rule = json!({"owner":r["id"],"gid":r["gid"],"payload":r["payload"],"count":0,"threshold":r["bb"]["kill_count"].as_f64().unwrap_or(1.).max(1.),
                             "effect":r["strings"]["garrison_type"],"bond":r["strings"]["bond_type"],"mode":r["mode"]});
+                        if effect == SELF_KILL {
+                            let key = r["gid"].as_str().ok_or("missing self-kill garrison")?;
+                            let desc = self.garrisons[key]["record"]["desc"]
+                                .as_str()
+                                .ok_or("missing self-kill conditions")?;
+                            rule["threshold"] =
+                                json!(r["bb"]["check_cnt"].as_f64().unwrap_or(1.).max(1.));
+                            rule["mode"] = json!(if desc.contains("我方干员") {
+                                "killer_or_ally"
+                            } else {
+                                "killer"
+                            });
+                        }
                         if layers {
                             rule["grant"] =
                                 json!({"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]});
@@ -286,9 +326,10 @@ impl FieldCatalog {
                 json!({"holders":holders,"noStack":no_stack,"caps":{},"steps":steps,"temporary":temp}),
             );
         }
+        let mut copy_seq = 0;
         for u in &r.units {
             let items = list(&r.pieces[&u["id"].to_string()]["visual"], "items")?;
-            for item in items {
+            for (slot, item) in items.iter().enumerate() {
                 let key = item.as_str().ok_or("unknown item ID")?;
                 let rec = self
                     .items
@@ -309,14 +350,48 @@ impl FieldCatalog {
                     );
                     state.items = json!({"$map":[]});
                 }
-                if rec["effect"] != "damaged_cold" {
-                    return Err(format!("raw item behaviour for {key}"));
+                let suffix = if items[..slot].contains(item) {
+                    copy_seq += 1;
+                    format!("#{copy_seq}")
+                } else {
+                    String::new()
+                };
+                let mut on = |event: &str, rule: Value| -> Result<()> {
+                    if hooks[event].is_null() {
+                        hooks[event] = json!([]);
+                    }
+                    hooks[event]
+                        .as_array_mut()
+                        .ok_or("invalid item hooks")?
+                        .push(json!({"owner":u["id"],"once":false,"rule":rule}));
+                    Ok(())
+                };
+                match rec["key"].as_str() {
+                    Some("act1autochess_equip_acarm063_global_buff") => on(
+                        "hit",
+                        json!({
+                        "kind":"guarded_hit","guard":"source","effect":{"name":"distance_damage",
+                        "radius":rec["radius"],"scale":rec["damage_scale"]}}),
+                    )?,
+                    Some("act3autochess_equip_acarm132_global_buff") => {
+                        let seq = r.timers.len() + 1;
+                        r.timers
+                            .push(json!({"seq":seq,"owner":u["id"],"members":null,
+                            "due":1.,"interval":1.,"count":0,"cancelled":false,
+                            "rule":{"kind":"glove","key":format!("item:{key}{suffix}:glove"),
+                                    "step":rec["attack_speed"],"cap":rec["atk_speed_layer_max"],
+                                    "layers":0,"broken":false}}));
+                        for event in ["damaged", "deploy"] {
+                            on(event, json!({"kind":"glove_reset","seq":seq}))?;
+                        }
+                    }
+                    None if rec["effect"] == "damaged_cold" => on(
+                        "damaged",
+                        json!({
+                        "kind":"damaged_cold","prob":rec["prob"],"duration":rec["duration"]}),
+                    )?,
+                    _ => return Err(format!("raw item behaviour for {key}")),
                 }
-                let h = json!({"owner":u["id"],"once":false,"rule":{"kind":"damaged_cold","prob":rec["prob"],"duration":rec["duration"]}});
-                if hooks["damaged"].is_null() {
-                    hooks["damaged"] = json!([]);
-                }
-                hooks["damaged"].as_array_mut().unwrap().push(h);
             }
         }
         Ok(state)

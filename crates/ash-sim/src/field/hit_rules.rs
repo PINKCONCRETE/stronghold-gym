@@ -2,9 +2,51 @@
 use super::{EntityId, Field, Result};
 use serde_json::{Value, json};
 
+pub(super) const BLUE_POISON: &str =
+    "7f1fa6ab18061c7502eaca156f7b8e4946750244f2e41e4d5f08fdc4fb5dbe97";
+
 pub(super) const DRIZZLE: &str = "defb1584460cd83e38d9626c49832fbf7f66134e3c68e9d631c4e107c9a17ba1";
 
 impl Field {
+    // Each caster owns a separate DoT. A refresh extends its remaining
+    // lifetime but does not postpone the already scheduled next pulse.
+    pub(super) fn blue_poison(
+        &mut self,
+        i: usize,
+        j: usize,
+        duration: f64,
+        damage: f64,
+    ) -> Result<()> {
+        let source = self.units[i].id;
+        let key = format!("bluep:poison:{source}");
+        if let Some(b) = self.units[j].buffs.iter_mut().find(|b| b.key == key) {
+            if b.on_tick.as_deref() != Some(BLUE_POISON) || b.source != Some(source) {
+                return Err("unverified poison refresh".into());
+            }
+            self.next_buff_seq = self
+                .next_buff_seq
+                .checked_add(1)
+                .ok_or("buff sequence overflow")?;
+            b.time_left = b.time_left.map(|t| t.max(duration));
+            b.duration = b.duration.map(|t| t.max(duration));
+            self.units[j].invalidate_stats();
+            return Ok(());
+        }
+        self.replace(j, &key, duration, Some(source), Value::Null)?;
+        let b = self.units[j]
+            .buffs
+            .iter_mut()
+            .find(|b| b.key == key)
+            .ok_or("missing poison effect")?;
+        let mut details = super::buff_list::BuffDetails::extended();
+        details["tags"] = json!(["talent", "dot"]);
+        b.details = Some(details);
+        b.data = Some(json!({"dmg":damage}));
+        b.interval = 1.;
+        b.on_tick = Some(BLUE_POISON.into());
+        Ok(())
+    }
+
     pub(super) fn add_command_shield(&mut self, i: usize, key: &str) -> Result<()> {
         let previous = self.units[i].buffs.iter().find(|b| b.key == key);
         let hits = previous
@@ -30,25 +72,6 @@ impl Field {
             self.event(json!(["status", self.units[i].id, key, 1]));
         }
         Ok(())
-    }
-
-    fn arcane_layers(&self, pid: &str) -> Result<f64> {
-        let p = self
-            .players
-            .iter()
-            .find(|p| p.id == pid)
-            .ok_or("unknown arcane player")?;
-        let live =
-            &p.counters.as_ref().ok_or("missing arcane player state")?["bonds"]["arcaneShip"];
-        let layer = &self.lifecycle.as_ref().unwrap()["layerState"];
-        if layer["noStack"]
-            .as_array()
-            .is_some_and(|xs| xs.iter().any(|x| x == "arcaneShip"))
-        {
-            return Ok(0.);
-        }
-        Ok(live["layers"].as_f64().unwrap_or(0.).max(0.)
-            + layer["temporary"][pid]["arcaneShip"].as_f64().unwrap_or(0.))
     }
 
     pub(super) fn apply_after_hit(
@@ -448,7 +471,8 @@ impl Field {
                     return Ok(());
                 }
                 let scale = (bb["atk_base"].as_f64().unwrap_or(0.)
-                    + bb["atk_per_stack"].as_f64().unwrap_or(0.) * self.arcane_layers(pid)?)
+                    + bb["atk_per_stack"].as_f64().unwrap_or(0.)
+                        * self.effective_layers(pid, "arcaneShip")?)
                 .abs();
                 if scale > 0. {
                     if !ordinary
@@ -457,6 +481,7 @@ impl Field {
                             origin,
                             super::strike::HitOrigin::Precomputed
                                 | super::strike::HitOrigin::Element
+                                | super::strike::HitOrigin::Ability
                         )
                     {
                         return Err("arcane deferred or non-normal hit classification".into());
@@ -509,7 +534,7 @@ impl Field {
                 met = true;
             }
             if e["noStack"] != true {
-                layers = layers.max(self.arcane_layers(&p.id)?);
+                layers = layers.max(self.effective_layers(&p.id, "arcaneShip")?);
             }
         }
         if met {

@@ -3,7 +3,7 @@
 #![cfg(not(ash_preview))]
 
 mod field_parity;
-use field_parity::{prepared, run, tapes, verify};
+use field_parity::{prepared, run, run_at, tapes, verify};
 use serde_json::{Value, json};
 
 fn replace(spec: &Value, bot: bool, scale: Option<(f64, f64)>) -> Value {
@@ -27,6 +27,55 @@ fn replace(spec: &Value, bot: bool, scale: Option<(f64, f64)>) -> Value {
         }
     }
     out
+}
+
+fn with_empty_bond(spec: &Value, scale: Option<(f64, f64)>) -> Value {
+    let mut out = replace(spec, true, scale);
+    let p = &mut out["players"][0];
+    let mut mirror = p["units"][0].clone();
+    mirror["uid"] = json!(99);
+    mirror["chessId"] = json!("chess_char_1_20_a");
+    mirror["skillIndex"] = Value::Null;
+    mirror["row"] = json!(9);
+    mirror["col"] = json!(7);
+    p["units"].as_array_mut().unwrap().push(mirror);
+    p["bonds"]["emptyShip"] = json!({"active":true,"count":2,"layers":0,"tier":1});
+    out
+}
+
+fn at(row: &Value, tick: u32) -> &Value {
+    &row["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f[0] == tick)
+        .unwrap()[2]
+}
+
+#[test]
+fn empty_ship_reduces_damage_for_the_whole_seat_but_boosts_only_members() {
+    let seed = 200352;
+    let cases = tapes(991337);
+    let case = cases.iter().find(|c| c.seed == seed).unwrap();
+    let spec = prepared(case).unwrap().normal_fields().unwrap()[0].take();
+    let row = run(seed, &with_empty_bond(&spec, None), true).unwrap();
+    assert_eq!(row["receipt"]["ticks"], 1355);
+    assert_eq!(row["receipt"]["rng"], 1774089327);
+    let initial = at(&row, 1);
+    for unit in 0..3 {
+        assert_eq!(
+            initial[unit][29][0],
+            json!(["bond:emptyShip",{"physTakenMul":0.8,"artsTakenMul":0.8}])
+        );
+    }
+    assert_eq!(initial[0][29].as_array().unwrap().len(), 1);
+    for member in [1, 2] {
+        assert_eq!(
+            initial[member][29][1],
+            json!(["bond:emptyShip:dmg",{"dmgDealtMul":1.2}])
+        );
+    }
+    verify(&[row]);
 }
 
 #[test]
@@ -77,9 +126,61 @@ fn default_gift_kits_and_nonlethal_element_hits() {
         rows.push(row);
     }
     verify(&rows);
-    // A skill window with friendly attacks must not turn into normal strikes.
-    assert_eq!(
-        run(seed, &replace(&spec, true, Some((4., 0.02))), false).unwrap_err(),
-        r#"tick 1397: ally action 2: "skchr_acrbot_1" before attack on 6: Acrbot S1 cleanse, status immunity and friendly attacks"#
-    );
+}
+
+#[test]
+fn acrbot_cleanses_on_cast_and_hits_allies_even_between_waves() {
+    let seed = 200352;
+    let cases = tapes(991337);
+    let case = cases.iter().find(|c| c.seed == seed).unwrap();
+    let spec = prepared(case).unwrap().normal_fields().unwrap()[0].take();
+
+    // The original cast boundary. No friendly operator is in range.
+    let ordinary = run_at(
+        seed,
+        &replace(&spec, true, Some((4., 0.02))),
+        Some(&[1397, 1398]),
+    )
+    .unwrap();
+    assert_eq!(ordinary["receipt"]["ticks"], 1955);
+    assert_eq!(ordinary["receipt"]["rng"], 3541713943_u32);
+    assert_eq!(at(&ordinary, 1397)[1][19][3], false);
+    assert_eq!(at(&ordinary, 1398)[1][19][3], true);
+
+    // Cold from the first death blast is removed at cast. A second
+    // blast lands during the skill and cannot reapply cold.
+    let mut cold = replace(&spec, true, Some((8., 0.02)));
+    for s in cold["spawns"].as_array_mut().unwrap() {
+        s["enemyKey"] = json!("enemy_1067_snslime");
+    }
+    let cleanse = run_at(seed, &cold, Some(&[1217, 1218, 1248])).unwrap();
+    assert_eq!(cleanse["receipt"]["ticks"], 1278);
+    assert_eq!(cleanse["receipt"]["rng"], 1774089327);
+    assert_eq!(at(&cleanse, 1217)[1][27], true);
+    for tick in [1218, 1248] {
+        assert_eq!(at(&cleanse, tick)[1][19][3], true);
+        assert_eq!(at(&cleanse, tick)[1][27], false);
+    }
+
+    // One enemy plus one ally, then only an ally. A late spawn keeps
+    // the field alive through the entire skill window.
+    let mut gap = with_empty_bond(&spec, Some((4., 0.02)));
+    gap["spawns"][1]["mods"]["hpMul"] = json!(1.25);
+    let mut delayed = gap["spawns"][0].clone();
+    delayed["time"] = json!(78.);
+    delayed["count"] = json!(1);
+    gap["spawns"].as_array_mut().unwrap().push(delayed);
+    let rage = run_at(seed, &gap, Some(&[1398, 1427, 1428, 1998])).unwrap();
+    assert_eq!(rage["receipt"]["ticks"], 2657);
+    assert_eq!(rage["receipt"]["rng"], 510417987);
+    assert_eq!(at(&rage, 1398)[2][1], true);
+    assert_eq!(at(&rage, 1427)[2][1], true);
+    assert_eq!(at(&rage, 1428)[2][1], false);
+    assert_eq!(at(&rage, 1428)[1][20][0], 18);
+    assert_eq!(at(&rage, 1998)[1][19][3], false);
+    let stats = &rage["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"];
+    assert_eq!(stats[1]["dmg"].as_f64(), Some(8035.));
+    assert_eq!(stats[1]["kills"], 3);
+    assert_eq!(stats[2]["taken"].as_f64(), Some(2721.));
+    verify(&[ordinary, cleanse, rage]);
 }

@@ -637,6 +637,31 @@ impl Field {
             for (n, h) in list.iter().enumerate() {
                 let owner = h.owner.map(|id| self.lookup(id)).transpose()?;
                 match (&h.rule, owner) {
+                    (Rule::AlchemyCoverage(zone), None) if !h.once => self.sync_alchemy(*zone)?,
+                    (Rule::SeriousMode { max, threshold }, Some(i)) if !h.once => {
+                        self.serious_mode(i, *max, *threshold)?
+                    }
+                    (Rule::AcrbotRage, Some(i)) if !h.once => self.acrbot_idle_swing(i, observe)?,
+                    (
+                        Rule::HaloGrowth {
+                            interval,
+                            step,
+                            max,
+                        },
+                        Some(i),
+                    ) if !h.once => {
+                        self.halo_growth(i, *interval, *step, *max)?;
+                    }
+                    (
+                        Rule::AstesiaGrowth {
+                            interval,
+                            step,
+                            max,
+                        },
+                        Some(i),
+                    ) if !h.once => {
+                        self.astesia_growth(i, *interval, *step, *max)?;
+                    }
                     (Rule::ConditionalStat(rule), Some(i)) if !h.once => {
                         self.check_stat_condition(i, rule)?
                     }
