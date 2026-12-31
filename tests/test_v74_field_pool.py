@@ -21,13 +21,26 @@ from ash_sim.tactical_env import (
 native = pytest.importorskip("ash_battle_batch")
 RAW = Path(__file__).resolve().parents[1] / "research/v7/raw/v73"
 SEATS = (0, 1, 2, 3)
-# Exact native boundary after the crate and Caledo fields in seat zero have settled.
-R1_ERRORS = {
-    439900: "R1 act3autochess_m04 n:p_1 construction: raw chess construction for "
-    '"chess_char_1_07_a" (uid 4)',
-    991337: "R1 act3autochess_m02 n:p_1 construction: raw chess construction for "
-    '"chess_char_1_12_a" (uid 4)',
+# The v73 tapes stopped before these first R2 observations. Digests from
+# replaying the same public actions through the pinned Node Gym.
+R2_WIRES = {
+    439900: "69a7ed9187ed242152a9078ad77ce6ad1e708ca7be588ced68e04bad3fa59dbb",
+    991337: "8ad256265c986edcec9a86318213d5dc089700c8a80e09c5c79c749b7f81bc10",
 }
+# Keep both serial and pooled error paths covered by other public tapes.
+R1_ERRORS = {
+    200009: "R1 act3autochess_m06 n:p_1 construction: raw active bond skillfulShip",
+    200164: "R1 act3autochess_m02 n:p_1 construction: raw active bond skillfulShip",
+}
+
+
+def blocked_tape(seed: int) -> list[list[int]]:
+    archive = RAW.parent / "v75" / "audit-1024.json.gz"
+    rows = json.loads(gzip.decompress(archive.read_bytes()))["cases"]
+    return [
+        list(map(int, action))
+        for action in next(row["tape"] for row in rows if row["seed"] == seed)
+    ]
 
 
 def tape(seed: int) -> dict[str, Any]:
@@ -56,26 +69,50 @@ def test_field_pool_keeps_receipts_and_snapshots_in_seat_order(threads: int) -> 
                 serial.place(seat, primary - 37, tile, direction)
         saved = serial.save_state()
         match = native.NativeMatchOpening.from_snapshot(saved)
-        if case["seed"] in R1_ERRORS:
-            first = json.dumps(case["fields"][0]).encode()
-            assert list(map(json.loads, pool.resolve_raw([first]))) == case["receipts"][:1]
-            for _ in range(2):
-                with pytest.raises(ValueError) as error:
-                    pool.resolve_opening(match)
-                assert str(error.value) == R1_ERRORS[case["seed"]]
-                assert match.save_state() == saved
-        else:
-            expected = serial.resolve_normal_fields()
-            assert json.loads(expected) == case["receipts"]
-            for _ in range(2):
-                assert pool.resolve_opening(match) == expected
-                assert match.save_state() == serial.save_state()
+        expected = serial.resolve_normal_fields()
+        assert json.loads(expected) == case["receipts"]
+        for _ in range(2):
+            assert pool.resolve_opening(match) == expected
+            assert match.save_state() == serial.save_state()
+
+    for seed, reason in R1_ERRORS.items():
+        match = native.NativeMatchOpening("mode_multi_abyss", seed, 4)
+        for primary, tile, direction in blocked_tape(seed):
+            if primary >= 64:
+                match.draft_step(json.loads(match.observation())["active"], primary)
+                continue
+            seat = match.prep_seat()
+            if primary == 63:
+                match.ready(seat)
+            elif primary == 7:
+                match.freeze(seat)
+            elif primary < 5:
+                match.buy(seat, primary)
+            else:
+                assert 37 <= primary < 55
+                match.place(seat, primary - 37, tile, direction)
+        saved = match.save_state()
+        prepared = match.ready_snapshot()
+        for _ in range(2):
+            with pytest.raises(ValueError) as serial_error:
+                match.resolve_normal_fields()
+            assert str(serial_error.value) == reason
+            assert match.ready_snapshot() == prepared
+            with pytest.raises(ValueError) as error:
+                pool.resolve_opening(match)
+            assert str(error.value) == reason
+            assert match.save_state() == saved
 
 
 def test_shared_pool_across_concurrent_matches_and_failed_ready() -> None:
-    seeds = (97330, 439900, 97330, 991337)
-    plans = [tape(seed) for seed in seeds]
-    steps = [plan["picks"] + plan["prepTape"] for plan in plans]
+    seeds = (97330, 200009, 439900, 200164, 991337)
+    steps = []
+    for seed in seeds:
+        if seed in R1_ERRORS:
+            steps.append(blocked_tape(seed))
+        else:
+            plan = tape(seed)
+            steps.append([step["action"] for step in plan["picks"] + plan["prepTape"]])
     mode = pinned_competitive_mode()[0]
     spec = TacticalMatchSpec("pool", mode, SEATS, 0.0, 0, 0.0)
     fields = native.NativeFieldPool(2)
@@ -93,19 +130,22 @@ def test_shared_pool_across_concurrent_matches_and_failed_ready() -> None:
         for offset in range(max(map(len, steps)) - 1):
             active = [idx for idx, plan in enumerate(steps) if offset < len(plan) - 1]
             vector.step_batch(
-                active, np.array([steps[idx][offset]["action"] for idx in active], dtype=np.int64)
+                active, np.array([steps[idx][offset] for idx in active], dtype=np.int64)
             )
-        ready = np.array([plan[-1]["action"] for plan in steps], dtype=np.int64)
+        ready = np.array([plan[-1] for plan in steps], dtype=np.int64)
         with pytest.raises(TacticalBatchError) as error:
             vector.step_batch(range(len(seeds)), ready)
         assert {idx: str(exc) for idx, exc in error.value.failures.items()} == {
             idx: R1_ERRORS[seeds[idx]] for idx in (1, 3)
         }
         results = vector.recv_ready(wait_all=True)
-        assert [result.env_idx for result in results] == [0, 2]
+        assert [result.env_idx for result in results] == [0, 2, 4]
         for result in results:
             digest = hashlib.sha256(result.next_obs_u8.tobytes()).hexdigest()
-            assert digest == plans[result.env_idx]["readyTransitions"][3]["after"]
+            seed = seeds[result.env_idx]
+            assert digest == (
+                R2_WIRES[seed] if seed in R2_WIRES else tape(seed)["readyTransitions"][3]["after"]
+            )
             assert result.info["round"] == 2
         assert vector.pending_count == 0
 

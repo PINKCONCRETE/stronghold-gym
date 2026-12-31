@@ -271,6 +271,10 @@ impl Field {
         for (h_index, h) in list.iter().enumerate() {
             match &h.rule {
                 Rule::IndomDeploy if !h.once => self.spend_free_deploy(i)?,
+                Rule::Unknown { symbol }
+                    if !h.once
+                        && symbol == super::indigo::DEPLOY
+                        && h.owner.is_some_and(|owner| owner != id) => {}
                 Rule::DeployBond(rule) if !h.once => self.deploy_bond(i, h.owner, false, rule)?,
                 Rule::DeployTalent(rule) if !h.once => self.deploy_talent(
                     self.lookup(h.owner.ok_or("missing deployment talent owner")?)?,

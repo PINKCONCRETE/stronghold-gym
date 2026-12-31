@@ -148,7 +148,7 @@ impl Field {
         Ok(())
     }
 
-    fn allies_in_grid(&mut self, i: usize) -> Result<Vec<usize>> {
+    pub(super) fn allies_in_grid(&mut self, i: usize) -> Result<Vec<usize>> {
         let mut selected = Vec::new();
         for n in 0..self.allies.len() {
             let j = self.lookup(self.allies[n])?;

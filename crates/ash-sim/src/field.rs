@@ -31,6 +31,7 @@ mod gun;
 mod healing;
 mod hit_rules;
 mod hunter;
+mod indigo;
 mod indom;
 mod injury_runtime;
 mod layers;
@@ -56,6 +57,7 @@ mod skill_state;
 mod skill_windows;
 mod spatial;
 mod styling;
+mod tier_one;
 mod varkis;
 mod vigil_dp;
 use skill_state::SkillState;
@@ -899,6 +901,8 @@ pub struct Field {
     #[serde(skip)]
     caledo: caledo::Runtime,
     #[serde(skip)]
+    tier_one: tier_one::Runtime,
+    #[serde(skip)]
     crate_breaks: BTreeMap<u64, (EntityId, EntityId)>,
     #[serde(skip)]
     pub(crate) obstacle_terrain: stage_terrain::Parameters,
@@ -1640,6 +1644,12 @@ impl Field {
             return Ok(());
         }
         if let Rule::Unknown { symbol } = &t.rule {
+            if symbol == tier_one::LETO_TICK {
+                return self.leto_tick(t.owner.ok_or("missing Leto aura owner")?);
+            }
+            if symbol == tier_one::QUERCUS_TICK {
+                return self.quercus_tick(t.owner.ok_or("missing Quercus aura owner")?);
+            }
             if symbol == "36d92ccc053010a8d958a2fca5c3c781d78c83f6bea0cdebe463507440c60303" {
                 return self.wanted_timer();
             }
@@ -2087,10 +2097,14 @@ impl Field {
                 Some(value) => value.as_str(),
                 None => profile.can_attack.as_deref(),
             };
-            if let Some(symbol) = predicate
-                && !u.can_attack_using(symbol)?
-            {
-                continue;
+            match predicate {
+                Some(indigo::CAN_ATTACK) => {
+                    if !self.indigo_can_attack(i)? {
+                        continue;
+                    }
+                }
+                Some(symbol) if !u.can_attack_using(symbol)? => continue,
+                _ => {}
             }
             if self.format < 5 {
                 return Err(format!("attackCommit entity {id}: missing targeting state"));
@@ -2145,6 +2159,7 @@ impl Field {
                 // Touch's heal multiplier and SP gift reject regen. Papyrus's
                 // shield also excludes self-targeted regeneration.
                 let inactive_on_regen = matches!(&h.rule, Rule::Unknown { symbol } if matches!(symbol.as_str(),
+                    tier_one::CHESTNUT_HEAL |
                     "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545"
                     | "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e"
                     | "fca31882b4f02d751542062096dbcaff28ae94792b07e2555a469759b6affee7"

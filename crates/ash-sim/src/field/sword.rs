@@ -232,8 +232,8 @@ impl Field {
         let [mut dx, mut dy] = match source.extras.as_ref().unwrap()["dir"].as_str() {
             Some("RIGHT") => [1., 0.],
             Some("LEFT") => [-1., 0.],
-            Some("UP") => [0., -1.],
-            Some("DOWN") => [0., 1.],
+            Some("UP") => [0., 1.],
+            Some("DOWN") => [0., -1.],
             other => return Err(format!("unknown push direction {other:?}")),
         };
         let target = &mut self.units[j];

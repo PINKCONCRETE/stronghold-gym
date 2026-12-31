@@ -70,7 +70,10 @@ pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
         catalog.construct_value(spec)?.rollout(None, |f| {
             let (tick, rng, end) = f.progress();
             if tick.is_multiple_of(60)
-                || matches!(tick, 1 | 34 | 45 | 84 | 85 | 1002 | 1032 | 1452)
+                || matches!(
+                    tick,
+                    1 | 34 | 45 | 84 | 85 | 1002 | 1032 | 1033 | 1124 | 1125 | 1452
+                )
                 || end
             {
                 let state = serde_json::to_value(f).unwrap();
@@ -80,6 +83,7 @@ pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
                     .iter()
                     .map(|u| {
                         let e = &u["extras"];
+                        let sk = &u["skill"];
                         let has = |key: &str| {
                             u["buffs"]
                                 .as_array()
@@ -106,7 +110,43 @@ pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
                             e["memory"]["mireStacks"],
                             e["memory"]["mireTriggers"],
                             e["memory"]["pollutedAt"],
-                            has("ab:refraction")
+                            has("ab:refraction"),
+                            [
+                                sk["id"],
+                                sk["sp"],
+                                sk["charges"],
+                                sk["active"],
+                                sk["pending"],
+                                sk["activations"],
+                                sk["lastStart"].as_f64()
+                            ],
+                            [
+                                e["attacks"],
+                                u["heal"],
+                                e["memory"]["meteoLastId"],
+                                e["memory"]["meteoProc"],
+                                e["memory"]["chnutDirect"],
+                                e["trait"]["funnelScale"],
+                                e["trait"]["funnelTarget"],
+                                e["trait"]["stored"],
+                                e["memory"]["indigoAcc"]
+                            ],
+                            [
+                                has("frncat:s1"),
+                                has("protect"),
+                                has("jaksel:evadeAspd"),
+                                has("stun"),
+                                has("bind"),
+                                has("slow"),
+                                has("tremble")
+                            ],
+                            u["buffs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter_map(|b| b["key"].as_str())
+                                .filter(|k| k.starts_with("leto:rush:"))
+                                .collect::<Vec<_>>()
                         ])
                     })
                     .collect();

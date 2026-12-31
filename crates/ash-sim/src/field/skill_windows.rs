@@ -98,19 +98,25 @@ impl Field {
         let rules = sk.get("startRules").cloned().ok_or("missing cast rules")?;
         let volley = rules["onStart"] == super::hunter::START
             && matches!(sk["kind"].as_str(), Some("charges" | "instant"));
+        let attack_window = self.has_operator_captures(i);
+        let instant = sk["kind"] == "instant" && attack_window;
         if sk["startRules"]["onStart"] == super::bombard::START && sk["kind"] == "ammo" {
             return self.begin_lock(i, &mut sk, observe);
         }
-        if (!volley && sk["kind"] != "duration")
+        if (!volley && !instant && sk["kind"] != "duration")
             || sk["rule"] != "DEFAULT"
             || sk["triggerAllies"] == true
             || (sk["healSkill"] == true
                 && u.extras
                     .as_ref()
                     .is_none_or(|e| e["combat"]["heal"].is_null()))
-            || (sk["hasAttack"] == true && rules["onStart"] != super::varkis::START)
+            || (sk["hasAttack"] == true
+                && !attack_window
+                && rules["onStart"] != super::varkis::START)
             || sk["active"] == true
-            || rules["targeting"] != false
+            || (rules["targeting"] != false
+                && !(attack_window
+                    && matches!(sk["id"].as_str(), Some("skchr_whitew_2" | "skchr_leto_2"))))
             || u.flag("silence")
             || (sk["manual"] == true
                 && sk["opReadyAt"]
@@ -211,7 +217,8 @@ impl Field {
         let id = u.id;
         let rules = sk["startRules"].clone();
         let locks = sk["kind"] == "ammo" && rules["onStart"] == super::bombard::START;
-        if (!locks && sk["kind"] != "duration") || sk["active"] == true {
+        let instant = sk["kind"] == "instant" && self.has_operator_captures(i);
+        if (!locks && !instant && sk["kind"] != "duration") || sk["active"] == true {
             return Err("unsupported cast window".into());
         }
         let charges = sk["charges"].as_f64().ok_or("missing charges")?;
@@ -229,7 +236,11 @@ impl Field {
             sk["opReadyAt"] = json!(self.time + 3.0);
         }
         sk["active"] = json!(true);
-        sk["timeLeft"] = json!(sk["duration"].as_f64().ok_or("missing duration")?.max(0.01));
+        if instant {
+            sk["pending"] = sk["hasAttack"].clone();
+        } else {
+            sk["timeLeft"] = json!(sk["duration"].as_f64().ok_or("missing duration")?.max(0.01));
+        }
         sk["ammoLeft"] = json!(0);
         sk["ammoMax"] = json!(0);
         if locks {
@@ -253,12 +264,40 @@ impl Field {
             .ok_or("missing attack profile")?
             .active = true;
         let attack = &rules["window"]["attack"];
-        if rules["targeting"] == true || (attack.is_object() && attack["$undefined"] != true) {
+        if instant && sk["pending"] == true {
+            let attack = self
+                .operator_captures(i)?
+                .get("attack")
+                .ok_or("missing instant attack")?;
+            self.apply_window(i, sk, &json!({"attack":attack}))?;
+        } else if sk["id"] == "skchr_leto_2" && rules["targeting"] == true {
+            let targeting = self
+                .operator_captures(i)?
+                .get("targeting")
+                .ok_or("missing Leto targeting")?;
+            self.apply_window(i, sk, &json!({"targeting":targeting}))?;
+        } else if rules["targeting"] == true || (attack.is_object() && attack["$undefined"] != true)
+        {
             self.apply_window(i, sk, &rules["window"])?;
         }
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
+            Some(super::indigo::START) if sk["id"] == "skchr_indigo_2" => {
+                self.units[i].extras.as_mut().unwrap()["memory"]["indigoAcc"] = json!(0);
+            }
+            Some(super::tier_one::LETO_START) if sk["id"] == "skchr_leto_2" => {
+                self.leto_start(i, sk, observe)?
+            }
+            Some(super::tier_one::BRANCH_START) if sk["id"] == "skchr_branch_2" => {
+                self.branch_start(i, sk)?
+            }
+            Some(super::drones::CLICK_START) if sk["id"] == "skchr_cammou_2" => {
+                self.click_start(i, sk)?;
+            }
+            Some(super::tier_one::CHESTNUT_START) if sk["id"] == "skchr_chnut_1" => {
+                self.chestnut_start(i, sk)?;
+            }
             Some(super::varkis::START) => self.set_varkis_decay(i, None)?,
             Some(super::caledo::START) if sk["id"] == super::caledo::SKILL => {
                 self.caledo_mirror(i)?;
@@ -532,6 +571,9 @@ impl Field {
                 }
             }
         }
+        if instant && sk["pending"] != true {
+            self.end_skill_window(i, sk, false, observe)?;
+        }
         Ok(())
     }
 
@@ -627,6 +669,24 @@ impl Field {
         }
         let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
+            Some(super::tier_one::LETO_END) if sk["id"] == "skchr_leto_2" => {
+                let profile = u.extras.as_mut().unwrap()["memory"]["letoProf"].take();
+                if !profile.is_object() {
+                    return Err("missing Leto base profile".into());
+                }
+                sk["endRules"]["baseProfile"] = profile.clone();
+                rules["baseProfile"] = profile;
+            }
+            Some(super::drones::CLICK_END) if sk["id"] == "skchr_cammou_2" => {
+                let rel = u.extras.as_mut().unwrap()["memory"]["cammou"].take();
+                if rel["key"] != "funnelMul"
+                    || rel["mul"]["$callback"] != super::drones::SINGLE_RAMP
+                {
+                    return Err("missing Click drone profile".into());
+                }
+                rules["baseProfile"]["funnelMul"] = rel["mul"].clone();
+                sk["endRules"]["baseProfile"]["funnelMul"] = rel["mul"].clone();
+            }
             Some(super::varkis::END) => {}
             Some(super::caledo::END) if sk["id"] == super::caledo::SKILL => {}
             Some("413ead5293194627f6627cda43552da2f03a02fbb3891624d1cb6278f01b3598")
@@ -701,6 +761,13 @@ impl Field {
                 return Err("one-shot skillEnd listener".into());
             }
             match &hook.rule {
+                Rule::Unknown { symbol }
+                    if symbol == super::tier_one::BRANCH_HEAL && hook.owner.is_some() =>
+                {
+                    if hook.owner == Some(id) && duration_expired && self.units[i].alive {
+                        self.branch_recover(i)?;
+                    }
+                }
                 Rule::InjuryAura(aura) => {
                     if hook.owner == Some(id) {
                         self.sync_injury_aura(i, aura, None)?;

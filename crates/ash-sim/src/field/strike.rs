@@ -11,6 +11,17 @@ pub(super) fn no_enemy_callback(u: &super::Unit, name: &str) -> bool {
         })
 }
 
+// Swimming cancels only damage carrying the deepsea or drown tag. Neither
+// ordinary strikes nor sand, anger bursts and active Originium have those tags.
+pub(super) fn no_non_water_hit_callback(u: &super::Unit) -> bool {
+    u.side != "enemy"
+        || no_enemy_callback(u, "hitIn")
+        || u.enemy_ability["list"].as_array().is_some_and(|l| {
+            l.iter()
+                .all(|a| a["hitIn"].is_null() || a["hitIn"]["$callback"] == super::deepsea::HIT)
+        })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum CombatGuard {
@@ -352,6 +363,23 @@ impl Field {
         let count = hooks.len();
         for n in range.start..range.end.min(count) {
             let h = &self.hooks[name][n];
+            if name == "hit"
+                && !h.once
+                && h.owner.is_some()
+                && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::drones::CLICK_HIT)
+            {
+                if h.owner == Some(self.units[i].id)
+                    && self.units[i].skill_active
+                    && attack.ok_or("missing Click attack identity")?
+                {
+                    let sk = self.units[i].skill.as_ref().ok_or("missing Click skill")?;
+                    if sk["id"] == "skchr_cammou_2" {
+                        let params = super::drones::click_stun_params(sk)?;
+                        self.click_stun(i, j, params)?;
+                    }
+                }
+                continue;
+            }
             if name == "attack"
                 && !h.once
                 && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::SETTLE_ATTACK)
@@ -528,6 +556,12 @@ impl Field {
                         continue;
                     }
                     "source" if owner != i || self.units[j].side != "enemy" => continue,
+                    "source" if effect["symbol"] == super::tier_one::METEORITE_HIT => {
+                        if attack.ok_or("missing Meteorite attack identity")? {
+                            amount_scale *= self.meteorite_scale(i)?;
+                        }
+                        continue;
+                    }
                     "pack_owner" => {
                         let Some(w) = self.live_pack(owner)? else {
                             continue;
@@ -813,12 +847,7 @@ impl Field {
                     CombatGuard::MedicPriority=>h.owner!=Some(s.id)||!s.skill_active||name=="beforeAttack"&&s.extras.as_ref().unwrap()["combat"]["dmgType"]=="heal",
                     CombatGuard::FunnelTarget => name == "beforeAttack" && h.owner.is_some(),
                     CombatGuard::AllyTarget => t.side != "ally",
-                    CombatGuard::EnemyTargetAbility => {
-                        // The sourced direct-hit path does not carry the deepsea/drown periodic tags.
-                        t.side != "enemy" || no_enemy_callback(t, "hitIn")
-                            || t.enemy_ability["list"].as_array().is_some_and(|l|l.iter().all(|a|
-                                a["hitIn"].is_null() || a["hitIn"]["$callback"]==super::deepsea::HIT))
-                    }
+                    CombatGuard::EnemyTargetAbility => no_non_water_hit_callback(t),
                     CombatGuard::SourceBonds => {
                         for row in life["hitBonds"]
                             .as_array()
@@ -896,6 +925,7 @@ impl Field {
                 // RNG when another unit attacks. The second family also requires
                 // an active owner skill. A matching, active body still dispatches.
                 Rule::Unknown { symbol } if name == "beforeAttack" && h.owner.is_some() => match symbol.as_str() {
+                    super::indigo::RETARGET => h.owner != Some(s.id),
                     "a02a7ee87945400274e35cf0a160f23b3a64e32598ce3934690a27d8822f3962"=>
                         h.owner!=Some(s.id) || !s.skill_active || s.skill.as_ref().is_none_or(|sk|sk["id"]!="skchr_logos_2"),
                     "26a2ede4b97998d389418b813144deb00c8806c5b834a78efab490163388e8a7"
@@ -979,11 +1009,12 @@ impl Field {
             return self.healing_attack(i, observe);
         }
         let store_energy = prof.get("storeEnergy").is_some_and(|v| !v.is_null());
+        let indigo = store_energy && super::indigo::profile(prof) && self.has_operator_captures(i);
         if let Some(callback) = prof.get("canAttack").filter(|v| !v.is_null()) {
             let symbol = callback["$callback"]
                 .as_str()
                 .ok_or("missing canAttack callback identity")?;
-            if !u.can_attack_using(symbol)? {
+            if !indigo && !u.can_attack_using(symbol)? {
                 if store_energy {
                     return Err("energy storage when canAttack is false".into());
                 }
@@ -998,6 +1029,9 @@ impl Field {
             .filter(|clock| clock.before_attack);
         let area_attack = prof.get("allInRange").is_some_and(|v| v == true)
             || prof.get("rangeAoe").is_some_and(|v| v == true);
+        if indigo && !self.indigo_can_attack(i)? {
+            return self.store_energy(i);
+        }
         let mut targets = self.select_targets(i)?;
         if targets.is_empty() {
             if armed.is_some_and(|clock| clock.trigger_allies) {
@@ -1020,6 +1054,9 @@ impl Field {
             }
             if targets.is_empty() {
                 self.units[i].had_target = Some(false);
+                if indigo {
+                    return self.store_energy(i);
+                }
                 if store_energy {
                     return Err("energy storage on an empty attack search".into());
                 }
@@ -1052,7 +1089,12 @@ impl Field {
             .as_ref()
             .and_then(|e| e["combat"].as_object())
             .ok_or("missing combat profile")?;
-        if u.skill.as_ref().is_some_and(|s| s.clock().special_attack) {
+        let pending = u
+            .skill
+            .as_ref()
+            .is_some_and(|s| s.clock().pending && s["kind"] == "instant")
+            && self.has_operator_captures(i);
+        if !pending && u.skill.as_ref().is_some_and(|s| s.clock().special_attack) {
             return Err("onAboutToAttack/skill attack profile".into());
         }
         let hunter = prof.get("canAttack").is_some_and(|v| {
@@ -1068,6 +1110,15 @@ impl Field {
         let lord = prof
             .get("dmgMul")
             .is_some_and(|v| v["$callback"] == super::projectiles::LORD_DAMAGE);
+        let lappland = prof
+            .get("dmgMul")
+            .is_some_and(|v| v["$callback"] == super::tier_one::LAPPLAND_DAMAGE)
+            && prof.get("isSkill").is_some_and(|v| v == true)
+            && self.has_operator_captures(i);
+        let fastshot = prof
+            .get("dmgMul")
+            .is_some_and(|v| v["$callback"] == super::tier_one::FASTSHOT)
+            && prof.get("flyScale").and_then(Value::as_f64) == Some(1.);
         let pack = prof
             .get("dmgMul")
             .is_some_and(|v| v["$callback"] == super::reinforcements::PACK_DAMAGE);
@@ -1077,7 +1128,9 @@ impl Field {
                 continue;
             }
             if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
-                || (lord && matches!(k.as_str(), "dmgMul" | "rangedScale"))
+                || (indigo && super::indigo::profile_key(k))
+                || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
+                || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
             {
                 continue;
             }
@@ -1140,7 +1193,13 @@ impl Field {
         let varkis = prof
             .get("skillOnHit")
             .is_some_and(|p| p["$callback"] == super::varkis::HIT);
-        if prof.contains_key("skillOnHit") && !directional && !varkis {
+        let mousse = prof
+            .get("skillOnHit")
+            .is_some_and(|v| v["$callback"] == super::tier_one::MOUSSE_HIT);
+        let frostleaf = prof
+            .get("skillOnHit")
+            .is_some_and(|v| v["$callback"] == super::tier_one::FROSTLEAF_HIT);
+        if prof.contains_key("skillOnHit") && !directional && !varkis && !mousse && !frostleaf {
             return Err("unmapped skill hit callback".into());
         }
         let fragile_hit = prof.get("skillOnEachHit").is_some_and(|v| {
@@ -1159,6 +1218,7 @@ impl Field {
             && (!prof.contains_key("skillOnEachHit") || caledo);
         if flag_skill
             && !skill_melee
+            && !self.has_operator_captures(i)
             && !fragile_hit
             && !directional
             && !(prof.get("sub").is_some_and(|v| v == "phalanx")
@@ -1205,7 +1265,12 @@ impl Field {
             .ok_or("missing damage type")?
             .to_owned();
         let scale = prof.get("atkScale").and_then(Value::as_f64).unwrap_or(1.0);
+        let mousse_hits = prof
+            .get("hitsFn")
+            .is_some_and(|f| f["$callback"] == super::tier_one::MOUSSE_HITS);
         let wolf_hits = match prof.get("hitsFn").filter(|f| !f.is_null()) {
+            Some(_) if indigo && ranged => false,
+            Some(_) if mousse_hits && !ranged => false,
             Some(f)
                 if f["$callback"]
                     == "fbeaeca66ce31554236eaccc9e44fb279c4ceb93c09894106b77998d6313ae02" =>
@@ -1217,9 +1282,21 @@ impl Field {
             None => false,
         };
         let profile_hits = prof.get("hits").and_then(Value::as_f64).unwrap_or(1.0);
-        let first = self.lookup(targets[0])?;
+        let mut first = self.lookup(targets[0])?;
         for n in 0..self.hooks.get("beforeAttack").map_or(0, Vec::len) {
             let h = &self.hooks["beforeAttack"][n];
+            if indigo
+                && h.owner == Some(id)
+                && !h.once
+                && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::indigo::RETARGET)
+            {
+                self.indigo_retarget(i, &mut targets)?;
+                if targets.is_empty() {
+                    return Ok(());
+                }
+                first = self.lookup(targets[0])?;
+                continue;
+            }
             if h.owner == Some(id)
                 && self.units[i].skill_active
                 && matches!(
@@ -1270,6 +1347,7 @@ impl Field {
             self.event(json!(["engage", id]));
         }
         let target_count = targets.len();
+        let energy = if indigo { self.release_energy(i)? } else { 0 };
         for (n, target) in targets.into_iter().enumerate() {
             let j = self.lookup(target)?;
             self.event(json!(["atk", id, target, vis]));
@@ -1277,10 +1355,15 @@ impl Field {
                 observe("allyTarget", Some(id.into()), self)?;
             }
             if ranged {
-                self.launch_shot(i, j, n, &vis)?
+                self.launch_charged_shot(i, j, n, &vis, if n == 0 { energy } else { 0 })?
             } else {
                 let raw = self.units[i].attack()? * (scale * self.units[i].mul("atkScaleMul")?);
-                let hits = if wolf_hits {
+                let hits = if mousse_hits {
+                    let prob = self.operator_captures(i)?["talent"]["prob"]
+                        .as_f64()
+                        .ok_or("missing Mousse probability")?;
+                    if self.draw() < prob { 2.0 } else { 1.0 }
+                } else if wolf_hits {
                     self.units[i].extras.as_ref().unwrap()["memory"]["shadows"]
                         .as_f64()
                         .unwrap_or(1.0)
@@ -1330,6 +1413,9 @@ impl Field {
                 if varkis {
                     self.varkis_hit(i)?;
                 }
+                if mousse {
+                    self.mousse_debuff(i, j)?;
+                }
             }
         }
         if directional {
@@ -1375,7 +1461,11 @@ impl Field {
                 self.strike_hook_slice("attack", i, first, n..n + 1)?;
             }
         }
-        if self.units[i]
+        if pending {
+            let mut sk = self.units[i].skill.take().ok_or("missing pending skill")?;
+            self.end_skill_window(i, &mut sk, false, observe)?;
+            self.units[i].skill = Some(sk);
+        } else if self.units[i]
             .skill
             .as_ref()
             .is_some_and(|s| s.clock().attack_sp)
@@ -1616,8 +1706,20 @@ impl Field {
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":t.id,"n":estimate.ceil()}]));
             return Ok(());
         }
-        let injury =
-            self.ordered_hp_injury(Some(i), j, DamageKind { ty, origin }, key, base, observe)?;
+        let injury = self.ordered_hp_injury(
+            Some(i),
+            j,
+            DamageKind { ty, origin },
+            key,
+            (base, expected * hook_mul),
+            observe,
+        )?;
+        if injury.dodged {
+            if injury.deferred_anger > 0. && self.units[i].alive {
+                self.element_hit(j, i, "anger", injury.deferred_anger)?;
+            }
+            return Ok(());
+        }
         let amount = injury.amount;
         let t = &self.units[j];
         let is_pool = t.boss_pool;

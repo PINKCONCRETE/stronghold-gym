@@ -8,6 +8,7 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Activation {
     Range,
+    Search,
     Full,
     External,
     Attack,
@@ -94,6 +95,7 @@ impl SkillState {
             let rule = self["rule"].as_str();
             let activation = match rule {
                 Some("ACTIVE_RANGE" | "CUSTOM_RANGE") => Activation::Range,
+                Some("SEARCH") if self["id"] == "skchr_indigo_2" => Activation::Search,
                 Some("SP_FULL") => Activation::Full,
                 Some("NEVER" | "TAKE_DAMAGE") => Activation::External,
                 Some("DEFAULT")
