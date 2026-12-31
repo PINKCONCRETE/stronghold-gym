@@ -8,6 +8,7 @@ mod ability_clock;
 mod actors;
 mod airflow;
 mod attraction;
+mod bands;
 mod bombard;
 pub mod boss_group;
 mod boss_settlement;
@@ -24,9 +25,12 @@ mod deployment;
 mod drones;
 mod echo;
 mod effects;
+mod ember;
+pub(crate) mod enemy_traits;
 mod enemy_zones;
 mod environment_damage;
 mod flight;
+mod gifts;
 mod gun;
 mod healing;
 mod hit_rules;
@@ -52,9 +56,11 @@ mod route_state;
 pub(crate) mod salt_cannon;
 mod sand;
 mod selection;
+mod self_fear;
 mod settlement;
 mod skill_state;
 mod skill_windows;
+pub(crate) mod skillful;
 mod spatial;
 mod styling;
 mod tier_one;
@@ -143,6 +149,15 @@ fn js_round(v: f64) -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Rule {
+    PithstElements {
+        normal: f64,
+        elite: f64,
+    },
+    AcrbotExplosion {
+        scale: f64,
+        radius: f64,
+        stun: f64,
+    },
     HealTalent(healing::HealTalent),
     BlockingElementScale {
         scale: f64,
@@ -311,6 +326,17 @@ enum Rule {
         atk: f64,
         hp: f64,
     },
+    RedeployCommand {
+        player: String,
+        key: String,
+        mul: f64,
+    },
+    AllyFallCommand {
+        player: String,
+        key: String,
+        step: f64,
+        cap: f64,
+    },
     IndomDeath {
         seats: Vec<indom::Seat>,
     },
@@ -324,6 +350,9 @@ enum Rule {
         radius: f64,
         amount: [f64; 2],
         life: f64,
+    },
+    EmberRebirth {
+        revive: bool,
     },
     DeathReplacement {
         parent: EntityId,
@@ -903,6 +932,10 @@ pub struct Field {
     #[serde(skip)]
     tier_one: tier_one::Runtime,
     #[serde(skip)]
+    skillful: Vec<skillful::Aura>,
+    #[serde(skip)]
+    fear_seq: u64,
+    #[serde(skip)]
     crate_breaks: BTreeMap<u64, (EntityId, EntityId)>,
     #[serde(skip)]
     pub(crate) obstacle_terrain: stage_terrain::Parameters,
@@ -1231,6 +1264,10 @@ impl Field {
 
     fn dispatch_timer(&mut self, timer: usize) -> Result<()> {
         let t = &self.timers[timer];
+        if let Rule::EmberRebirth { revive } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing ember owner")?)?;
+            return self.ember_timer(i, revive);
+        }
         if matches!(t.rule, Rule::Pollution { .. }) {
             return self.pollution_pulse(timer);
         }
@@ -1644,6 +1681,9 @@ impl Field {
             return Ok(());
         }
         if let Rule::Unknown { symbol } = &t.rule {
+            if symbol == skillful::POLL && t.owner.is_none() && t.interval == skillful::INTERVAL {
+                return self.refresh_skillful(None);
+            }
             if symbol == tier_one::LETO_TICK {
                 return self.leto_tick(t.owner.ok_or("missing Leto aura owner")?);
             }
@@ -2222,6 +2262,12 @@ impl Field {
         }
         if b.on_expire.as_deref() == Some(caledo::ANGER_END) && b.key == "angerBurst" {
             self.end_enemy_anger(i, b.seq)?;
+            return Ok(true);
+        }
+        if b.on_expire.as_deref() == Some(enemy_traits::RESET)
+            && matches!(b.key.as_str(), "burnBurst" | "neuralBurst")
+        {
+            self.reset_element_gauges(i)?;
             return Ok(true);
         }
         if b.on_expire.as_deref() == Some(deploy_bonds::SIRACUSA_END) {

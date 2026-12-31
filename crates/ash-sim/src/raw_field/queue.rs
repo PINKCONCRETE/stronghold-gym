@@ -206,7 +206,9 @@ impl FieldCatalog {
             let def = &rows.defs[&key]["ability"];
             let field = match def["factory"].as_str() {
                 Some(crate::field::DEATH_SPAWN_FACTORY) => "DeadSpawn.enemy_key",
-                Some(crate::field::REPLACEMENT_FACTORY) => "deathrattle.enemy_key",
+                Some(crate::field::REPLACEMENT_FACTORY | crate::field::enemy_traits::BROOD) => {
+                    "deathrattle.enemy_key"
+                }
                 _ => continue,
             };
             let child = spec["enemyOverrides"][&key]["talents"]["bbStr"]

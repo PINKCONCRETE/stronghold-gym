@@ -61,6 +61,44 @@ impl Field {
         let count = self.hooks.get("death").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["death"][n];
+            if let Rule::AcrbotExplosion {
+                scale,
+                radius,
+                stun,
+            } = hook.rule
+            {
+                if hook.once || hook.owner.is_none() {
+                    return Err("invalid Acrbot death hook".into());
+                }
+                if hook.owner == Some(self.units[victim].id)
+                    && self.units[victim]
+                        .extras
+                        .as_ref()
+                        .is_some_and(|e| e["removedReason"] == "killed")
+                {
+                    self.acrbot_explosion(victim, scale, radius, stun, observe)?;
+                }
+                continue;
+            }
+            if hook.skillful_change() {
+                self.refresh_skillful(Some(victim))?;
+                continue;
+            }
+            if let Rule::AllyFallCommand {
+                player,
+                key,
+                step,
+                cap,
+            } = &hook.rule
+            {
+                if hook.once || hook.owner.is_some() {
+                    return Err("invalid command death listener".into());
+                }
+                if self.units[victim].kind == "op" {
+                    self.ally_fall_command(victim, &player.clone(), &key.clone(), *step, *cap)?;
+                }
+                continue;
+            }
             if hook.cannon_listener(super::salt_cannon::DEATH) {
                 if self.units[victim].is_salt_cannon() {
                     self.salt_removed(victim)?;
@@ -152,7 +190,10 @@ impl Field {
                         Some(super::effects::DEATH_BOOM) => self.death_blast(victim, observe)?,
                         Some(super::enemy_zones::POLLUTED_DEATH) => self.begin_pollution(victim)?,
                         Some(super::splits::DEATH) => self.on_split_death(victim)?,
-                        Some(super::reborn::REPLACE) => self.schedule_replacement(victim)?,
+                        Some(super::reborn::REPLACE) => self.schedule_replacement(victim, false)?,
+                        Some(super::enemy_traits::BROOD_DEATH) => {
+                            self.schedule_replacement(victim, true)?
+                        }
                         Some(super::reborn::DEATH) => self.sync_reborn_blocker(victim, None)?,
                         other => return Err(format!("unmapped enemy death ability {other:?}")),
                     }
@@ -561,6 +602,11 @@ impl Field {
         for h in self.hooks.get("deploy").cloned().unwrap_or_default() {
             if h.once {
                 return Err("one-shot token deploy listener".into());
+            }
+            if h.skillful_change()
+                || (h.owner.is_none() && matches!(h.rule, Rule::RedeployCommand { .. }))
+            {
+                continue;
             }
             if let Rule::IndomDeploy = h.rule {
                 self.spend_free_deploy(i)?;

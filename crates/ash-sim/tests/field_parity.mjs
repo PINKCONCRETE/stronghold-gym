@@ -20,9 +20,23 @@ if (process.argv[2] === 'tapes') {
     {cwd: root, encoding: 'utf8'}).trim();
   assert.equal(git('rev-parse', 'HEAD'), 'f25db97670dc3562e12d36600449f99dc8d8e020');
   git('diff', '--exit-code', 'HEAD', '--', 'server', 'data', 'shared');
-  const data = getVersionData('act3autochess@V3_1_1', {log: {}});
+  const version = 'act3autochess@V3_1_1';
+  const data = getVersionData(version, {log: {}});
   setData(data);
   rememberOfficialBounds(data);
+  if (process.argv[2] === 'deputy') {
+    // This test starts at the field boundary, independently of native prep.
+    const {deputyBattles} = await import('./field_parity/deputy.mjs');
+    const archive = new URL('research/v7/raw/v75/audit-1024.json.gz', root);
+    const {cases} = JSON.parse(gunzipSync(readFileSync(archive)));
+    const attempts = cases.filter(c => c.firstUnsupported?.endsWith('onPrepEnd deputShip active-layer grant'));
+    process.stdout.write(JSON.stringify(attempts.flatMap(c => deputyBattles(data, version, c))));
+  } else {
+    await verifySamples(data);
+  }
+}
+
+async function verifySamples(data) {
   const {DataSource} = await import('../../../third_party/stronghold-protocol/server/sim/simdata.js');
   const {Battle} = await import('../../../third_party/stronghold-protocol/server/sim/Battle.js');
   const {SNAPSHOT_EVERY} = await import('../../../third_party/stronghold-protocol/server/sim/constants.js');
@@ -47,7 +61,12 @@ if (process.argv[2] === 'tapes') {
           u.mem.chnutDirect ?? null, u.trait.funnelScale ?? null, u.trait.funnelTarget ?? null,
           u.trait.stored ?? null, u.mem.indigoAcc ?? null],
         ['frncat:s1', 'protect', 'jaksel:evadeAspd', 'stun', 'bind', 'slow', 'tremble'].map(k => !!u.findBuff(k)),
-        u.buffs.filter(v => v.key?.startsWith('leto:rush:')).map(v => v.key)]);
+        u.buffs.filter(v => v.key?.startsWith('leto:rush:')).map(v => v.key),
+        u.buffs.filter(v => v.key === 'bond:skillfulShip').map(v => v.mods.aspd),
+        [u.elem.burn, ...['burnBurst', 'terrain:speedup', 'fear', 'ab:fearRun', 'ab:ember',
+          'ab:ember:reborn', 'ab:hitCount', 'stealthOff:ab:ember', 'freeze'].map(k => !!u.findBuff(k))],
+        u.buffs.filter(v => v.key?.startsWith('band:')).map(v => [v.key, v.mods, v.stacks, !!v.visible]),
+        [u.elem.neural, u.elem.apoptosis, !!u.findBuff('neuralBurst'), u.findBuff('palsy')?.stacks ?? 0]]);
       const obstacles = [];
       b.grid.obstacle.forEach((mask, k) => {
         if (mask) obstacles.push([k, mask, b._occ[k]?.id ?? null]);

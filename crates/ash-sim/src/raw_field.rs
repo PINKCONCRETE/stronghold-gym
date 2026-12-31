@@ -3,6 +3,7 @@ use crate::{data::REVISION, field::Field};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
+mod bands;
 mod bodies;
 mod bonds;
 mod garrisons;
@@ -23,6 +24,10 @@ pub struct FieldCatalog {
     operators: BTreeMap<String, Value>,
     #[serde(rename = "enemyAnger")]
     pub(crate) enemy_anger: crate::field::caledo::EnemyAnger,
+    #[serde(rename = "allyBurn")]
+    pub(crate) ally_burn: crate::field::enemy_traits::AllyBurn,
+    #[serde(rename = "enemyNeural")]
+    pub(crate) enemy_neural: crate::field::enemy_traits::EnemyNeural,
     #[serde(rename = "obstacleDevices")]
     pub(crate) obstacle_devices: BTreeMap<String, Value>,
     bodies: bodies::BodyCatalog,
@@ -32,6 +37,8 @@ pub struct FieldCatalog {
     exclusions: BTreeMap<String, Vec<String>>,
     bands: BTreeMap<String, Vec<Value>>,
     commands: BTreeMap<String, Vec<Value>>,
+    #[serde(rename = "commandViews")]
+    command_views: BTreeMap<String, bands::CommandView>,
     #[serde(rename = "medicVariants")]
     medic_variants: BTreeMap<String, Value>,
     #[serde(rename = "medicDefs")]
@@ -256,7 +263,11 @@ impl FieldCatalog {
         let mut rosters = Map::new();
         let mut mirrors = Vec::new();
         for p in list(spec, "players")? {
+            let view = self.command_view(p);
             for key in p.as_object().ok_or("invalid player options")?.keys() {
+                if key == "bandProgress" && view.is_some_and(|v| v.matches_counter(&p[key])) {
+                    continue;
+                }
                 // Reprise sends a read-only first-promotion counter to the UI.
                 // Its extra reward is granted by the match, not the Battle.
                 // Other progress types still need an explicit audit.
@@ -318,6 +329,9 @@ impl FieldCatalog {
                 "bondEffectOverrides",
                 "tempLayers",
             ] {
+                if k == "bondEffectOverrides" && view.is_some_and(|v| v.inactive_replacements(p)) {
+                    continue;
+                }
                 if has_values(&p[k]) {
                     return Err(format!("raw player {id}: {k} registration"));
                 }
@@ -337,28 +351,12 @@ impl FieldCatalog {
                 ),
                 _ => None,
             };
-            // Amiya applies a synchronous buff when the active-bond threshold is met.
-            // Active bonds are rejected below until their complete rules are installed.
             let medic_band = band.is_some_and(|id| self.medic_variants.contains_key(id));
-            if let Some(b) = effects.and_then(|rows| {
-                rows.iter().find(|b| {
-                    b["key"] != "act1autochess_band2_buff"
-                        && b["key"] != "act2autochess_band3_buff"
-                        && !(b["key"] == "auto_chess_change_map" && medic_band)
-                })
-            }) {
-                return Err(format!("raw band registration {}", b["key"]));
-            }
-            for effect in effects
-                .into_iter()
-                .flatten()
-                .filter(|b| b["key"] == "act2autochess_band3_buff")
-            {
-                let atk = effect["params"]["atk_per_cnt"].as_f64().unwrap_or(0.);
-                let hp = effect["params"]["max_hp_per_cnt"].as_f64().unwrap_or(0.);
-                if atk > 0. || hp > 0. {
-                    opening_bands.push(json!({"kind":"elite_command","player":id,"key":format!("band:{}",band.unwrap_or("null")),"atk":atk,"hp":hp}));
+            for effect in effects.into_iter().flatten() {
+                if effect["key"] == "auto_chess_change_map" && medic_band {
+                    continue;
                 }
+                opening_bands.push((p, effect));
             }
             for other in list(&p["contentInfo"], "matchBands")? {
                 let key = other.as_str().ok_or("invalid teammate band")?;
@@ -374,14 +372,6 @@ impl FieldCatalog {
             }
             let mut bonds = p["bonds"].as_object().cloned().unwrap_or_default();
             for (key, bond) in &mut bonds {
-                if bond["active"] == true
-                    && !after_bonds
-                    && effects.is_some_and(|rows| {
-                        rows.iter().any(|r| r["key"] == "act1autochess_band2_buff")
-                    })
-                {
-                    return Err("raw band threshold buff registration".into());
-                }
                 if self.no_stack.contains(key) && bond.is_object() {
                     bond["layers"] = json!(0);
                 }
@@ -500,8 +490,8 @@ impl FieldCatalog {
             }
         };
         if !after_bonds {
-            for rule in opening_bands {
-                bonds::global(&mut domain_hooks, "battleStart", 0, rule);
+            for (player, effect) in opening_bands {
+                self.install_band(player, effect, &mut roster, &mut domain_hooks)?;
             }
             self.install_map_medics(spec, stage, &roster, &mut domain_hooks)?;
         }
@@ -526,6 +516,9 @@ impl FieldCatalog {
         lifecycle["settlement"]["rosters"] = Value::Object(rosters);
         lifecycle["itemField"] = domains.items;
         lifecycle["hitBonds"] = Value::Array(installed.hit);
+        if !installed.swift.is_empty() {
+            lifecycle["swiftSkillEnd"] = Value::Object(installed.swift);
+        }
         if !domains.caps.is_empty() {
             lifecycle["garrisonCaps"] = Value::Array(domains.caps);
         }

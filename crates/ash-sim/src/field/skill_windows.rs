@@ -96,6 +96,9 @@ impl Field {
         let u = &self.units[i];
         let mut sk = u.skill.clone().ok_or("missing skill state")?;
         let rules = sk.get("startRules").cloned().ok_or("missing cast rules")?;
+        if sk["id"] == "skchr_acrbot_1" {
+            return Err("Acrbot S1 cleanse, status immunity and friendly attacks".into());
+        }
         let volley = rules["onStart"] == super::hunter::START
             && matches!(sk["kind"].as_str(), Some("charges" | "instant"));
         let attack_window = self.has_operator_captures(i);
@@ -116,7 +119,10 @@ impl Field {
             || sk["active"] == true
             || (rules["targeting"] != false
                 && !(attack_window
-                    && matches!(sk["id"].as_str(), Some("skchr_whitew_2" | "skchr_leto_2"))))
+                    && matches!(
+                        sk["id"].as_str(),
+                        Some("skchr_whitew_2" | "skchr_leto_2" | "skchr_pithst_1")
+                    )))
             || u.flag("silence")
             || (sk["manual"] == true
                 && sk["opReadyAt"]
@@ -270,11 +276,13 @@ impl Field {
                 .get("attack")
                 .ok_or("missing instant attack")?;
             self.apply_window(i, sk, &json!({"attack":attack}))?;
-        } else if sk["id"] == "skchr_leto_2" && rules["targeting"] == true {
+        } else if matches!(sk["id"].as_str(), Some("skchr_leto_2" | "skchr_pithst_1"))
+            && rules["targeting"] == true
+        {
             let targeting = self
                 .operator_captures(i)?
                 .get("targeting")
-                .ok_or("missing Leto targeting")?;
+                .ok_or("missing captured skill targeting")?;
             self.apply_window(i, sk, &json!({"targeting":targeting}))?;
         } else if rules["targeting"] == true || (attack.is_object() && attack["$undefined"] != true)
         {
@@ -795,8 +803,7 @@ impl Field {
                     b.time_left = None;
                 }
                 Rule::Unknown { symbol }
-                    if symbol
-                        == "69bf1d63039ac8fa9c3109cdf28022aa5e6d61a1c4e8591b22e26b98974248af" =>
+                    if symbol == super::skillful::SWIFT_END && hook.owner.is_none() =>
                 {
                     self.units[i].skill = Some(sk.clone());
                     self.swift_skill_end(i)?;

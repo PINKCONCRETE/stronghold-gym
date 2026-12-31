@@ -9,6 +9,7 @@ pub(super) const INFECTION_TICK: &str =
 const INFECTION: &str = "terrain:infection";
 const MIRE: &str = "terrain:mire";
 const GRASS: &str = "terrain:duelGrass";
+const SPEEDUP: &str = "terrain:speedup";
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,13 @@ pub(crate) struct Parameters {
     mire: Option<Mire>,
     infection: Option<Infection>,
     duel_grass: Option<Grass>,
+    speedup: Option<Speedup>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct Speedup {
+    attack_speed: f64,
+    move_speed: f64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -60,7 +68,7 @@ impl Field {
         let old = self.units[i].terrain_mem.terrain;
         if old != Some(code.into()) {
             match old {
-                Some(0 | 4) => {} // Infection persists after leaving.
+                Some(0 | 4 | 5) => {} // Infection and speedup persist after leaving.
                 Some(1) => self.remove_layer_buff(i, MIRE)?,
                 Some(6) => self.remove_layer_buff(i, GRASS)?,
                 _ => return Err(format!("unsupported terrain transition {old:?} -> {code}")),
@@ -78,6 +86,7 @@ impl Field {
             0 => Ok(()),
             1 if self.obstacle_terrain.has_mire() => self.tick_mire(i),
             4 => self.touch_infection(i),
+            5 => self.touch_speedup(i),
             6 => {
                 let grass = self
                     .obstacle_terrain
@@ -99,6 +108,43 @@ impl Field {
                 self.units[i].id
             )),
         }
+    }
+
+    fn touch_speedup(&mut self, i: usize) -> Result<()> {
+        let u = &self.units[i];
+        if u.buffs.iter().any(|b| b.key == SPEEDUP) {
+            return Ok(());
+        }
+        let info = self
+            .obstacle_terrain
+            .speedup
+            .ok_or("missing speedup rules")?;
+        let mods = if u.side == "enemy" {
+            json!({"moveMul":info.move_speed})
+        } else {
+            let profession = u.deployment.as_ref().and_then(|d| d.profession.as_deref());
+            if !matches!(
+                profession,
+                Some(
+                    "PIONEER"
+                        | "WARRIOR"
+                        | "TANK"
+                        | "SNIPER"
+                        | "CASTER"
+                        | "MEDIC"
+                        | "SUPPORT"
+                        | "SPECIAL"
+                        | "TOKEN"
+                )
+            ) {
+                if profession.is_none() {
+                    return Err(format!("missing speedup profession on {}", u.def_id));
+                }
+                return Ok(());
+            }
+            json!({"aspd":aspd(info.attack_speed)})
+        };
+        self.indefinite_buff(i, SPEEDUP, mods, false)
     }
 
     fn tick_mire(&mut self, i: usize) -> Result<()> {

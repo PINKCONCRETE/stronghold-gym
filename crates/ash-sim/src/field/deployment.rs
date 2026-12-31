@@ -301,6 +301,7 @@ impl Field {
         let rules = self.opening.take().ok_or("missing initial field setup")?;
         self.bind_caledo_talents(&rules)?;
         self.bind_operator_captures(&rules)?;
+        self.bind_skillful()?;
         self.lifecycle.as_mut().unwrap()["started"] = json!(true);
         self.spawn_stage_devices(&rules, observe)?;
         let initial_seq = self.deploy_seq;
@@ -375,12 +376,19 @@ impl Field {
                 self.units[i].map_aggro = Some(i64::from(self.deploy_seq));
             }
         }
-        if self
-            .units
-            .iter()
-            .any(|u| rules["pieces"][u.id.to_string()]["carry"]["down"] == true)
-        {
-            return Err("forced exit during opening".into());
+        // Unite deploys the whole roster before withdrawing operators who
+        // finished the normal field down. A withdrawal is not another kill.
+        let mut withdrawn = Vec::new();
+        for n in 0..self.allies.len() {
+            let id = self.allies[n];
+            let i = self.lookup(id)?;
+            let u = &self.units[i];
+            if u.kind == "op" && u.alive && rules["pieces"][id.to_string()]["carry"]["down"] == true
+            {
+                self.units[i].hp = 0.;
+                self.remove_ally_with_credit(None, i, "forcedExit", false, observe)?;
+                withdrawn.push(id);
+            }
         }
         for hook in self.hooks.get("battleStart").cloned().unwrap_or_default() {
             if let Rule::EliteCommand {
@@ -449,6 +457,7 @@ impl Field {
                 return Err("one-shot battleStart hook".into());
             }
             match symbol.as_str() {
+                super::skillful::POLL if hook.owner.is_none() => self.refresh_skillful(None)?,
                 super::salt_cannon::START if hook.owner.is_none() => {
                     self.spawn_salt_cannons(&rules)?;
                 }
@@ -504,6 +513,30 @@ impl Field {
             }
         }
         self.restore_opening_carry(&rules, initial_seq)?;
+        for id in withdrawn {
+            let u = &mut self.units[self.index[&id]];
+            if u.alive || u.removed || u.extras.as_ref().unwrap()["removedReason"] != "forcedExit" {
+                continue;
+            }
+            // Battle-start passives can also change the cooldown of a down unit.
+            u.read_stats()?;
+            let delay = u.base["respawnTime"]
+                .as_f64()
+                .ok_or("missing forced exit delay")?;
+            let persist = u
+                .deployment
+                .as_ref()
+                .ok_or("missing forced exit deployment")?
+                .persist["redeployMul"]
+                .as_f64()
+                .ok_or("missing redeploy multiplier")?;
+            let e = u.extras.as_mut().unwrap();
+            let at = e["deathAt"].as_f64().ok_or("missing forced exit time")?;
+            let factor = e
+                .stat("redeployMul")
+                .ok_or("missing forced exit modifier")?;
+            e["respawnAt"] = json!(at + (delay * persist * factor).max(0.));
+        }
         observe("start", None, self)?;
         Ok(())
     }
@@ -1192,6 +1225,10 @@ impl Field {
             if h.once {
                 return Err("one-shot deployment hook".into());
             }
+            if h.skillful_change() {
+                self.refresh_skillful(Some(i))?;
+                continue;
+            }
             match h.rule {
                 Rule::Unknown { ref symbol }
                     if symbol == super::indigo::DEPLOY && h.owner.is_some() =>
@@ -1201,6 +1238,9 @@ impl Field {
                     }
                 }
                 Rule::IndomDeploy => self.spend_free_deploy(i)?,
+                Rule::RedeployCommand { player, key, mul } if h.owner.is_none() => {
+                    self.redeploy_command(i, &player, &key, mul)?;
+                }
                 Rule::Stylist { stock, ref token } => {
                     if h.owner == Some(id) {
                         self.stylist_deploy(i, stock, token.as_ref(), opening.is_some(), observe)?;
@@ -1239,7 +1279,7 @@ impl Field {
                     let t = self.terrain.as_ref().ok_or("missing terrain state")?;
                     if t.codes
                         .get(cell as usize)
-                        .is_some_and(|v| matches!(*v, 1 | 4 | 6))
+                        .is_some_and(|v| matches!(*v, 1 | 4..=6))
                     {
                         self.units[i].terrain_mem.deploy(0.);
                         self.refresh_terrain(id)?;

@@ -1,4 +1,4 @@
-//! Source-free periodic damage. Each registered target
+//! Source-free damage. Each registered target
 //! callback must be dispatched or ruled out before advancing the field.
 use super::{
     DamageFilter, Field, Result, Rule, js_round,
@@ -9,7 +9,13 @@ use serde_json::json;
 #[derive(Clone, Copy)]
 enum Periodic {
     Arts,
-    Anger { credit: usize },
+    Burn {
+        credit: usize,
+    },
+    Elemental {
+        credit: usize,
+        element: &'static str,
+    },
     Infection,
 }
 
@@ -19,11 +25,33 @@ impl Field {
     }
 
     pub(super) fn periodic_enemy_anger(&mut self, j: usize, raw: f64, credit: usize) -> Result<()> {
-        self.periodic_damage(j, raw, Periodic::Anger { credit })
+        self.periodic_damage(
+            j,
+            raw,
+            Periodic::Elemental {
+                credit,
+                element: "anger",
+            },
+        )
+    }
+
+    pub(super) fn neural_damage(&mut self, j: usize, raw: f64, credit: usize) -> Result<()> {
+        self.periodic_damage(
+            j,
+            raw,
+            Periodic::Elemental {
+                credit,
+                element: "neural",
+            },
+        )
     }
 
     pub(super) fn infection_damage(&mut self, j: usize, raw: f64) -> Result<()> {
         self.periodic_damage(j, raw, Periodic::Infection)
+    }
+
+    pub(super) fn ally_burn_damage(&mut self, j: usize, raw: f64, credit: usize) -> Result<()> {
+        self.periodic_damage(j, raw, Periodic::Burn { credit })
     }
 
     fn periodic_damage(&mut self, j: usize, raw: f64, kind: Periodic) -> Result<()> {
@@ -35,7 +63,12 @@ impl Field {
         if t.flag("invulnerable") || t.flag("sleep") {
             return Ok(());
         }
-        let ally = t.side == "ally" && t.kind == "op" && matches!(kind, Periodic::Infection);
+        let ally = t.side == "ally"
+            && match kind {
+                Periodic::Infection => t.kind == "op",
+                Periodic::Burn { .. } => matches!(t.kind.as_str(), "op" | "token"),
+                _ => false,
+            };
         if (!ally && t.side != "enemy") || t.practice {
             return Err("unsupported periodic damage recipient".into());
         }
@@ -43,7 +76,7 @@ impl Field {
         for h in self.hooks.get("hit").into_iter().flatten() {
             let inactive = match &h.rule {
                 // 摆渡人 requires an actual Minos attacker. Burst credit is not a source.
-                Rule::MinosPeak { .. } => true,
+                Rule::MinosPeak { .. } | Rule::WeaknessDamage { .. } => true,
                 Rule::Unknown { symbol }
                     if symbol == super::drones::CLICK_HIT && h.owner.is_some() =>
                 {
@@ -102,7 +135,7 @@ impl Field {
                 raw * (stat("dmgTakenMul")? * stat("trueTakenMul")?),
                 None,
             ),
-            Periodic::Arts => {
+            Periodic::Arts | Periodic::Burn { .. } => {
                 let input = raw + stat("artsAttackAddition")?;
                 let base =
                     (input * (1.0 - stat("res")?.clamp(0.0, 100.0) / 100.0)).max(input * 0.05);
@@ -112,12 +145,16 @@ impl Field {
                     "arts",
                     base,
                     base * (stat("dmgTakenMul")? * stat("artsTakenMul")?),
-                    None,
+                    if let Periodic::Burn { credit } = kind {
+                        Some(credit)
+                    } else {
+                        None
+                    },
                 )
             }
-            Periodic::Anger { credit } => {
+            Periodic::Elemental { credit, element } => {
                 if t.boss_pool || t.leader || t.flag("liftoff") {
-                    return Err("unsupported enemy anger recipient".into());
+                    return Err(format!("unsupported enemy {element} recipient"));
                 }
                 let res = self
                     .spawn_config
@@ -129,7 +166,7 @@ impl Field {
                 (
                     "elemental",
                     "elementalTakenMul",
-                    "anger",
+                    element,
                     base,
                     base * stat("elementalTakenMul")?,
                     Some(credit),
@@ -212,10 +249,19 @@ impl Field {
                 return Err("one-shot sourceless damaged registration".into());
             }
             match &h.rule {
+                Rule::PithstElements { .. } if h.owner.is_some() => {}
                 Rule::DamageFilter {
                     filter: DamageFilter::EnemyAbility,
                     ..
                 } if no_enemy_callback(&self.units[j], "taken") => {}
+                Rule::DamageFilter {
+                    filter: DamageFilter::EnemyAbility,
+                    ..
+                } if self.units[j].enemy_ability["list"][0]["taken"]["$callback"]
+                    == super::self_fear::TAKEN =>
+                {
+                    self.trigger_self_fear(j)?;
+                }
                 Rule::DamageFilter {
                     filter: DamageFilter::RequiresAttack,
                     ..
@@ -236,7 +282,7 @@ impl Field {
                 other => return Err(format!("sourceless damaged[{n}]: {other:?}")),
             }
         }
-        // Active Originium is tagged as terrain. It can charge or activate a hurt skill.
+        // Both the terrain tick and burst HP damage can charge a hurt skill.
         if ally {
             self.ally_damaged_skill(j, &mut |_, _, _| Ok(()))?;
         }
@@ -247,7 +293,7 @@ impl Field {
         };
         if dead && self.units[j].alive {
             if ally {
-                self.remove_ally_with_credit(None, j, "killed", false, &mut |_, _, _| Ok(()))?;
+                self.remove_ally_with_credit(credit, j, "killed", false, &mut |_, _, _| Ok(()))?;
             } else {
                 self.kill_enemy(credit, j, &mut |_, _, _| Ok(()))?;
             }

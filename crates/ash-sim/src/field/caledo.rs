@@ -60,7 +60,6 @@ impl Field {
     }
 
     pub(super) fn caledo_craft(&mut self, i: usize) -> Result<()> {
-        const KEY: &str = "caledo:craft";
         let u = &self.units[i];
         let mut longest = -1.;
         let mut element = None;
@@ -72,7 +71,13 @@ impl Field {
                 }
             }
         }
-        let Some(el) = element else {
+        self.set_craft(i, element.map(|el| el == "anger"))
+    }
+
+    fn set_craft(&mut self, i: usize, anger: Option<bool>) -> Result<()> {
+        const KEY: &str = "caledo:craft";
+        let u = &self.units[i];
+        let Some(anger) = anger else {
             return self.remove_layer_buff(i, KEY);
         };
         let ratios = self
@@ -80,7 +85,7 @@ impl Field {
             .craft
             .get(&u.id)
             .ok_or("missing Caledo talent captures")?;
-        let ratio = ratios[usize::from(el == "anger")];
+        let ratio = ratios[usize::from(anger)];
         if ratio <= 0. {
             return self.remove_layer_buff(i, KEY);
         }
@@ -131,12 +136,20 @@ impl Field {
         Ok(())
     }
 
-    pub(super) fn start_enemy_anger(&mut self, i: usize, j: usize) -> Result<()> {
-        let t = &self.units[j];
-        if t.kind != "enemy" || t.side != "enemy" || t.boss_pool || t.leader {
-            return Err(format!("unmapped anger burst recipient {}", t.def_id));
-        }
-        for h in self.hooks.get("elementBurst").into_iter().flatten() {
+    pub(super) fn emit_burst(&mut self, j: usize, element: &str) -> Result<()> {
+        let id = self.units[j].id;
+        let [x, y] = self.units[j].position.map(|n| js_round(n * 100.) / 100.);
+        self.event(json!(["fx","burst",x,y,{"id":id,"element":element}]));
+        for n in 0..self.hooks.get("elementBurst").map_or(0, Vec::len) {
+            let h = &self.hooks["elementBurst"][n];
+            if !h.once
+                && h.owner == Some(id)
+                && matches!(&h.rule, Rule::Unknown { symbol } if symbol == BURST)
+            {
+                self.set_craft(j, Some(element == "anger"))?;
+                continue;
+            }
+            let t = &self.units[j];
             let supported = match &h.rule {
                 Rule::Unknown { symbol } if symbol == ENEMY_BURST && h.owner.is_none() => {
                     no_enemy_callback(t, "burst")
@@ -150,10 +163,17 @@ impl Field {
                 return Err(format!("elementBurst on {}: {:?}", t.id, h.rule));
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn start_enemy_anger(&mut self, i: usize, j: usize) -> Result<()> {
+        let t = &self.units[j];
+        if t.kind != "enemy" || t.side != "enemy" || t.boss_pool || t.leader {
+            return Err(format!("unmapped anger burst recipient {}", t.def_id));
+        }
         let cfg = &FieldCatalog::pinned()?.enemy_anger;
         let id = t.id;
-        let [x, y] = t.position.map(|n| js_round(n * 100.) / 100.);
-        self.event(json!(["fx","burst",x,y,{"id":id,"element":"anger"}]));
+        self.emit_burst(j, "anger")?;
         self.replace(
             j,
             "angerBurst",
@@ -194,12 +214,16 @@ impl Field {
 
     pub(super) fn end_enemy_anger(&mut self, j: usize, seq: u64) -> Result<()> {
         self.caledo.pulses.remove(&seq);
+        self.reset_element_gauges(j)
+    }
+
+    pub(super) fn reset_element_gauges(&mut self, j: usize) -> Result<()> {
         let gauges = self.units[j]
             .extras
             .as_mut()
-            .ok_or("missing enemy extras")?["elem"]
+            .ok_or("missing elemental extras")?["elem"]
             .as_object_mut()
-            .ok_or("missing enemy gauges")?;
+            .ok_or("missing elemental gauges")?;
         for value in gauges.values_mut() {
             *value = json!(0);
         }

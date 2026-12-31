@@ -111,6 +111,7 @@ pub(super) struct HitModifiers {
     scale: f64,
     penetration: f64,
     def_flat: f64,
+    retyped: Option<&'static str>,
 }
 
 impl Field {
@@ -164,6 +165,22 @@ impl Field {
         let len = self.hooks.get("kill").map_or(0, Vec::len);
         for n in 0..len {
             let hook = &self.hooks["kill"][n];
+            if !hook.once
+                && matches!(
+                    hook.rule,
+                    Rule::CombatGuard {
+                        guard: CombatGuard::EnemyKilledAbility
+                    }
+                )
+                && self.units[j].enemy_ability["list"][0]["killed"]["$callback"]
+                    == super::ember::KILLED
+            {
+                // A successful rebirth stops propagation before any kill-credit hook.
+                if self.ember_knockout(j)? {
+                    return Ok(());
+                }
+                continue;
+            }
             if let Rule::KillTalent(rule) = &hook.rule {
                 if hook.once {
                     return Err("one-shot kill talent".into());
@@ -345,15 +362,18 @@ impl Field {
         j: usize,
         range: std::ops::Range<usize>,
         origin: HitOrigin,
-        ty: Option<&str>,
+        damage: Option<(&str, f64)>,
     ) -> Result<HitModifiers> {
         let attack = origin.attack();
+        let mut ty = damage.map(|(ty, _)| ty);
+        let mut retyped = None;
         let Some(hooks) = self.hooks.get(name) else {
             return Ok(HitModifiers {
                 multiplier: 1.0,
                 scale: 1.0,
                 penetration: 0.0,
                 def_flat: 0.0,
+                retyped,
             });
         };
         let mut multiplier = 1.0;
@@ -363,6 +383,25 @@ impl Field {
         let count = hooks.len();
         for n in range.start..range.end.min(count) {
             let h = &self.hooks[name][n];
+            // The band acts during hit at priority 5. Subsequent listeners see
+            // the changed type. Garrison weakness acts later at damageCalculate.
+            if let Rule::WeaknessDamage { members } = &h.rule
+                && name == "hit"
+                && !h.once
+                && h.owner.is_none()
+            {
+                if self.units[j].side == "enemy" && members.contains(&self.units[i].id) {
+                    let (_, raw) = damage.ok_or("missing hit amount for command weakness")?;
+                    if matches!(ty, Some("phys" | "arts"))
+                        && let Some(best) =
+                            self.weakness_type(i, j, raw * amount_scale, ignore, def_flat)?
+                    {
+                        retyped = Some(best);
+                        ty = retyped;
+                    }
+                }
+                continue;
+            }
             if name == "hit"
                 && !h.once
                 && h.owner.is_some()
@@ -820,6 +859,27 @@ impl Field {
                 self.units[j].read_stats()?;
             }
             let (s, t) = (&self.units[i], &self.units[j]);
+            if name == "hit"
+                && !h.once
+                && s.side == "enemy"
+                && matches!(
+                    h.rule,
+                    Rule::CombatGuard {
+                        guard: CombatGuard::EnemySource
+                    }
+                )
+                && s.enemy_ability["atkType"].is_null()
+                && s.enemy_ability["list"].as_array().is_some_and(|a| {
+                    a.len() == 1 && a[0]["hitOut"]["$callback"] == super::enemy_traits::FROZEN_HIT
+                })
+            {
+                if attack.ok_or("missing frozen hit origin")? && t.flag("freeze") {
+                    amount_scale *= s.enemy_ability["t"]["atkup.atk_scale"]
+                        .as_f64()
+                        .unwrap_or(1.);
+                }
+                continue;
+            }
             let mut tremble = None;
             let skip = match &h.rule {
                 _ if name == "fatal" && !t.is_salt_cannon() && h.cannon_listener(super::salt_cannon::FATAL) => true,
@@ -964,6 +1024,7 @@ impl Field {
             scale: amount_scale,
             penetration: ignore,
             def_flat,
+            retyped,
         })
     }
 
@@ -1498,6 +1559,38 @@ impl Field {
         self.hit_damage(i, j, ty, raw, origin, observe)
     }
 
+    fn weakness_type(
+        &mut self,
+        i: usize,
+        j: usize,
+        raw: f64,
+        penetration: f64,
+        def_flat: f64,
+    ) -> Result<Option<&'static str>> {
+        self.units[i].read_stats()?;
+        self.units[j].read_stats()?;
+        let s = self.units[i].extras.as_ref().unwrap();
+        let t = self.units[j].extras.as_ref().unwrap();
+        let v = |obj: &super::stats::Extras, k: &str| {
+            obj.stat(k)
+                .ok_or_else(|| format!("missing {k} for weakness damage"))
+        };
+        let def = (v(t, "def")? - (def_flat + v(s, "defIgnoreFlat")?)).max(0.)
+            * (1. - (penetration + v(s, "defIgnorePct")?).clamp(0., 1.));
+        let res = (v(t, "res")? - v(s, "resIgnoreFlat")?).max(0.)
+            * (1. - v(s, "resIgnorePct")?.clamp(0., 1.));
+        let arts = raw + v(t, "artsAttackAddition")?;
+        let ph = (raw - def).max(raw * 0.05);
+        let ar = (arts * (1. - res.min(100.) / 100.)).max(arts * 0.05);
+        Ok(if ar > ph + super::EPS {
+            Some("arts")
+        } else if ph > ar + super::EPS {
+            Some("phys")
+        } else {
+            None
+        })
+    }
+
     pub(super) fn hit_damage(
         &mut self,
         i: usize,
@@ -1521,11 +1614,11 @@ impl Field {
         if t.flag("sleep") || t.flag("invulnerable") {
             return Ok(());
         }
-        let mods = self.hit_context("hit", i, j, 0..usize::MAX, origin, Some(ty))?;
+        let mods = self.hit_context("hit", i, j, 0..usize::MAX, origin, Some((ty, raw)))?;
         self.units[j].read_stats()?;
         let hook_mul = mods.multiplier;
         let raw = raw * mods.scale;
-        let mut ty = ty;
+        let mut ty = mods.retyped.unwrap_or(ty);
         let calculation_count = if matches!(
             origin,
             HitOrigin::Precomputed | HitOrigin::Reflection | HitOrigin::Mark(_)
@@ -1545,26 +1638,9 @@ impl Field {
                         && members.contains(&self.units[i].id)
                         && matches!(ty, "phys" | "arts")
                     {
-                        self.units[i].read_stats()?;
-                        self.units[j].read_stats()?;
-                        let s = self.units[i].extras.as_ref().unwrap();
-                        let t = self.units[j].extras.as_ref().unwrap();
-                        let v = |obj: &super::stats::Extras, k: &str| {
-                            obj.stat(k)
-                                .ok_or_else(|| format!("missing {k} for weakness damage"))
-                        };
-                        let def = (v(t, "def")? - (mods.def_flat + v(s, "defIgnoreFlat")?)).max(0.)
-                            * (1.0 - (mods.penetration + v(s, "defIgnorePct")?).clamp(0., 1.));
-                        let res = (v(t, "res")? - v(s, "resIgnoreFlat")?).max(0.)
-                            * (1. - v(s, "resIgnorePct")?.clamp(0., 1.));
-                        let arts = raw + v(t, "artsAttackAddition")?;
-                        let ph = (raw - def).max(raw * 0.05);
-                        let ar = (arts * (1. - res.min(100.) / 100.)).max(arts * 0.05);
-                        if ar > ph + super::EPS {
-                            ty = "arts";
-                        } else if ph > ar + super::EPS {
-                            ty = "phys";
-                        }
+                        ty = self
+                            .weakness_type(i, j, raw, mods.penetration, mods.def_flat)?
+                            .unwrap_or(ty);
                     }
                 }
                 Rule::SoulRend {

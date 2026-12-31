@@ -31,6 +31,7 @@ fn descriptor(key: &str) -> &'static (Value, Value) {
         "attract" => rule!(json!({"attract":true,"unblockable":true}), Value::Null),
         "reveal" => rule!(json!({"reveal":true}), Value::Null),
         "tremble" => rule!(json!({"tremble":true}), Value::Null),
+        "fear" => rule!(json!({"fear":true,"unblockable":true}), Value::Null),
         "freeze" => rule!(json!({"freeze":true,"stun":true}), json!({"resFlat":-15})),
         _ => rule!(Value::Null, json!({"moveMul":0.2})),
     }
@@ -57,6 +58,18 @@ impl Field {
         let count = self.hooks.get("damaged").map_or(0, Vec::len);
         for n in 0..count {
             let hook = &self.hooks["damaged"][n];
+            if let Rule::PithstElements { normal, elite } = hook.rule {
+                if hook.once || hook.owner.is_none() {
+                    return Err("invalid Pithst damaged hook".into());
+                }
+                if hook.owner == Some(self.units[source].id)
+                    && amount > 0.
+                    && !matches!(damage_type, "element" | "elemental")
+                {
+                    self.pithst_elements(source, target, normal, elite)?;
+                }
+                continue;
+            }
             if matches!(&hook.rule,Rule::Unknown{symbol} if symbol==super::injury_runtime::TRACK_HIT)
                 && !hook.once
             {
@@ -68,8 +81,7 @@ impl Field {
                 )?;
                 continue;
             }
-            if damage_type == "element"
-                && !hook.once
+            if !hook.once
                 && matches!(
                     hook.rule,
                     Rule::DamageFilter {
@@ -78,7 +90,15 @@ impl Field {
                     }
                 )
             {
-                continue;
+                if damage_type == "element" {
+                    continue;
+                }
+                if self.units[target].enemy_ability["list"][0]["taken"]["$callback"]
+                    == super::self_fear::TAKEN
+                {
+                    self.trigger_self_fear(target)?;
+                    continue;
+                }
             }
             if let Rule::PianistStacks {
                 skill,
@@ -163,12 +183,19 @@ impl Field {
                 }
             ) && !hook.once
                 && ordinary_attack
-                && self.units[source].enemy_ability["list"][0]["dealt"]["$callback"]
-                    == super::reborn::DEALT
                 && self.units[target].side == "ally"
             {
-                self.reborn_dealt(source, target)?;
-                continue;
+                match self.units[source].enemy_ability["list"][0]["dealt"]["$callback"].as_str() {
+                    Some(super::reborn::DEALT) => {
+                        self.reborn_dealt(source, target)?;
+                        continue;
+                    }
+                    Some(super::enemy_traits::EP_DEALT) => {
+                        self.enemy_element_attack(source, target)?;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             if matches!(
                 hook.rule,
@@ -288,6 +315,8 @@ impl Field {
                     | "bind"
                     | "stun"
                     | "tremble"
+                    | "fear"
+                    | "palsy"
                     | "reveal"
                     | "resist"
                     | "fragile"
@@ -308,15 +337,19 @@ impl Field {
             .ok_or("missing target immunities")?
             .iter()
             .any(|v| {
-                v == if key == "tremble" {
+                v == if matches!(key, "tremble" | "fear") {
                     "feared"
-                } else if key == "stun" || key == "silence" {
+                } else if matches!(key, "stun" | "silence" | "palsy") {
                     key
                 } else {
                     "frozen"
                 }
             });
-        if matches!(key, "freeze" | "stun" | "silence" | "tremble") && immune {
+        if matches!(
+            key,
+            "freeze" | "stun" | "silence" | "tremble" | "fear" | "palsy"
+        ) && immune
+        {
             return Ok(false);
         }
         for h in self.hooks.get("beforeStatus").into_iter().flatten() {
@@ -363,7 +396,7 @@ impl Field {
         if !resisted
             && matches!(
                 key,
-                "cold" | "freeze" | "stun" | "tremble" | "sluggish" | "attract"
+                "cold" | "freeze" | "stun" | "tremble" | "sluggish" | "attract" | "fear"
             )
         {
             let reduction = t
@@ -408,7 +441,35 @@ impl Field {
             .buffs
             .iter()
             .any(|b| b.status.as_deref().unwrap_or(&b.key) == key);
-        if matches!(key, "fragile" | "resist" | "slow") {
+        if key == "palsy" {
+            let cap = crate::raw_field::FieldCatalog::pinned()?.enemy_neural.cap;
+            let stacks = value.unwrap_or(1.).floor().clamp(1., cap);
+            if duration.is_finite() {
+                return Err("timed palsy".into());
+            }
+            if let Some(n) = t.buffs.iter().position(|b| b.key == key) {
+                let b = &mut t.buffs[n];
+                self.next_buff_seq = self
+                    .next_buff_seq
+                    .checked_add(1)
+                    .ok_or("buff sequence overflow")?;
+                b.stacks = (b.stacks + stacks).min(cap);
+                t.invalidate_stats();
+            } else {
+                self.indefinite_buff(j, key, Value::Null, false)?;
+                let b = self.units[j].buffs.last_mut().unwrap();
+                b.source = source_id;
+                b.visible = true;
+                b.status = Some(key.into());
+                b.stacks = stacks;
+                let d = b.details.as_mut().ok_or("missing palsy metadata")?;
+                d["refresh"] = json!("stack");
+                d["maxStacks"] = json!(cap);
+                if entered {
+                    self.event(json!(["status", id, key, 1]));
+                }
+            }
+        } else if matches!(key, "fragile" | "resist" | "slow") {
             self.valued_status(
                 j,
                 key,
@@ -441,6 +502,13 @@ impl Field {
             if entered {
                 self.event(json!(["status", id, key, 1]));
             }
+        }
+        if key == "fear" {
+            if source != Some(j) || !self.units[j].act().fly {
+                return Err("unmapped external or ground fear".into());
+            }
+            self.stamp_self_fear(j)?;
+            self.unblock_enemy(j)?;
         }
         if key == "attract" {
             let [r, c] = point.ok_or("missing attraction point")?;

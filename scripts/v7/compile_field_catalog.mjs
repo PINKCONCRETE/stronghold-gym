@@ -65,8 +65,8 @@ function stage(id) {
   return {layers:g.tiles.map((t,k)=>(t.pass==='ALL'?1:0)|(g.unblockable[k]?2:0)|(g.deepWater[k]?4:0)|
     (t.pass!=='NONE'?8:0)|(t.terrain==='infection'?16:0)|(t.height==='LOW'?96:0)),terrain:g.tiles.map(t=>TERRAIN[t.terrain]??0),
     special:Object.fromEntries(['start','end','telin','telout'].map(k=>[k,g.specialTiles(k)])),devices,
-    ...(devices.some(d=>d.active && d.role==='crate' && d.key==='trap_1105_accrate') ? {
-      obstacleTerrain:{mire:s.special?.mire,infection:s.special?.infection?.bb,duelGrass:s.special?.duelGrass}
+    ...(s.special?.speedup || devices.some(d=>d.active && d.role==='crate' && d.key==='trap_1105_accrate') ? {
+      obstacleTerrain:{mire:s.special?.mire,infection:s.special?.infection?.bb,duelGrass:s.special?.duelGrass,speedup:s.special?.speedup}
     } : {}),
     medicSlots:(s.raw?.mapChars??s.mapChars??[]).filter(m=>medicKeys.has(m.key)&&Array.isArray(m.pos))
       .map(m=>({key:m.key,pos:m.pos,dir:m.dir??'RIGHT',multi_only:/multi_only/.test(String(m.alias))}))};

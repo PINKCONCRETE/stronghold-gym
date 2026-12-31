@@ -37,7 +37,7 @@ keys! { Mul {
 pub(super) struct Modifiers {
     add: [f64; Add::Count as usize],
     mul: [f64; Mul::Count as usize],
-    // A stacked multiplier is an unsupported case. Preserve the first offending
+    // Preserve the first unsupported stacked multiplier's offending
     // sequence per key without reserving an error table in every unit.
     stacked: Option<Box<[Option<u64>; Mul::Count as usize]>>,
 }
@@ -61,6 +61,15 @@ impl Modifiers {
                 } else if let Some(i) = Mul::lookup(key) {
                     if buff.stacks == 1.0 {
                         m.mul[i] *= n;
+                    } else if key == "redeployMul"
+                        && n.is_normal()
+                        && n > 0.
+                        && n.to_bits() & ((1_u64 << 52) - 1) == 0
+                        && buff.stacks.fract() == 0.
+                        && (1.0..=i32::MAX as f64).contains(&buff.stacks)
+                    {
+                        // Powers of two stay exact under integer exponentiation.
+                        m.mul[i] *= n.powi(buff.stacks as i32);
                     } else {
                         m.stacked.get_or_insert_with(Default::default)[i].get_or_insert(buff.seq);
                     }

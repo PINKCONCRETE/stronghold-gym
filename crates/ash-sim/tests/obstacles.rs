@@ -26,8 +26,12 @@ fn obstacle_stages_match_frozen_battles() {
         let game = prepared(case).unwrap();
         let mut spec = game.normal_fields().unwrap()[0].take();
         if case.seed == 200843 {
-            // This deployment is in mire. Isolate the first wave before the unsupported bird.
+            // Compare the full mire battle, then keep the isolated first wave as a control.
             assert_eq!(spec["spawns"][1]["enemyKey"], "enemy_10083_hlbird");
+            let row = run(case.seed, &spec, true).unwrap();
+            assert_eq!(row["receipt"]["ticks"], 639);
+            assert_eq!(row["receipt"]["rng"], 2783628724_u32);
+            rows.push(row);
             spec["spawns"].as_array_mut().unwrap().truncate(1);
         }
         rows.push(run(case.seed, &spec, true).unwrap());
@@ -54,7 +58,7 @@ fn obstacle_stages_match_frozen_battles() {
             _ => {}
         }
     }
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 15);
     verify(&rows);
 }
 

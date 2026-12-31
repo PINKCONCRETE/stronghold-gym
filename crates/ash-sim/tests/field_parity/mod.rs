@@ -14,7 +14,7 @@ pub struct Case {
     pub first_unsupported: Option<String>,
 }
 
-fn oracle() -> Command {
+pub fn oracle() -> Command {
     let mut cmd = Command::new("node");
     cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/field_parity.mjs"));
     cmd
@@ -146,7 +146,47 @@ pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
                                 .iter()
                                 .filter_map(|b| b["key"].as_str())
                                 .filter(|k| k.starts_with("leto:rush:"))
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>(),
+                            u["buffs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|b| b["key"] == "bond:skillfulShip")
+                                .map(|b| &b["mods"]["aspd"])
+                                .collect::<Vec<_>>(),
+                            [
+                                e["elem"]["burn"],
+                                has("burnBurst"),
+                                has("terrain:speedup"),
+                                has("fear"),
+                                has("ab:fearRun"),
+                                has("ab:ember"),
+                                has("ab:ember:reborn"),
+                                has("ab:hitCount"),
+                                has("stealthOff:ab:ember"),
+                                has("freeze")
+                            ],
+                            u["buffs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|b| b["key"]
+                                    .as_str()
+                                    .is_some_and(|k| k.starts_with("band:")))
+                                .map(|b| json!([b["key"], b["mods"], b["stacks"], b["visible"]]))
+                                .collect::<Vec<_>>(),
+                            [
+                                e["elem"]["neural"],
+                                e["elem"]["apoptosis"],
+                                has("neuralBurst"),
+                                u["buffs"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .find(|b| b["key"] == "palsy")
+                                    .and_then(|b| b["stacks"].as_f64())
+                                    .unwrap_or(0.0)
+                            ]
                         ])
                     })
                     .collect();
