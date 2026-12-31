@@ -319,6 +319,12 @@ impl Field {
             return Ok(false);
         }
         for h in self.hooks.get("beforeStatus").into_iter().flatten() {
+            if h.cannon_listener(super::salt_cannon::STATUS) {
+                if t.is_salt_cannon() && key == "cold" {
+                    return Ok(false);
+                }
+                continue;
+            }
             if h.once {
                 return Err("one-shot beforeStatus".into());
             }

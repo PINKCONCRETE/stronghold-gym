@@ -28,6 +28,8 @@ class NativeOpeningBackend:
     def __init__(self, field_pool: OpeningFieldPool | None = None) -> None:
         try:
             constructor = import_module("ash_battle_batch").NativeMatchOpening
+            if hasattr(constructor, "ruleset") and constructor.ruleset()[0] != "season01":
+                raise ValueError("The season Gym cannot run with a preview Rust extension.")
             if not hasattr(constructor, "inventory_action"):
                 raise AttributeError("missing inventory_action")
             if field_pool is not None and not hasattr(field_pool, "resolve_opening"):

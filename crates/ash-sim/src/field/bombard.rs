@@ -133,6 +133,15 @@ impl Field {
         self.fire_shell(i, power, seq, 0, locks)
     }
     pub(super) fn schedule_once(&mut self, id: EntityId, delay: f64, rule: Rule) -> Result<()> {
+        self.schedule_after(Some(id), delay, rule).map(|_| ())
+    }
+
+    pub(super) fn schedule_after(
+        &mut self,
+        owner: Option<EntityId>,
+        delay: f64,
+        rule: Rule,
+    ) -> Result<u64> {
         let life = self.lifecycle.as_mut().unwrap();
         let seq = life["schedulerSeq"]
             .as_u64()
@@ -143,14 +152,14 @@ impl Field {
             holds_battle: None,
             members: None,
             seq,
-            owner: Some(id),
+            owner,
             due: self.time + delay,
             count: None,
             interval: 0.0,
             cancelled: false,
             rule,
         });
-        Ok(())
+        Ok(seq)
     }
     fn fire_shell(
         &mut self,

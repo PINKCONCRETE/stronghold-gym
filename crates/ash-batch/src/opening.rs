@@ -180,6 +180,27 @@ impl NativeMatchOpening {
 
 #[pymethods]
 impl NativeMatchOpening {
+    /// The compiled track is independent of the caller's current directory.
+    #[staticmethod]
+    fn ruleset() -> (&'static str, &'static str, &'static str) {
+        use ash_sim::data::{REVISION, TRACK, VERSION};
+        (TRACK, REVISION, VERSION)
+    }
+
+    fn prep_view<'py>(&self, py: Python<'py>, seat: usize) -> PyResult<Bound<'py, PyBytes>> {
+        run_bytes(py, || {
+            serde_json::to_vec(&self.state.prep_view(seat)?).map_err(|e| e.to_string())
+        })
+    }
+
+    fn prep_command(&mut self, py: Python<'_>, seat: usize, bytes: &[u8]) -> PyResult<()> {
+        py.detach(|| {
+            let command = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+            self.state.prep_command(seat, &command)
+        })
+        .map_err(PyValueError::new_err)
+    }
+
     #[staticmethod]
     fn resolve_mode(format: &str, difficulty: &str) -> PyResult<&'static str> {
         MatchOpening::resolve_mode(format, difficulty).map_err(PyValueError::new_err)

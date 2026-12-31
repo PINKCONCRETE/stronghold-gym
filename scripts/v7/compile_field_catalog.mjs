@@ -1,12 +1,12 @@
 // Offline compiler. Its only inputs are pinned version tables and static rule registries.
 // No Battle, Unit, match, dynamic field state or random generator is constructed.
-import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {rev} from './catalog_source.mjs';
 import {writeFileSync} from 'node:fs';
 import {getVersionData, setData} from '../../third_party/stronghold-protocol/server/data.js';
 import {rememberOfficialBounds} from '../../third_party/stronghold-protocol/shared/plugins/officialBounds.js';
 import {DataSource} from '../../third_party/stronghold-protocol/server/sim/simdata.js';
 import {Grid} from '../../third_party/stronghold-protocol/server/sim/grid.js';
+import {OBSTACLE_DEVICES} from '../../third_party/stronghold-protocol/server/sim/constants.js';
 import {fieldDomains} from './garrison_catalog.mjs';
 import {bondCatalog} from './bond_catalog.mjs';
 import {bodyCatalog} from './body_catalog.mjs';
@@ -14,10 +14,6 @@ import {operatorCatalog} from './operator_catalog.mjs';
 import {fingerprint} from './closure_rules.mjs';
 import {resolveProfile} from '../../third_party/stronghold-protocol/server/sim/professions.js';
 
-const rev = 'f25db97670dc3562e12d36600449f99dc8d8e020';
-const git = (...args) => execFileSync('git',['-C','third_party/stronghold-protocol',...args],{encoding:'utf8'}).trim();
-assert.equal(git('rev-parse','HEAD'),rev);
-git('diff','--exit-code','HEAD','--','server','shared','data');
 const data = getVersionData('act3autochess@V3_1_1',{log:{}});
 setData(data);
 rememberOfficialBounds(data);
@@ -64,17 +60,21 @@ function stage(id) {
   const g=new Grid(s,{r0:0,r1:18,c0:0,c1:20});
   const devices=s.devices.map(d=>({role:d.role,key:d.key,row:d.row,col:d.col,dir:d.dir,
     active:typeof d.raw.active==='boolean'?d.raw.active:!d.hidden&&d.active!==false,
+    ...(d.role==='cannon' && d.key==='trap_196_cnnon'?{name:d.name,cannon:d.raw.cannon,stats:d.raw.stats}:{}),
     ...(d.role==='blower'?{tiles:d.raw.rangeTiles??[],bb:d.raw.skill?.bb??s.special?.blower?.bb??{}}:{})}));
   return {layers:g.tiles.map((t,k)=>(t.pass==='ALL'?1:0)|(g.unblockable[k]?2:0)|(g.deepWater[k]?4:0)|
     (t.pass!=='NONE'?8:0)|(t.terrain==='infection'?16:0)|(t.height==='LOW'?96:0)),terrain:g.tiles.map(t=>TERRAIN[t.terrain]??0),
     special:Object.fromEntries(['start','end','telin','telout'].map(k=>[k,g.specialTiles(k)])),devices,
+    ...(devices.some(d=>d.active && d.role==='crate' && d.key==='trap_1105_accrate') ? {
+      obstacleTerrain:{mire:s.special?.mire,infection:s.special?.infection?.bb,duelGrass:s.special?.duelGrass}
+    } : {}),
     medicSlots:(s.raw?.mapChars??s.mapChars??[]).filter(m=>medicKeys.has(m.key)&&Array.isArray(m.pos))
       .map(m=>({key:m.key,pos:m.pos,dir:m.dir??'RIGHT',multi_only:/multi_only/.test(String(m.alias))}))};
 }
 const transform=(o,f)=>Object.fromEntries(Object.keys(o).sort().map(k=>[k,f(k,o[k])]));
 const combatBuffs=o=>buffsOf(o).filter(b=>BATTLE_BUFF_KEYS.includes(b.bbKey)||b.key==='auto_chess_change_map'||isMapCharBuff(b))
   .map(b=>({key:b.key==='auto_chess_change_map'?b.key:b.bbKey??b.key,params:b.p}));
-const catalog={revision:rev,medicVariants,medicDefs,...fieldDomains(data),...bondCatalog(data,ds),...operatorCatalog(data,ds),bodies:bodyCatalog(data,ds),enemies:transform(data.enemies,enemy),stages:transform(data.stages,stage),
+const catalog={revision:rev,medicVariants,medicDefs,obstacleDevices:OBSTACLE_DEVICES,...fieldDomains(data),...bondCatalog(data,ds),...operatorCatalog(data,ds),bodies:bodyCatalog(data,ds),enemies:transform(data.enemies,enemy),stages:transform(data.stages,stage),
   exclusions:Object.fromEntries(Object.entries(data.effects).flatMap(([id,e])=>e.buffs?.[0]?.bbStr?.enemy_exclude?[[id,e.buffs[0].bbStr.enemy_exclude.split('|')]]:[])),
   bands:transform(data.bands,(_k,b)=>combatBuffs(b)),commands:transform(Object.fromEntries(Object.entries(data.effects).filter(([id])=>id.startsWith('aceffect_band_'))),(_k,e)=>combatBuffs(e)),
   noStack:Object.keys(data.bonds).filter(id=>data.bonds[id].noStack)};

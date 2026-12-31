@@ -74,19 +74,13 @@ impl MatchOpening {
         {
             return Err("manual refresh bond callback".into());
         }
-        for piece in ps["board"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(ps["hand"].as_array().into_iter().flatten())
-            .filter(|p| p["kind"] == "chess")
-        {
+        for (deployed, piece) in event_owners(&ps) {
             let card = &rules.card_stats[piece["id"].as_str().ok_or("missing chess ID")?];
             if card["garrisons"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|g| g["event"] == "onRefresh")
+                .any(|g| g["event"] == "onRefresh" && event_applies(g, deployed))
                 || card["traitEvents"]
                     .as_array()
                     .into_iter()

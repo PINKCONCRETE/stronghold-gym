@@ -228,7 +228,7 @@ impl Field {
                 "true"
             ]));
         }
-        if dealt > 0.0 && self.hooks.contains_key("hpChanged") {
+        if dealt > 0.0 && !self.hooks.apply_hp_change(&mut self.units[i])? {
             return Err(format!("hooks.hpChanged on entity {target}"));
         }
         if let Some(list) = self.hooks.get_mut("damaged") {

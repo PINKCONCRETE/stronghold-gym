@@ -205,7 +205,8 @@ impl WaveBook {
         macro_rules! table {
             ($name:literal) => {
                 include_bytes!(concat!(
-                    "../../../third_party/stronghold-protocol/data/versions/act3autochess-v3_1_1/",
+                    env!("ASH_COMPILED_PROTOCOL"),
+                    "/data/versions/act3autochess-v3_1_1/",
                     $name,
                     ".json"
                 ))

@@ -3,6 +3,11 @@ use super::strike::HitOrigin;
 use super::{Buff, Field, Result, Rule};
 use serde_json::{Value, json};
 
+pub(super) struct Injury {
+    pub amount: f64,
+    pub deferred_anger: f64,
+}
+
 pub(super) const TRACK_HIT: &str =
     "82b264c5d425b73ae0709e03f727cf4f705c36b4d6b7829595ae47964d4ae006";
 pub(super) const SETTLE_ATTACK: &str =
@@ -24,17 +29,17 @@ impl Buff {
             "arts" => self.mods["dodgeArts"].as_f64(),
             _ => None,
         };
-        if !d["injury"].is_null()
-            || d["damageReduction"][ty].as_f64().unwrap_or(0.) > 0.
-            || dodge.unwrap_or(0.) > 0.
-        {
+        if d["damageReduction"][ty].as_f64().unwrap_or(0.) > 0. || dodge.unwrap_or(0.) > 0. {
             return Err(format!("ordered injury effect {}", self.key));
         }
         if self.stacks.fract() != 0. || self.stacks > 65535. {
             return Err("unsupported injury stacks".into());
         }
-        let m =
-            self.mods["dmgTakenMul"].as_f64().unwrap_or(1.) * self.mods[key].as_f64().unwrap_or(1.);
+        let m = if ty == "elemental" {
+            1.
+        } else {
+            self.mods["dmgTakenMul"].as_f64().unwrap_or(1.)
+        } * self.mods[key].as_f64().unwrap_or(1.);
         for _ in 0..self.stacks as usize {
             amount = (amount * m).max(0.);
         }
@@ -51,7 +56,7 @@ impl Field {
         key: &str,
         mut amount: f64,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
-    ) -> Result<f64> {
+    ) -> Result<Injury> {
         let buffs = &self.units[target].buffs;
         let mut order = Vec::new();
         for b in buffs.iter() {
@@ -72,6 +77,7 @@ impl Field {
         }
         order.sort_by(|(ap, an), (bp, bn)| bp.total_cmp(ap).then(an.cmp(bn)));
         let mut shield_changed = false;
+        let mut deferred_anger = 0.;
         for (_, seq) in order {
             let Some(idx) = self.units[target].buffs.iter().position(|b| b.seq == seq) else {
                 continue;
@@ -81,6 +87,11 @@ impl Field {
                 amount = b.apply_injury_scale(ty, key, amount)?;
             }
             let d = b.details.as_ref().unwrap();
+            let mirror =
+                b.key == super::caledo::MIRROR && d["injury"]["$callback"] == super::caledo::CUT;
+            if !d["injury"].is_null() && !mirror && amount > 0. {
+                return Err(format!("ordered injury effect {}", b.key));
+            }
             let registered = (!d["observeInjury"].is_null())
                 .then(|| (b.key.clone(), b.source, d["observeInjury"].clone()));
             let type_filter = &d["shieldType"];
@@ -147,6 +158,24 @@ impl Field {
                     }
                 }
             }
+            if mirror && amount > 0. && matches!(ty, "phys" | "arts") {
+                let sk = self.units[target]
+                    .skill
+                    .as_ref()
+                    .filter(|s| s["id"] == super::caledo::SKILL && s["active"] == true)
+                    .ok_or("mirror injury outside Caledo S2")?;
+                let bb = &sk["bb"];
+                let resist = bb["damage_resistance"]
+                    .as_f64()
+                    .ok_or("missing mirror resistance")?;
+                let ratio = bb["ep_damage_ratio"]
+                    .as_f64()
+                    .ok_or("missing mirror ratio")?;
+                if ratio > 0. && source.is_some_and(|i| i != target && self.units[i].alive) {
+                    deferred_anger = amount * ratio;
+                }
+                amount *= 1. - resist.clamp(0., 1.);
+            }
             let Some((key, provider, descriptor)) = registered else {
                 continue;
             };
@@ -173,7 +202,10 @@ impl Field {
         if shield_changed {
             self.units[target].invalidate_stats();
         }
-        Ok(amount)
+        Ok(Injury {
+            amount,
+            deferred_anger,
+        })
     }
 
     fn injury_observer(

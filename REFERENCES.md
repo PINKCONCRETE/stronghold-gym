@@ -9,6 +9,8 @@
 | Stronghold-Protocol | https://github.com/sganggs/Stronghold-Protocol | GPL-3.0-or-later | 首期高保真无头确定性仿真内核（`server/sim/`）与数据构建脚本参考；接入时保留原作者版权与 GPL-3.0 声明 |
 | Stronghold-RL | https://github.com/Stardust-minus/Stronghold-RL | GPL-3.0-or-later | 参考其 Node↔Python IPC worker 桥接、Entity Transformer（`model5`）与空间布阵打分器（`picker_train5j`）思路 |
 
+四席赛季使用 [f25db976](https://github.com/sganggs/Stronghold-Protocol/tree/f25db97670dc3562e12d36600449f99dc8d8e020)。[预览版本](crates/ash-sim/rules/preview.rev)用于独立的规则审查和准备阶段对照，详见[验收步骤](docs/native-workflow.md)。
+
 ## 2. 宽松协议直接依赖与配套项目
 
 | 项目 | 仓库地址 | 许可证 | 用途 |

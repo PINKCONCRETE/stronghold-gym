@@ -135,6 +135,11 @@ impl TerrainMemory {
     const ATTACK: u8 = 2;
     const SPEED: u8 = 4;
 
+    pub(super) fn enter(&mut self, code: u8) {
+        self.raw["terrain"] = Value::from(code);
+        self.terrain = Some(code.into());
+    }
+
     pub(super) fn moved(&mut self, x: f64, y: f64) {
         self.previous_x = Some(x);
         self.previous_y = y;
@@ -154,11 +159,10 @@ impl TerrainMemory {
         if self.changes & Self::POSITION != 0 {
             self.raw["airPy"] = Value::from(self.previous_y);
         }
-        self.raw["terrain"] = Value::from(0);
+        self.enter(0);
         self.raw["airAtk"] = Value::from(atk);
         self.raw["airMul"] = Value::from(1);
         self.raw["airPx"] = Value::Null;
-        self.terrain = Some(0);
         self.attack = atk;
         self.speed = 1.0;
         self.previous_x = None;

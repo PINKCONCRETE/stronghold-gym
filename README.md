@@ -48,6 +48,15 @@ uv run --no-sync python arena/team.py --policy custom --smoke --out runs/first.j
 
 [在线对比 22 个候选动作](https://stronghold-gym.orange-plum-1707.chatgpt.site/#lab)，覆盖朝向、升本、联防和装备四个局面。每个动作都附有复验命令。
 
+### 用 Python 策略跑 Rust 环境
+
+```sh
+uv run --no-sync python scripts/native_workflow.py audit --offline
+uv run --no-sync python scripts/native_workflow.py probe --scope prep --games 4
+```
+
+从[示例策略](examples/native_prep.py)开始，每步读取本席可见状态，返回买牌、装备、调位或准备动作。支持四席首轮准备，第一季可继续检查到第二轮。完整对局仍使用冻结裁判。[适用范围、复验与跟进上游](docs/native-workflow.md)。
+
 ### 战斗模拟性能
 
 | R13 战场 | 上游 Node.js | Gym Rust | 吞吐倍率 |

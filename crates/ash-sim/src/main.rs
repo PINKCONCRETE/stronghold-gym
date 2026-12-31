@@ -120,9 +120,7 @@ fn main() -> Result<(), Error> {
     let round = args.next().ok_or("missing round")?.parse()?;
     let root = env::var_os("ASH_PROTOCOL_ROOT")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/stronghold-protocol")
-        });
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("ASH_COMPILED_PROTOCOL")));
     let load_case = |arg: Option<String>| -> Result<Case, Error> {
         Case::load(&root, round, arg.map(|s| s.parse()).transpose()?)
     };

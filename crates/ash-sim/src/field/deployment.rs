@@ -299,13 +299,10 @@ impl Field {
             return Err("unstarted field with nonzero clock".into());
         }
         let rules = self.opening.take().ok_or("missing initial field setup")?;
-        let initial_seq = self.deploy_seq;
+        self.bind_caledo_talents(&rules)?;
         self.lifecycle.as_mut().unwrap()["started"] = json!(true);
-        for device in rules["devices"].as_array().ok_or("missing stage devices")? {
-            if !matches!(device["role"].as_str(), Some("coldWind" | "blower")) {
-                return Err(format!("stage device {}", device["key"]));
-            }
-        }
+        self.spawn_stage_devices(&rules, observe)?;
+        let initial_seq = self.deploy_seq;
         let mirrors = rules["mirrors"]
             .as_array()
             .ok_or("missing field orientations")?;
@@ -451,6 +448,9 @@ impl Field {
                 return Err("one-shot battleStart hook".into());
             }
             match symbol.as_str() {
+                super::salt_cannon::START if hook.owner.is_none() => {
+                    self.spawn_salt_cannons(&rules)?;
+                }
                 "71ba9a4fecc77ccb0854e609d2712637eb26f0c83cdadcd826d40ea7875164d2" => {
                     let terrain = self.terrain.as_ref().ok_or("missing terrain")?;
                     if terrain.platform_on.as_ref().is_some_and(|v| !v.is_empty())
@@ -1153,7 +1153,7 @@ impl Field {
         b.time_left = None;
         Ok(())
     }
-    fn operator_deploy_hooks(
+    pub(super) fn operator_deploy_hooks(
         &mut self,
         i: usize,
         initial: bool,
@@ -1202,8 +1202,17 @@ impl Field {
                     aura,
                     None,
                 )?,
+                Rule::TerrainDeploy if self.units[i].kind == "device" => {}
                 Rule::TerrainDeploy => {
                     let t = self.terrain.as_ref().ok_or("missing terrain state")?;
+                    if t.codes
+                        .get(cell as usize)
+                        .is_some_and(|v| matches!(*v, 1 | 4 | 6))
+                    {
+                        self.units[i].terrain_mem.deploy(0.);
+                        self.refresh_terrain(id)?;
+                        continue;
+                    }
                     if t.codes
                         .get(cell as usize)
                         .is_some_and(|v| !matches!(*v, 0 | 3))

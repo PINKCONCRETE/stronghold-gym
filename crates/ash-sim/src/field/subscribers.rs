@@ -158,6 +158,12 @@ impl Field {
                 }
                 Clock::General => {}
             }
+            if u.enemy_ability["list"][0]["tick"]["$callback"]
+                == super::enemy_zones::REFRACTION_TICK
+            {
+                self.refraction_tick(i)?;
+                continue;
+            }
             if u.enemy_ability["list"][0]["tick"]["$callback"] == super::gun::TICK {
                 self.gun_tick(i)?;
                 continue;
@@ -411,9 +417,8 @@ impl Field {
         }
         Ok(())
     }
-    fn refresh_terrain(&mut self, id: u32) -> Result<()> {
+    pub(super) fn refresh_terrain(&mut self, id: u32) -> Result<()> {
         let t = self.terrain.as_ref().ok_or("missing terrain grid")?;
-        let cells = t.cells.as_ref().ok_or("missing airflow grid")?;
         let i = self.lookup(id)?;
         let u = &mut self.units[i];
         if !u.active() || u.kind == "device" {
@@ -454,12 +459,15 @@ impl Field {
                 code = 0
             }
             if u.terrain_mem.terrain != Some(code.into()) || matches!(code, 1 | 4 | 5) {
-                return Err(format!("terrain effect {code} on entity {id}"));
+                self.apply_tile_contact(i, code)?;
             }
         }
+        let t = self.terrain.as_ref().unwrap();
         if !t.flow {
             return Ok(());
         }
+        let cells = t.cells.as_ref().ok_or("missing airflow grid")?;
+        let u = &mut self.units[i];
         let cell = k.and_then(|v| cells.get(v));
         if ally {
             let atk = air_atk(u, cell);
@@ -640,8 +648,16 @@ impl Field {
                     }
                     (Rule::SandScan { player }, None) if !h.once => self.scan_sand(player)?,
                     (Rule::AbilityClock, None) => self.ability_clock()?,
+                    (Rule::Unknown { symbol }, None)
+                        if !h.once && symbol == super::salt_cannon::TICK =>
+                    {
+                        self.tick_salt_cannons()?
+                    }
                     (Rule::AreaLayers, Some(i)) => self.layer_tick(i)?,
                     (Rule::TerrainTick, None) => self.terrain_tick()?,
+                    (Rule::Unknown { symbol }, Some(i)) if symbol == super::caledo::CRAFT => {
+                        self.caledo_craft(i)?
+                    }
                     (Rule::Unknown { symbol }, Some(i))
                         if symbol
                             == "b8a9092cb433b3384051070b6573d24853b23629108df3713db6166e9ec68517" =>

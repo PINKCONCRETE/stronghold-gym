@@ -21,6 +21,13 @@ from ash_sim.tactical_env import (
 native = pytest.importorskip("ash_battle_batch")
 RAW = Path(__file__).resolve().parents[1] / "research/v7/raw/v73"
 SEATS = (0, 1, 2, 3)
+# Exact native boundary after the crate and Caledo fields in seat zero have settled.
+R1_ERRORS = {
+    439900: "R1 act3autochess_m04 n:p_1 construction: raw chess construction for "
+    '"chess_char_1_07_a" (uid 4)',
+    991337: "R1 act3autochess_m02 n:p_1 construction: raw chess construction for "
+    '"chess_char_1_12_a" (uid 4)',
+}
 
 
 def tape(seed: int) -> dict[str, Any]:
@@ -49,11 +56,13 @@ def test_field_pool_keeps_receipts_and_snapshots_in_seat_order(threads: int) -> 
                 serial.place(seat, primary - 37, tile, direction)
         saved = serial.save_state()
         match = native.NativeMatchOpening.from_snapshot(saved)
-        if case["seed"] in (439900, 991337):
+        if case["seed"] in R1_ERRORS:
+            first = json.dumps(case["fields"][0]).encode()
+            assert list(map(json.loads, pool.resolve_raw([first]))) == case["receipts"][:1]
             for _ in range(2):
                 with pytest.raises(ValueError) as error:
                     pool.resolve_opening(match)
-                assert str(error.value) == tape(case["seed"])["firstUnsupported"]
+                assert str(error.value) == R1_ERRORS[case["seed"]]
                 assert match.save_state() == saved
         else:
             expected = serial.resolve_normal_fields()
@@ -90,7 +99,7 @@ def test_shared_pool_across_concurrent_matches_and_failed_ready() -> None:
         with pytest.raises(TacticalBatchError) as error:
             vector.step_batch(range(len(seeds)), ready)
         assert {idx: str(exc) for idx, exc in error.value.failures.items()} == {
-            idx: plans[idx]["firstUnsupported"] for idx in (1, 3)
+            idx: R1_ERRORS[seeds[idx]] for idx in (1, 3)
         }
         results = vector.recv_ready(wait_all=True)
         assert [result.env_idx for result in results] == [0, 2]

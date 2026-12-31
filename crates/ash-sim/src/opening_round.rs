@@ -15,6 +15,27 @@ mod next;
 #[path = "opening_purchase.rs"]
 mod purchase;
 
+// Global events iterate deployed chess first, then hand chess. Individual
+// gain, sale and price events have separate dispatch semantics.
+fn event_owners(ps: &Value) -> impl Iterator<Item = (bool, &Value)> {
+    (0..4)
+        .rev()
+        .flat_map(|row| (0..9).map(move |col| row * 9 + col))
+        .filter_map(|i| ps["board"].get(i).map(|piece| (true, piece)))
+        .chain(
+            ps["hand"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| (false, p)),
+        )
+        .filter(|(_, piece)| piece["kind"] == "chess")
+}
+
+fn event_applies(garrison: &Value, deployed: bool) -> bool {
+    deployed || garrison["str"]["conditionkey"] != "character_target_inboard"
+}
+
 #[derive(Deserialize, Serialize)]
 struct Layout {
     chess: usize,
@@ -439,7 +460,8 @@ impl MatchOpening {
         if self.config.round_one.r1_draft {
             return Err("R1 adaptation card draft".into());
         }
-        for seat in &state.seats {
+        let mut gifts = Vec::new();
+        for (index, seat) in state.seats.iter().enumerate() {
             let effects = rules.effects(seat);
             for (key, p) in &effects.prep {
                 let r = p["round"].as_i64();
@@ -452,7 +474,29 @@ impl MatchOpening {
                     | "preparation_start_add_special_goods_every_n_round" => r == Some(1),
                     _ => true,
                 };
-                if due {
+                if due
+                    && self.mode == "mode_multi_abyss"
+                    && key == "preparation_start_gain_chess_from_round"
+                {
+                    // The two starting gifts are off-pool, non-deck pieces.
+                    // Reject changes to this contract before allocating any UID.
+                    let id = match seat["band"].as_str() {
+                        Some("band_pith") => "chess_char_3_22_a",
+                        Some("band_mech") => "chess_char_5_22_a",
+                        _ => return Err(format!("unmapped active onPrepStart rule {key}")),
+                    };
+                    let card = &rules.card_stats[id];
+                    if p != &json!({"type":"char","chess":id,"round":1,"count":1})
+                        || card["garrisons"] != json!([])
+                        || card["traitEvents"] != json!([])
+                        || self.pool.ids().any(|other| other == id)
+                        || self.banned.iter().any(|other| other == id)
+                        || gifts.iter().any(|&(i, _)| i == index)
+                    {
+                        return Err(format!("unsupported R1 starting gift {id}"));
+                    }
+                    gifts.push((index, id));
+                } else if due {
                     return Err(format!("unmapped active onPrepStart rule {key}"));
                 }
             }
@@ -469,7 +513,6 @@ impl MatchOpening {
                 seat["bonds"] = bonds.clone();
             }
         }
-        let wire = self.visible_wire_for(0, Some(&prep))?;
         prep.phase = "PREP".into();
         for seat in &mut prep.seats {
             seat["hand"] = Value::Array(vec![Value::Null; 10]);
@@ -481,6 +524,18 @@ impl MatchOpening {
             seat["layers"] = json!({});
             seat["prepSteps"] = json!(0);
         }
+        let mut uid = self.uid_seq;
+        for (index, id) in gifts {
+            uid += 1;
+            let player = &mut prep.seats[index];
+            player["hand"][9] = json!({
+                "uid":uid,"id":id,"kind":"chess","items":[],"poolCopies":0,
+                "boughtRound":1,"meta":{}
+            });
+            player["round"]["gainedChess"] = json!(1);
+        }
+        let wire = self.visible_wire_for(0, Some(&prep))?;
+        self.uid_seq = uid;
         self.prep_live = Some(prep);
         self.prep_seat = Some(0);
         Ok(wire)

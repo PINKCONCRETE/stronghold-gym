@@ -341,7 +341,7 @@ impl Field {
         let blocking = u.active() && !u.removed && !u.act().blocking.is_empty();
         let source = u.id;
         let t = &mut self.units[j];
-        if raw <= 0. || !t.active() || t.hp <= 0. {
+        if raw <= 0. || !t.active() || t.removed || t.hidden || t.hp <= 0. {
             return Ok(());
         }
         t.read_stats()?;
@@ -443,6 +443,9 @@ impl Field {
             return Err("elementApplied listeners".into());
         }
         if fill >= max {
+            if el == "anger" && self.units[j].alive {
+                return self.start_enemy_anger(i, j);
+            }
             return Err(format!("{el} burst settlement and cooldown on {id}"));
         }
         Ok(())

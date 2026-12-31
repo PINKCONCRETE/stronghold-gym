@@ -2,6 +2,8 @@
 
 本预览版的 Rust 实现按固定的 Stronghold-Protocol 提交 f25db976 验收。具体支持的开局、逐帧战场、共享血池和未覆盖的回调见[原生覆盖清单](../research/v7/COVERAGE.md)。[对照测试](../tests/test_v7_native_field.py)逐步比较状态、随机数与结算，[回合切换测试](../tests/test_v73_opening_unite.py)固定动作并复核恢复点。遇到尚未实现的机制时，原生入口返回错误。完整对局的参照实现仍是 Node.js。
 
+[开局差分](../tests/sim_mechanics/test_native_prep.py)覆盖复奏进度标记、开局赠卡、牌库和手牌、同名实例、部署后朝向及进入第二轮的结算。战斗端仅接受已核对的复奏显示字段，双晋升奖励选择仍需单独验收。乌萨斯的临时层数转换按实际注册的准备阶段事件和站场条件处理。敌人折射与死亡污染区对照上游 [archetypes.js](https://github.com/sganggs/Stronghold-Protocol/blob/f25db97670dc3562e12d36600449f99dc8d8e020/server/sim/content/enemies/archetypes.js)，[九组战场](../crates/ash-sim/tests/enemy_zones.rs)复核状态、污染伤害时点和终局。新版规则的卡池和时序变化单独走[预览复核](native-workflow.md#跟进上游)。
+
 Rust 移植的机制核验以冻结的试玩引擎为参考。M12 地空混合编队的飞行路线、加速格及阻挡回归见[阶段 2 的逐 tick 记录](../research/RUST-STAGE2.md)。
 
 本表对照 **官方客户端解包/反汇编（IL2CPP `GameAssembly.dll` + `Kengxxiao/ArknightsGameData`）**、**PRTS Wiki**、**黑蓑影卫攻略组 / 社区实测录像** 以及上游确定性引擎 `Stronghold-Protocol`，持续追踪离线仿真环境与真实线上版本的吻合度及剩余差异。

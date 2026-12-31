@@ -45,6 +45,8 @@ uv run --no-sync python scripts/replay_competitive.py runs/preview-cpu/replays-1
 
 ## 研究与开发
 
+- **新策略实验**　先按 [Rust 环境工作流](native-workflow.md)检查规则提交和所需范围。原生入口会记录受阻的动作和机制。整局测试请单列后端、完整对局数与规则提交。
+
 - **裁判和加速**　单人 20 难和四席第一季分别使用 ca1fe23d 与 f25db976，详见[裁判配置](ai-gym.md#高保真模拟)。原生模拟覆盖部分已验证场景。使用 Rust 扩展时，安装支持 Rust 2024 的稳定工具链，执行 `uv run --no-sync python scripts/v7/install_native.py`。详见[构建与复验](../research/v7/RUNBOOK.md)。
 - **模块分工**　`ash_core` 定义状态和动作，`ash_data` 处理版本数据，`ash_sim` 提供仿真环境，`ash_rl` 实现策略、训练与评测。实机接入由独立项目 `arknights-harness` 维护。
 

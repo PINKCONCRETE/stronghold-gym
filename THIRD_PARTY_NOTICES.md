@@ -35,6 +35,8 @@ The Gym submodule points to the [PINKCONCRETE fork](https://github.com/PINKCONCR
 
 ## Native runtime
 
+The Rust preparation tests and field comparisons use the GPL-3.0-or-later [Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) simulation as an independent reference. The [reviewed revisions](crates/ash-sim/rules/) identify the season referee and a separate development checkout. Only the season referee is pinned as the four-player submodule. See the [native workflow](docs/native-workflow.md).
+
 The native crates use [PyO3](https://github.com/PyO3/pyo3), [Rayon](https://github.com/rayon-rs/rayon), [Serde](https://github.com/serde-rs/serde) and [serde_json](https://github.com/serde-rs/json) under MIT or Apache-2.0. Optional [mimalloc](https://github.com/microsoft/mimalloc) is MIT licensed. Cargo.lock records their exact versions. The GPU path uses the locally installed PyTorch and NVIDIA runtime. No model weights, NVIDIA binaries, or generated rule tables ship in this source release.
 
 ## Game IP Notice

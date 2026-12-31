@@ -260,6 +260,9 @@ impl Field {
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
             Some(super::varkis::START) => self.set_varkis_decay(i, None)?,
+            Some(super::caledo::START) if sk["id"] == super::caledo::SKILL => {
+                self.caledo_mirror(i)?;
+            }
             Some(super::vigil_dp::START) => {
                 let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
                 memory["vigilAcc"] = json!(0);
@@ -613,6 +616,9 @@ impl Field {
         if rules["onEnd"] == super::bombard::END {
             self.end_locks(i)?;
         }
+        if rules["onEnd"] == super::caledo::END && sk["id"] == super::caledo::SKILL {
+            self.remove_layer_buff(i, super::caledo::MIRROR)?;
+        }
         if rules["onEnd"] == super::varkis::END {
             self.set_varkis_decay(
                 i,
@@ -622,6 +628,7 @@ impl Field {
         let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
             Some(super::varkis::END) => {}
+            Some(super::caledo::END) if sk["id"] == super::caledo::SKILL => {}
             Some("413ead5293194627f6627cda43552da2f03a02fbb3891624d1cb6278f01b3598")
                 if sk["id"] == "skchr_texas2_1"
                     && u.extras.as_ref().unwrap()["memory"]["rainTimer"].is_null() => {}
