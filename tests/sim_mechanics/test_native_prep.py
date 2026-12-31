@@ -308,6 +308,38 @@ def test_prep_through_a_full_round_with_reprise(seed: int) -> None:
 
 
 @requires_node
+def test_scheduled_grants_only_fire_on_their_round() -> None:
+    if native.NativeMatchOpening.ruleset()[0] != "season01":
+        pytest.skip("Preview is restricted to preparation")
+    # Two R1 gifts, five later preparation rewards and a recurring R4 grant.
+    bands = ["pith", "mech", "smith", "lmlee", "fang", "jesica", "damaztic", "harold"]
+    cases = [
+        dict(
+            seed=SEED,
+            bands=(BANDS[0], "band_" + band, *BANDS[2:]),
+            actions=[[i, READY] for i in range(4)],
+            nextPrep=True,
+            checkNextWire=True,
+        )
+        for band in bands
+    ]
+    for case, result in zip(cases, oracle(cases=cases)["cases"], strict=True):
+        m = start(case["bands"])
+        for seat, expected in enumerate(result["initial"]):
+            check_view(m, expected)
+            apply(m, seat, READY)
+        m.resolve_normal_fields()
+        m.resolve_post_combat()
+        m.settle_round_one()
+        wire = m.advance_prep_wire()
+        assert wire == base64.b64decode(result["nextWire"]), case["bands"]
+        assert json.loads(m.purchase_state())["stock"] == result["stock"]
+        for seat, expected in enumerate(result["next"]):
+            check_view(m, expected)
+            apply(m, seat, READY)
+
+
+@requires_node
 def test_opening_grid_tracks_both_drafts_and_all_private_shops() -> None:
     # One oracle process for the grid, separate match and RNG for every opening.
     actions: list[dict[str, Any]] = [BUY, {"t": "g.freeze"}]

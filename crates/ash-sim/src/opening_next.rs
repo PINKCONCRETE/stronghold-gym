@@ -75,11 +75,19 @@ impl MatchOpening {
         for ps in &mut next.seats {
             let band = ps["band"].as_str().ok_or("missing next-round strategy")?;
             let effects = rules.effects(ps);
-            if let Some((key, _)) = effects.round.first() {
-                return Err(format!("R2 onRoundStart {key}"));
+            if let Some((key, _)) = effects
+                .round
+                .iter()
+                .find(|(key, p)| round_start_due(key, p, next.round))
+            {
+                return Err(format!("R{} onRoundStart {key}", next.round));
             }
-            if let Some((key, _)) = effects.prep.first() {
-                return Err(format!("R2 onPrepStart {key}"));
+            if let Some((key, _)) = effects
+                .prep
+                .iter()
+                .find(|(key, p)| prep_due(key, p, next.round))
+            {
+                return Err(format!("R{} onPrepStart {key}", next.round));
             }
             if rules.band_opening[band].effects.command_draft {
                 return Err("R2 commander skill draft".into());
@@ -263,6 +271,36 @@ impl MatchOpening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_grants_respect_their_schedules() {
+        let now = |key, at, round| prep_due(key, &json!({"round":at}), round);
+        for key in [
+            "preparation_start_gain_chess_from_round",
+            "prep_start_gain_chess_from_pool_in_round",
+            "prep_start_random_equip_in_round",
+        ] {
+            assert!(!now(key, 3, 2));
+            assert!(now(key, 3, 3));
+            assert!(!now(key, 3, 6));
+            assert!(prep_due(key, &json!({}), 2));
+        }
+        for key in [
+            "preparation_start_gain_chess_every_n_round",
+            "round_start_gain_char_chess_in_shop_every_n_round",
+            "preparation_start_add_special_goods_every_n_round",
+        ] {
+            assert!(!now(key, 3, 2));
+            assert!(now(key, 3, 3));
+            assert!(now(key, 3, 6));
+            assert!(now(key, 0, 2));
+        }
+        assert!(now("unknown", 5, 2));
+        let p = json!({"round":4,"preround":3});
+        let due = |r| round_start_due("gain_bond_char_per_round", &p, r);
+        assert!(!due(1) && !due(2) && due(4) && !due(6) && due(7));
+        assert!(round_start_due("unknown", &p, 2));
+    }
 
     #[test]
     fn converted_layers_share_one_pool_and_unused_layers_expire() {

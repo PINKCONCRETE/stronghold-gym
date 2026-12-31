@@ -25,7 +25,7 @@ function battle(input) {
   return {ticks: b.tickCount, rng: b.rng.state(), result: b.result()}
 }
 
-function opening({seed, bands, actions = [], nextPrep = false, roundTwo = []}) {
+function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], checkNextWire = false}) {
   const scheduler = new VirtualScheduler()
   const modeId = 'mode_multi_abyss'
   const seats = bands.map((_, seat) => ({
@@ -85,6 +85,9 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = []}) {
     const context = {currentModeCfg:{teammate_visibility:'visible'},idBuckets:new Map()}
     for (const k of ['prepStepsBySeat','commandBlockedStateBySeat','bandMaskOverrideBySeat',
       'freezeBlockedShopBySeat','moveCountBySeat','visitedTilesBySeat','selfRotatedBySeat']) context[k]=new Map()
+    if (checkNextWire) {
+      result.nextWire = encodeTacticalObservation(match.order[0].playerId,'prep',match,context).binBuf.toString('base64')
+    }
     result.roundTwo = roundTwo.map(([seat, action]) => {
       const pid = match.order[seat].playerId
       if (action.t === 'g.move') {
