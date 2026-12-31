@@ -93,7 +93,7 @@ impl MatchOpening {
             "band":ps["band"],"lp":ps["lp"],"funds":ps["funds"],
             "bonds":ps["bonds"],"hand":ps["hand"],"temp":ps["temp"],"board":ps["board"],
             "shop":ps["shop"],
-            "stats":{"merges":ps["stats"]["merges"].as_u64().unwrap_or_default()},
+            "stats":{"merges":ps["stats"]["merges"].as_u64().or_else(||ps["round"]["merges"].as_u64()).unwrap_or_default()},
             "disabled":self.disabled
         });
         for area in ["board", "hand", "temp"] {
@@ -117,6 +117,10 @@ impl MatchOpening {
                         | "slots"
                 )
             });
+        if let Some(q) = ps["offers"].as_array().filter(|q| !q.is_empty()) {
+            shop["rewardOffer"] = q[0].clone();
+            shop["rewardOffer"]["queued"] = json!(q.len() - 1);
+        }
         let free = shop["freeRefreshes"].as_u64().unwrap_or(0) > 0;
         shop["refreshPrice"] = json!(if free {
             0
@@ -147,6 +151,9 @@ impl MatchOpening {
         }
         let ps = &self.prep_live.as_ref().ok_or("prep is not open")?.seats[seat];
         match action["t"].as_str().ok_or("missing command")? {
+            "g.reward" => {
+                self.claim_reward(seat, number(action, "idx")?)?;
+            }
             "g.buy" => {
                 let slot = number(action, "slot")?;
                 if ps["shop"]["slots"].get(slot).is_none() {

@@ -12,6 +12,8 @@ mod combat;
 mod inventory;
 #[path = "opening_next.rs"]
 mod next;
+#[path = "opening_promotion.rs"]
+mod promotion;
 #[path = "opening_purchase.rs"]
 mod purchase;
 
@@ -48,7 +50,17 @@ struct ShopLevel {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PromotionReward {
+    count: usize,
+    tier_offset: i64,
+    max_tier: u8,
+    price: i64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ModeRound {
+    reward: PromotionReward,
+    golden_copies: u32,
     dp: Value,
     r1_draft: bool,
     #[serde(skip)]
@@ -93,6 +105,7 @@ struct Band {
 struct Effects {
     buffs: Vec<(String, Value)>,
     end_hooks: Vec<String>,
+    merge: Vec<String>,
     round: Vec<(String, Value)>,
     prep: Vec<(String, Value)>,
     price: Vec<(String, Value)>,
@@ -411,6 +424,11 @@ impl MatchOpening {
             .transpose();
         match wire {
             Ok(wire) => {
+                // Normal promotion choices expire at the end of this preparation.
+                self.prep_live.as_mut().unwrap().seats[seat]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("offers");
                 self.prep_seat = next;
                 Ok(wire)
             }

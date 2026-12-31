@@ -48,7 +48,7 @@ function stageRules(id,rec){
     if(v.key==='auto_chess_change_map')devices.push(...Object.entries(v.p)
       .filter(([alias])=>alias.startsWith('trap_')&&alias.includes('#')).map(([alias,x])=>[alias,!!x]));
   }
-  return {round,prep,price,devices,purchase,refresh,sale,upgrade,buffs:buffsOf(rec).map(b=>[b.key,b.p]),endHooks:buffsOf(rec).filter((b,i)=>bandMetaHandler(id,{buffs:[rec.buffs[i]]})?.onPrepEnd).map(b=>b.key),
+  return {round,prep,price,devices,purchase,refresh,sale,upgrade,buffs:buffsOf(rec).map(b=>[b.key,b.p]),merge:buffsOf(rec).filter((b,i)=>bandMetaHandler(id,{buffs:[rec.buffs[i]]})?.onMerge).map(b=>b.key),endHooks:buffsOf(rec).filter((b,i)=>bandMetaHandler(id,{buffs:[rec.buffs[i]]})?.onPrepEnd).map(b=>b.key),
     commandDraft:buffsOf(rec).some(b=>b.key==='gain_band_skill_from_pool_in_prep')};
 }
 const bondFacts=gd0.bondIds.map(id=>{
@@ -94,7 +94,7 @@ const cardStats=Object.fromEntries(Object.entries({...data.chess,...data.items})
   const cv=isChess?cultivationOf(c,{}):null;
   const loadout=isChess?{...resolveLoadout({},c,id=>gd0.chess(id)),potential:cv?.potential??null,cultivate:cv?.cultivate??null}:null;
   const worn=isChess?loadoutRecord(c,loadout):c;
-  const garrisons=(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(x=>x&&(['onGain','onPrice','onRefresh','onRoundStart','onPrepStart','onPrepEnd','onBattleResult','onSold'].includes(eventFor(x))||hasShowTag(x.descRaw||x.desc))).map(g=>({
+  const garrisons=(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(x=>x&&(['onGain','onPrice','onRefresh','onRoundStart','onPrepStart','onPrepEnd','onBattleResult','onSold','onMerge'].includes(eventFor(x))||hasShowTag(x.descRaw||x.desc))).map(g=>({
     id:g.garrisonId,tag:hasShowTag(g.descRaw||g.desc),event:eventFor(g),key:g.effectKey,bb:g.bb??{},str:g.bbStr??{},requireActive:requireActiveOf(g),
     covered:(c.garrisonIds??[]).map(x=>data.garrisons[x]).filter(other=>other!==g&&other?.effectType==='SERVER_ADD_MULTIPLE_BOND'&&other.eventType===g.eventType&&other.desc===g.desc).flatMap(other=>(other.bbStr?.bond??'').split(',').map(x=>x.trim()))}));
   const traitEvents=Object.values(data.garrisons).filter(g=>g.operatorTrait?.charId===c.charId&&g.operatorTrait&&g.operatorTrait.elite===!!c.isGolden).flatMap(g=>(g.operatorTrait.spec.meta?.on??[]).map(v=>v.when));
@@ -102,7 +102,7 @@ const cardStats=Object.fromEntries(Object.entries({...data.chess,...data.items})
     damage:c.dmgType??'',hp:s.maxHp??0,atk:s.atk??0,def:s.def??0,res:s.res??0,block:s.blockCnt??0,bat:s.bat||1,
     unit:{s:worn?.stats??{},range:isChess?(attackRangeGrid(worn)??worn?.rangeGrid??[[0,0]]):[],pos:worn?.position,
       prof:worn?.profession,fly:!!worn?.canHitFly,damage:worn?.dmgType,high:!!worn&&(worn.position==='RANGED'||worn.position==='ALL'||meleeOnHighGround(worn)),
-      placement:positionClass(c),slots:gd0.equipSlots(id),base:gd0.baseIdOf(id),gold:!!worn?.isGolden},garrisons,traitEvents,mergeCount:gd0.mergeCount(id),
+      placement:positionClass(c),slots:gd0.equipSlots(id),base:gd0.baseIdOf(id),gold:!!worn?.isGolden},garrisons,traitEvents,mergeCount:gd0.mergeCount(id),goldenId:isChess?gd0.goldenIdOf(id):undefined,
     fieldLoadout:isChess?loadout:null,placeableTokens:isChess?gd0.placeableTokens(id,loadout):[],
     sellPrice:isChess?gd0.sellPrice(id):undefined,
     equip:isChess?undefined:equipRule(c),
@@ -130,7 +130,7 @@ for(const id of Object.keys(data.config.modes)){
   const eligible=gd.bondIds.filter(b=>gd.bond(b)?.weight>0&&!gd.modeInactiveBonds.has(b));
   const bands=gd.bandIds().map(id=>[id,gd.startLp(id)]);
   modes[id]={solo:gd.isSolo,groups:gd.regulationBondDraw&&gd.isSolo,
-    roundOne:{priceBook,levels:Array.from({length:gd.maxShopLevel},(_,idx)=>({layout:gd.shopSlots(idx+1),upgrade:gd.upgradeBase(idx+1)??0})),
+    roundOne:{priceBook,reward:gd.rewardOffer(),goldenCopies:gd.goldenCopies,levels:Array.from({length:gd.maxShopLevel},(_,idx)=>({layout:gd.shopSlots(idx+1),upgrade:gd.upgradeBase(idx+1)??0})),
       income:gd.income(1),hasDiyBring:!!gd.diyBringLimits,
       r1Draft:gd.spRounds().includes(1),draftRounds:gd.spRounds(),incomes:normalRounds.map(r=>gd.income(r)),maxLevel:gd.maxShopLevel,lpCap:gd.lpCapPerRound,dp:gd.dp},
     core:eligible.filter(b=>gd.bond(b).isCore),addon:eligible.filter(b=>!gd.bond(b).isCore),

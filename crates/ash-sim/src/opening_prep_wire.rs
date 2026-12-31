@@ -379,6 +379,32 @@ impl MatchOpening {
                 numeric[f_shop + index * 28 + 26] = 0.;
             }
         }
+        if let Some(offer) = ps["offers"][0]["slots"].as_array() {
+            numeric[31] = 1.;
+            if hand.len() < 10 && !offer.is_empty() {
+                numeric[30] = 1.;
+                masks[MASK_PRIMARY..].fill(0);
+                masks[MASK_PRIMARY + 63] = 1;
+                for index in 0..SHOP {
+                    numeric[f_shop + index * 28 + 26] = 0.;
+                }
+                for (i, s) in offer.iter().take(CHOICES).enumerate() {
+                    let id = s["id"].as_str().ok_or("invalid reward ID")?;
+                    let c = &rules.card_stats[id];
+                    masks[MASK_PRIMARY + 64 + i] = 1;
+                    masks[MASK_CHOICES + i] = 1;
+                    ids[ID_CHOICE + i] = bucket(id);
+                    let row = &mut numeric[F_CHOICE + i * CHOICE_COL..][..CHOICE_COL];
+                    row[0] = 1.;
+                    row[3] = 1.;
+                    row[11] = (number(c, "tier") / 6.) as f32;
+                    row[12] = 0.5;
+                    row[14] = flag(copies(id) == 2.);
+                    row[15] = (bond_hits(c) / 10.).min(1.) as f32;
+                    row[18] = 1.;
+                }
+            }
+        }
         // Enemy order, scaling, and counts are fixed for all seats until
         // settlement. A restored snapshot lazily rebuilds the same projection.
         let wave = state

@@ -1,5 +1,6 @@
 """Python player boundary and independent comparisons to the pinned JS rules."""
 
+import base64
 import json
 import os
 import subprocess
@@ -87,6 +88,99 @@ def test_preparation_visibility_and_atomic_rejections() -> None:
         assert game.prep_seat() == 1
         assert all(x is None for x in json.loads(game.prep_view(1))["hand"])
     assert copy.save_state() == m.save_state()
+
+
+def promotion_preparation() -> Any:
+    game = start(seed=97337)
+    if game.ruleset()[0] != "season01":
+        pytest.skip("The pinned promotion case starts in the second round")
+    apply(game, 0, BUY)
+    apply(game, 0, dict(BUY, slot=2))
+    for seat in range(4):
+        apply(game, seat, READY)
+    game.resolve_normal_fields()
+    game.resolve_post_combat()
+    game.settle_round_one()
+    game.advance_prep_wire()
+    return game
+
+
+def test_reprise_promotions_restore_and_reject_without_cost() -> None:
+    match = promotion_preparation()
+    claim = {"t": "g.reward", "idx": 0}
+    before = match.save_state()
+    with pytest.raises(ValueError):
+        apply(match, 0, claim)
+    assert match.save_state() == before
+    apply(match, 0, dict(BUY, slot=1))
+    view = json.loads(match.prep_view(0))
+    assert view["stats"]["merges"] == 1
+    assert view["shop"]["rewardOffer"]["queued"] == 1
+    assert view["shop"]["rewardOffer"]["source"] == "merge"
+    assert "offers" not in view
+    assert "stock" not in view
+    for queued in (1, 0):
+        before = match.save_state()
+        with pytest.raises(ValueError):
+            apply(match, 0, dict(claim, idx=3))
+        assert match.save_state() == before
+        replica = native.NativeMatchOpening.from_snapshot(before)
+        assert replica.first_prep_wire() == match.first_prep_wire()
+        for game in (match, replica):
+            assert json.loads(game.prep_view(0))["shop"]["rewardOffer"]["queued"] == queued
+            apply(game, 0, claim)
+        assert replica.save_state() == match.save_state()
+    assert not json.loads(match.prep_view(0))["shop"].get("rewardOffer")
+    assert json.loads(match.prep_view(0))["funds"] == 3
+    assert json.loads(match.purchase_state())["stats"]["buys"] == 3
+
+
+@requires_node
+def test_reprise_reward_queue_matches_referee_all_picks() -> None:
+    # Use all nine combinations at the same promotion plus two board merges.
+    game = promotion_preparation()
+    checkpoint = game.save_state()
+    earlier = [(0, BUY), (0, dict(BUY, slot=2)), *((i, READY) for i in range(4))]
+    left = dict(MOVE, uid=1, to={"area": "board", "row": 10, "col": 3}, dir="LEFT")
+    right = dict(MOVE, uid=2, to={"area": "board", "row": 12, "col": 3}, dir="RIGHT")
+    cases: list[dict[str, Any]] = []
+    for prefix, i, j in [
+        *[((), a, b) for a in range(3) for b in range(3)],
+        ((left,), 0, 0),
+        ((left, right), 2, 1),
+    ]:
+        commands = [
+            *prefix,
+            dict(BUY, slot=1),
+            {"t": "g.reward", "idx": i},
+            {"t": "g.reward", "idx": j},
+            {"t": "g.sell", "uid": 4},  # All three base copies return to shared stock.
+        ]
+        cases.append(
+            dict(
+                seed=97337,
+                bands=BANDS,
+                actions=earlier,
+                nextPrep=True,
+                roundTwo=[(0, a) for a in commands],
+            )
+        )
+    refs = oracle(cases=cases)["cases"]
+    for case, expected in zip(cases, refs, strict=True):
+        m = native.NativeMatchOpening.from_snapshot(checkpoint)
+        for (_, action), ref in zip(case["roundTwo"], expected["roundTwo"], strict=True):
+            apply(m, 0, action)
+            check_view(m, ref)
+            view = json.loads(m.prep_view(0))
+            assert view["shop"].get("rewardOffer") == ref.get("reward")
+            assert view["shop"]["freeRefreshes"] == ref["freeRefreshes"]
+            assert view["stats"]["merges"] == ref["merges"]
+            state = json.loads(m.purchase_state())
+            assert state["stock"] == ref["stock"]
+            assert state["rng"]["shop"] == ref["rngShop"]
+            assert state["round"].get("command:promote", 0) == ref["promotions"]
+            assert state["stats"]["buys"] == ref["purchases"]
+            assert m.first_prep_wire() == base64.b64decode(ref["wire"])
 
 
 def test_starting_gifts_keep_pool_copies_and_uids_separate() -> None:
