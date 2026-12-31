@@ -122,12 +122,9 @@ impl FieldCatalog {
                 }
             }
             Some("act1autochess_band19_buff") => {
-                let members: Vec<_> = ops()
-                    .into_iter()
-                    .map(|i| &roster.units[i])
-                    .filter(|u| self.operators[u["defId"].as_str().unwrap()]["ranged"] == true)
-                    .map(|u| &u["id"])
-                    .collect();
+                // Regulation applies Ch'en's retype to all of this seat's
+                // operators, including melee. The outgoing hit checks the side.
+                let members: Vec<_> = ops().into_iter().map(|i| &roster.units[i]["id"]).collect();
                 global(
                     hooks,
                     "hit",
