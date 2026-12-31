@@ -300,6 +300,7 @@ impl Field {
         }
         let rules = self.opening.take().ok_or("missing initial field setup")?;
         self.bind_caledo_talents(&rules)?;
+        self.bind_operator_captures(&rules)?;
         self.lifecycle.as_mut().unwrap()["started"] = json!(true);
         self.spawn_stage_devices(&rules, observe)?;
         let initial_seq = self.deploy_seq;
@@ -536,6 +537,30 @@ impl Field {
             if !direct {
                 if it["strings"]["garrison_type"] != "garrison_trigger_buff" {
                     if it["bb"]["bond_add_as_tmp"] == 1 {
+                        // runBattleStart only grants temporary layers to active bonds.
+                        if it["strings"]["garrison_type"] == "garrison_add_bond"
+                            && it["strings"]["bond_type"] == "bond_by_id"
+                        {
+                            let owner = self.lookup(
+                                serde_json::from_value(it["id"].clone())
+                                    .map_err(|_| "invalid opening holder")?,
+                            )?;
+                            let player = self
+                                .players
+                                .iter()
+                                .find(|p| Some(&p.id) == self.units[owner].owner.as_ref())
+                                .and_then(|p| p.counters.as_ref())
+                                .ok_or("missing opening holder bonds")?;
+                            let ids = it["strings"]["bond_id"]
+                                .as_str()
+                                .ok_or("missing opening bond IDs")?;
+                            if !ids
+                                .split(',')
+                                .any(|k| player["bonds"][k.trim()]["active"] == true)
+                            {
+                                continue;
+                            }
+                        }
                         return Err("opening temporary bond layers".into());
                     }
                     continue;
@@ -1168,6 +1193,13 @@ impl Field {
                 return Err("one-shot deployment hook".into());
             }
             match h.rule {
+                Rule::Unknown { ref symbol }
+                    if symbol == super::indigo::DEPLOY && h.owner.is_some() =>
+                {
+                    if h.owner == Some(id) {
+                        self.units[i].extras.as_mut().unwrap()["trait"]["stored"] = json!(0);
+                    }
+                }
                 Rule::IndomDeploy => self.spend_free_deploy(i)?,
                 Rule::Stylist { stock, ref token } => {
                     if h.owner == Some(id) {

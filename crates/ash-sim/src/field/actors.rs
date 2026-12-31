@@ -210,6 +210,12 @@ impl Field {
                 && let Some(symbol) = sk["onTick"].as_str()
             {
                 match symbol {
+                    super::indigo::TICK if sk["id"] == "skchr_indigo_2" => {
+                        self.indigo_tick(i, sk, observe)?
+                    }
+                    super::drones::CLICK_TICK if sk["id"] == "skchr_cammou_2" => {
+                        self.click_tick(i, sk)?
+                    }
                     super::projectile_slow::TICK => self.change_enemy_shots(
                         i,
                         Some(sk["bb"]["projectile_move_scale"].as_f64().unwrap_or(1.0)),
@@ -298,13 +304,19 @@ impl Field {
         {
             return Ok(());
         }
-        if u.skill.is_none() && matches!(after.activation, Activation::Range | Activation::Full) {
+        if u.skill.is_none()
+            && matches!(
+                after.activation,
+                Activation::Range | Activation::Full | Activation::Search
+            )
+        {
             let mut callback_view = sk.clone();
             callback_view["sp"] = previous_sp;
             callback_view["charges"] = previous_charges;
             u.skill = Some(callback_view);
         }
         match after.activation {
+            Activation::Search => self.indigo_search(i, sk, observe),
             Activation::Range => self.active_range(i, sk, observe),
             Activation::Full if after.duration => self.start_duration(i, sk, observe),
             Activation::External => Ok(()),

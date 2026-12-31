@@ -17,6 +17,8 @@ const DEPLOY: &str = "act2autochess_gar_event_onstart";
 const STATUS: &str = "act1autochess_gar_event_enemy_abflag_inrange";
 const SP: &str = "act3autochess_gar_effect_addsp_inrange";
 const USE_SKILL: &str = "act1autochess_gar_event_useskill";
+const WEAKNESS: &str = "act1autochess_gar_eff_chaos";
+const GAIN_BUFF: &str = "GAIN_BUFF";
 
 #[derive(Default)]
 pub(super) struct Domains {
@@ -60,7 +62,16 @@ impl FieldCatalog {
                 let ss = &rec["bbStr"];
                 if !matches!(
                     effect,
-                    START | STACKMAX | READER | KILL | DEPLOY | STATUS | SP | USE_SKILL
+                    START
+                        | STACKMAX
+                        | READER
+                        | KILL
+                        | DEPLOY
+                        | STATUS
+                        | SP
+                        | USE_SKILL
+                        | WEAKNESS
+                        | GAIN_BUFF
                 ) {
                     return Err(format!("raw domain garrison {g} [{effect}]"));
                 }
@@ -86,6 +97,38 @@ impl FieldCatalog {
                 .filter(|v| v["effect"] == effect.as_str())
                 .collect();
             match effect.as_str() {
+                GAIN_BUFF => {
+                    for row in list {
+                        let unit = row["id"].as_u64().ok_or("missing passive holder")? as usize - 1;
+                        let gid = row["gid"].as_str().ok_or("missing passive garrison")?;
+                        let mut mods = json!({});
+                        for (key, stat) in
+                            [("atk", "atkMul"), ("max_hp", "hpMul"), ("def", "defMul")]
+                        {
+                            if row["bb"][key].as_f64().is_some_and(|n| n > 0.) {
+                                mods[stat] = row["bb"][key].clone();
+                            }
+                        }
+                        if !mods.as_object().unwrap().is_empty() {
+                            passive(r, unit, &format!("gar:{gid}"), mods);
+                        }
+                    }
+                }
+                WEAKNESS => {
+                    // One late listener for all holders, after source ATK modifiers.
+                    let mut members = Vec::new();
+                    for row in list {
+                        if !members.contains(&row["id"]) {
+                            members.push(row["id"].clone());
+                        }
+                    }
+                    global(
+                        hooks,
+                        "damageCalculate",
+                        -10,
+                        json!({"kind":"weakness_damage","members":members}),
+                    );
+                }
                 START | STACKMAX => {
                     let sym = if effect == START {
                         "4509cae54301dcd55e6f8c86e0f4e8c0838526888348c51e1745720bcebb7fa7"

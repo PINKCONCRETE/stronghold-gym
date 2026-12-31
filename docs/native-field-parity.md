@@ -1,5 +1,7 @@
 # Rust 普通战场复验
 
+这份记录保留到提交 `2552b37` 的结果。复跑下方命令会使用当前代码。首阶干员接入后的数字和未支持场景见[后续复验](native-operators.md)。
+
 验收使用 `act3autochess@V3_1_1`，裁判固定在 `third_party/stronghold-protocol` 的
 `f25db97670dc3562e12d36600449f99dc8d8e020`。构建期从子模块提取规则参数。
 运行时由 Rust 建场、逐帧推进并结算。Node 只在构建和独立差分测试中运行。
@@ -96,8 +98,8 @@ python -m pytest tests/test_v73_native_opening.py tests/test_v74_field_pool.py
 ```
 
 种子 `439900` 和 `991337` 的第一席分别完成 901 帧和 1,116 帧，回执与归档一致。
-第二席仍分别缺少 `chess_char_1_07_a` 和 `chess_char_1_12_a`。回归检查完整错误、
-失败后的快照以及重试结果。
+当时第二席分别缺少 `chess_char_1_07_a` 和 `chess_char_1_12_a`。接入灰喉和杰克后，
+这两个开局的回归已经改为逐席核对四个战场的完整结算。
 
 ## 剩余边界
 

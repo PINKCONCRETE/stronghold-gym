@@ -13,8 +13,9 @@ impl Field {
         }
         let [r, c] = u.tile;
         let (dr, dc) = match u.extras.as_ref().unwrap()["dir"].as_str() {
-            Some("UP") => (-1, 0),
-            Some("DOWN") => (1, 0),
+            // Battle coordinates grow upward, as in base_range and dirVec.
+            Some("UP") => (1, 0),
+            Some("DOWN") => (-1, 0),
             Some("LEFT") => (0, -1),
             Some("RIGHT") => (0, 1),
             other => return Err(format!("unknown lord facing {other:?}")),
@@ -171,12 +172,20 @@ impl Field {
             source: i,
             target,
             profile: prof,
+            energy,
             skill,
             melee,
             center,
         } = hit;
         // Validate frozen impact data even for a projectile imported mid-flight.
         let lord = prof["dmgMul"]["$callback"] == LORD_DAMAGE;
+        let lappland = skill && prof["dmgMul"]["$callback"] == super::tier_one::LAPPLAND_DAMAGE;
+        let fastshot = prof["dmgMul"]["$callback"] == super::tier_one::FASTSHOT
+            && prof["flyScale"].as_f64() == Some(1.);
+        let frostleaf = prof["skillOnHit"]["$callback"] == super::tier_one::FROSTLEAF_HIT;
+        let hits = prof["hits"].as_u64().unwrap_or(0);
+        let indigo =
+            prof.as_object().is_some_and(super::indigo::profile) && self.has_operator_captures(i);
         let pack = prof["dmgMul"]["$callback"] == super::reinforcements::PACK_DAMAGE;
         let hunter = prof["dmgMul"]["$callback"]
             == "c550438fbac32246e66740e29c0a81ee42cb86731242e2039a183ce9c959b85c"
@@ -185,13 +194,19 @@ impl Field {
             && prof["canAttack"]["$callback"]
                 == "a55e7d32b4ca3bf47acea30f2a2785d2db01d39aba7ab1fa14919e9749426c3a";
         if !matches!(prof["dmgType"].as_str(), Some("phys" | "arts"))
+            || (energy > 0 && (!indigo || prof["storeMax"].as_u64().is_none_or(|n| energy > n)))
             || prof["attack"] != "ranged"
-            || skill
-            || prof["hits"] != 1
+            || skill != (prof["isSkill"] == true)
+            || (skill && !self.has_operator_captures(i))
+            || !(hits == 1 || (skill && fastshot && (2..=100).contains(&hits)))
             || prof.as_object().is_none_or(|o| {
                 o.keys().any(|k| {
                     if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
-                        || (lord && matches!(k.as_str(), "dmgMul" | "rangedScale"))
+                        || (indigo && super::indigo::profile_key(k))
+                        || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
+                        || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
+                        || (frostleaf && k == "skillOnHit")
+                        || (skill && k == "isSkill")
                     {
                         return false;
                     }
@@ -251,7 +266,7 @@ impl Field {
             let mut center = center?;
             let ty = prof["dmgType"].as_str().unwrap();
             if let Some(j) = target {
-                self.direct_hit(i, j, ty, raw)?;
+                self.projectile_hit(i, j, ty, raw, skill)?;
                 center = self.units[j].position;
             }
             self.projectile_splash(i, target, center, prof, raw)?;
@@ -265,8 +280,34 @@ impl Field {
             }
             return Ok(());
         }
-        let j = target.ok_or("impact on lost target")?;
-        if !prof["funnelMul"].is_null() {
+        let Some(j) = target else {
+            // Arrivals are collected before any of them deal damage. If an
+            // earlier shot killed this target in the same tick, resolveHit
+            // sees null. No body or attached funnel attack runs in that case.
+            if !prof["chain"].is_null()
+                || (self.units[i].skill_active
+                    && self.units[i].skill.as_ref().is_some_and(|s| {
+                        !s["onHit"].is_null() && s["onHit"] != super::tier_one::QUERCUS_HIT
+                    }))
+            {
+                return Err("impact on lost target with callback".into());
+            }
+            return Ok(());
+        };
+        if prof["funnelMul"]["$callback"] == super::drones::SINGLE_RAMP {
+            let mult = self.single_funnel_scale(i, j, prof)?;
+            self.projectile_hit(i, j, "arts", raw, skill)?;
+            if self.units[j].alive {
+                self.hit_damage(
+                    i,
+                    j,
+                    "arts",
+                    raw * mult,
+                    super::strike::HitOrigin::Addition,
+                    &mut |_, _, _| Ok(()),
+                )?;
+            }
+        } else if !prof["funnelMul"].is_null() {
             if prof["funnelMul"]["$callback"]
                 != "1513b9593eea3b8bb4ad20d1cf97b82a5f374ed09683ff4f3ebe170494d4d41c"
             {
@@ -312,7 +353,18 @@ impl Field {
             } else {
                 1.0
             };
-            self.direct_hit(i, j, prof["dmgType"].as_str().unwrap(), raw * mult)?;
+            for _ in 0..hits + energy {
+                if !self.units[j].alive {
+                    break;
+                }
+                self.projectile_hit(i, j, prof["dmgType"].as_str().unwrap(), raw * mult, skill)?;
+            }
+            if frostleaf {
+                self.frostleaf_hit(i, j)?;
+            }
+            if indigo {
+                self.indigo_after_hit(i, j)?;
+            }
         }
         if !prof["chain"].is_null() {
             self.chain_impact(i, j, prof, raw)?;
@@ -334,13 +386,31 @@ impl Field {
             self.enemy_status(Some(i), j, key, duration, false)?;
         }
         if self.units[i].skill_active
-            && self.units[i]
-                .skill
-                .as_ref()
-                .is_some_and(|s| !s["onHit"].is_null())
+            && let Some(sk) = self.units[i].skill.as_ref()
         {
-            return Err("active skill impact callback".into());
+            if sk["onHit"] == super::tier_one::QUERCUS_HIT {
+                self.quercus_hit(i, j)?;
+            } else if !sk["onHit"].is_null() {
+                return Err("active skill impact callback".into());
+            }
         }
         Ok(())
+    }
+
+    fn projectile_hit(
+        &mut self,
+        i: usize,
+        j: usize,
+        ty: &str,
+        raw: f64,
+        skill: bool,
+    ) -> Result<()> {
+        use super::strike::HitOrigin;
+        let origin = if skill {
+            HitOrigin::SkillAttack
+        } else {
+            HitOrigin::Normal
+        };
+        self.hit_damage(i, j, ty, raw, origin, &mut |_, _, _| Ok(()))
     }
 }

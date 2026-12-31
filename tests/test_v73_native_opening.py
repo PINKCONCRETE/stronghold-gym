@@ -103,13 +103,6 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(
     medic_cases = json.loads(
         gzip.decompress(ARCHIVE.with_name("r1-map-medics.json.gz").read_bytes())
     )["cases"]
-    # The archived tapes predate crate and Caledo support. Both first fields now settle.
-    boundaries = {
-        439900: "R1 act3autochess_m04 n:p_1 construction: raw chess construction for "
-        '"chess_char_1_07_a" (uid 4)',
-        991337: "R1 act3autochess_m02 n:p_1 construction: raw chess construction for "
-        '"chess_char_1_12_a" (uid 4)',
-    }
     pool = native.NativeFieldPool(1)
     for case in [*cases, *medic_cases]:
         m = native.NativeMatchOpening(case["mode"], case["seed"], case["seats"])
@@ -130,29 +123,23 @@ def test_ready_drives_native_normal_fields_from_seed_and_actions(
                 m.place(seat, primary - 37, tile, dir)
         assert json.loads(m.normal_fields()) == case["fields"]
         assert json.loads(m.end_prep_snapshot()) == case["combatState"]
-        prepared = m.ready_snapshot()
-        if case["seed"] in boundaries:
+        if case["seed"] in (439900, 991337):
             assert case["checkpoint"]
-            first = json.dumps(case["fields"][0]).encode()
-            assert list(map(json.loads, pool.resolve_raw([first]))) == case["receipts"][:1]
-            for _ in range(2):
-                with pytest.raises(ValueError) as exc:
-                    m.resolve_normal_fields()
-                assert str(exc.value) == boundaries[case["seed"]]
-                assert m.ready_snapshot() == prepared
-        else:
-            result = json.loads(m.resolve_normal_fields())
-            assert result == case["receipts"]
-            assert json.loads(m.resolve_normal_fields()) == result
-            if case["checkpoint"] and case["seed"] == 97330:
-                capture = json.loads(
-                    gzip.decompress(ARCHIVE.with_name("97330-settlement.json.gz").read_bytes())
-                )
-                reference = capture["cases"][0]
-                assert json.loads(m.resolve_post_combat()) == {
-                    key: reference[key] for key in ("plan", "seatsAfter", "options", "uniteReceipt")
-                }
-                assert json.loads(m.settle_round_one()) == reference["settlement"]
+            fields = [json.dumps(field).encode() for field in case["fields"]]
+            assert len(fields) == 4
+            assert list(map(json.loads, pool.resolve_raw(fields))) == case["receipts"]
+        result = json.loads(m.resolve_normal_fields())
+        assert result == case["receipts"]
+        assert json.loads(m.resolve_normal_fields()) == result
+        if case["checkpoint"] and case["seed"] == 97330:
+            capture = json.loads(
+                gzip.decompress(ARCHIVE.with_name("97330-settlement.json.gz").read_bytes())
+            )
+            reference = capture["cases"][0]
+            assert json.loads(m.resolve_post_combat()) == {
+                key: reference[key] for key in ("plan", "seatsAfter", "options", "uniteReceipt")
+            }
+            assert json.loads(m.settle_round_one()) == reference["settlement"]
 
 
 def test_native_gym_draft_uses_no_worker_or_network(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,5 +174,17 @@ def test_native_gym_draft_uses_no_worker_or_network(monkeypatch: pytest.MonkeyPa
         assert info["prep_steps"] == 3 and len(wire) == 20303
         wire, seat, _, _, info = env.step(63)
         assert seat == 1 and info["acting_seat"] == 0 and info["prep_steps"] == 4
-        wire, _, _ = env.reset(991337)
+        wire, seat, _ = env.reset(991337)
         assert len(wire) == 20303
+        # Keep process and socket access disabled through battle and settlement.
+        archive = ARCHIVE.with_name("native-gym-draft.jsonl")
+        case = next(
+            row
+            for row in map(json.loads, archive.read_text(encoding="utf-8").splitlines())
+            if row["seed"] == 991337
+        )
+        for step in case["picks"] + case["prepTape"]:
+            assert seat == step["seat"]
+            wire, seat, _, terminated, info = env.step(*step["action"])
+            assert not terminated
+        assert info["round"] == 2 and len(wire) == 20303

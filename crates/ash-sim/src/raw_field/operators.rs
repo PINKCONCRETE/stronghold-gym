@@ -14,13 +14,13 @@ pub(super) struct Roster {
     pub timers: Vec<Value>,
 }
 
-fn duration_skill(id: usize, spec: &Value) -> Value {
+fn skill_state(id: usize, spec: &Value) -> Value {
     let skill = &spec["skill"];
     let never = json!({"$number":"-Infinity"});
     let window = &spec["window"];
     let targeting = spec["targeting"] == true;
     let mut state = json!({
-        "id":skill["id"],"kind":"duration","spType":skill["spType"],"rule":skill["trigger"]["rule"],
+        "id":skill["id"],"kind":spec["skillKind"],"spType":skill["spType"],"rule":skill["trigger"]["rule"],
         "noSkill":false,"active":false,"pending":false,"sp":0,"charges":0,"maxCharges":skill["maxCharges"],
         "baseSpCost":skill["spCost"],"_spCostMul":1,"timeLeft":0,"duration":spec["skillDuration"],
         "ammoLeft":0,"ammoMax":0,"ammo":0,"opReadyAt":never,"nextCastAt":never,"lastStart":never,
@@ -33,7 +33,8 @@ fn duration_skill(id: usize, spec: &Value) -> Value {
         "startRules":{"onStart":spec["onStart"],"params":spec["params"],"mods":spec["mods"],"flags":spec["flags"],"targeting":targeting},
         "skillAnimUntil":null,"activateOnDeploy":false
     });
-    if !window.is_null() {
+    // The format-5 exporter omits a targeting-only DEFAULT cast's window.
+    if !window.is_null() && (spec["hasAttack"] == true || skill["trigger"]["rule"] != "DEFAULT") {
         state["startRules"]["window"] = window.clone();
     }
     state
@@ -83,9 +84,13 @@ impl Roster {
         }
         result
     }
-    fn kjera(&mut self, id: usize, spec: &Value) -> Value {
+    fn funnel(&mut self, id: usize, spec: &Value, kjera: bool) -> Value {
         let deploy = |description: Value| json!({"kind":"deploy_filter","filter":"owner","descriptor":description});
         self.on("deploy",id,0,deploy(json!({"symbol":"b1f654dd1f6d8b7ee0ffbd3cf3a21562c212fd3b8f47cea024b1b0e3f49e442f"})));
+        let state = json!({"funnelTarget":null,"funnelScale":spec["profile"]["funnel"]["init"].as_f64().unwrap_or(0.2)});
+        if !kjera {
+            return state;
+        }
         let mut talent = spec["talent"].clone();
         talent["symbol"] =
             json!("ef9c3ab01b7437a67fd341c09a1856c5c8d591412d3b2504a7e4d307eb49a2b0");
@@ -97,7 +102,7 @@ impl Roster {
             json!({"kind":"combat_guard","guard":"funnel_target"}),
         );
         self.on("damaged",id,0,json!({"kind":"damage_filter","filter":"requires_attack","symbol":"a724fb7a879ebd69f181d01d4fe1f1e7b6badea45cfad353c7ee13ff54177403"}));
-        json!({"funnelTarget":null,"funnelScale":spec["profile"]["funnel"]["init"].as_f64().unwrap_or(0.2)})
+        state
     }
     fn run_program(&mut self, id: usize, spec: &Value, buffs: &mut Vec<Value>) -> Result<()> {
         for instruction in list(spec, "program")? {
@@ -293,17 +298,18 @@ impl Roster {
             "unbalance":null,"carried":false,"fly":false,"ground":false,"pursuit":false,"blockFly":profile["blockFly"]==true,
             "melee":profile["melee"]==true,"damage":profile["dmgType"],"anim":null,"attackMoves":false,"canTarget":null,
             "blockFree":false,"speedFloor":0,"fearMove":false,"origin":[col,row]});
-        let trait_state = if definition["builder"] == "chess_char_3_20_a" {
-            self.kjera(id, spec)
-        } else {
-            json!({})
+        let trait_state = match definition["builder"].as_str() {
+            Some("chess_char_1_17_a") => json!({"stored":0}),
+            Some("chess_char_3_20_a") => self.funnel(id, spec, true),
+            Some("char_328_cammou") => self.funnel(id, spec, false),
+            _ => json!({}),
         };
         if definition["builder"] == "char_4169_caledo" {
             for (event, symbol) in [("elementBurst", caledo::BURST), ("tick", caledo::CRAFT)] {
                 self.on(event, id, 0, json!({"kind":"unknown","symbol":symbol}));
             }
         }
-        let mut skill = duration_skill(id, spec);
+        let mut skill = skill_state(id, spec);
         let memory = if definition["builder"] == "chess_char_5_14_a" {
             self.silverash(id, spec, &mut skill)
         } else {
@@ -328,19 +334,22 @@ impl Roster {
         let motes = spec["motes"]
             .as_u64()
             .map(|n| vec![Value::Null; n as usize]);
-        let extras = json!({"immune":definition["immune"],"defTags":definition["tags"],"enemyProfile":null,"removedReason":null,
+        let mut extras = json!({"immune":definition["immune"],"defTags":definition["tags"],"enemyProfile":null,"removedReason":null,
             "cachedStats":null,"combat":profile,"dmg":0,"kills":0,"attacks":0,
             "elem":{"burn":0,"neural":0,"necrosis":0,"apoptosis":0,"anger":0,"erosion":0},
             "burstPending":null,"trait":trait_state,"memory":memory,"ownerUnit":null,"countdown":null,"deathAt":null,"dir":dir,"redist":null,
             "noInspire":memory["noInspire"]==true,"terrainImmune":false,"snow":snow,"snowS2":null,"rangeExtend":null,"baseExtend":null,
             "respawnAt":null,"rateSent":null,"rateDirty":false,"cachedInterval":null,"lastAttack":null,"hadEnemies":null,"emptyInit":null});
+        if spec["skill"]["id"] == "skchr_wildmn_2" {
+            extras["wildManeDeploys"] = json!(0);
+        }
         let unit = json!({"id":id,"kind":"op","side":"ally","defId":key,"owner":owner,"alive":false,"action":action,
             "skill":skill,"deployment":{"home":[row,col],"body":null,"downAtHome":false,"profession":body["profession"],
             "persist":{"redeployMul":1,"freeRedeploys":0},"aggro":0,"uid":uid},"extras":extras,"route":null,"spawnSeq":0,"deploySeq":0,
             "spawnMeta":null,"terrainMem":{},"deployed":false,"removed":false,"hidden":false,"deployedAt":null,"nation":body["nation"],
             "bonds":body["bonds"],"tile":[row,col],"position":[col,row],"range":[],"auraRatio":0.1,"attackCd":0,"hadTarget":null,
             "attackProfile":{"noAttack":profile["noAttack"]==true,"noAttackUnlessSkill":profile["noAttackUnlessSkill"]==true,
-            "heal":!profile["heal"].is_null(),"dmgType":profile["dmgType"],"allInRange":profile["allInRange"]==true,"rangeAoe":profile["rangeAoe"]==true,"canAttack":null,
+            "heal":!profile["heal"].is_null(),"dmgType":profile["dmgType"],"allInRange":profile["allInRange"]==true,"rangeAoe":profile["rangeAoe"]==true,"canAttack":profile["canAttack"]["$callback"],
             "active":false,"overrides":{}},"hasBodyRect":false,"practice":false,"enemyAbility":null,"leader":false,"taken":0,"lastHit":null,
             "skillActive":false,"chargeTimes":motes,"base":base,"cultivation":cultivation,"hp":base["maxHp"],"dirty":true,"cachedMax":null,
             "bossPool":false,"heal":0,"customHealThrough":false,"regenAcc":null,"buffs":buffs});
@@ -372,6 +381,25 @@ impl Roster {
 }
 
 impl FieldCatalog {
+    pub(crate) fn operator_captures(
+        &self,
+        key: &str,
+        visual: &Value,
+        skill: &str,
+    ) -> Option<&Value> {
+        let def = self.operators.get(key)?;
+        let index = visual["skillIndex"]
+            .as_u64()
+            .map_or_else(|| "-".into(), |v| v.to_string());
+        let potential = visual["potential"].as_u64().unwrap_or(6);
+        let module = visual["moduleId"].as_str().unwrap_or("-");
+        let variant = def["variants"][format!("{index}/{module}/{potential}")].as_u64()?;
+        let spec = &def["specs"][variant as usize];
+        (spec["skill"]["id"] == skill)
+            .then(|| spec.get("captures"))
+            .flatten()
+    }
+
     pub(crate) fn craft_ratios(&self, key: &str, potential: u64) -> Result<[f64; 2]> {
         let def = self.operators.get(key).ok_or("missing Caledo definition")?;
         let index = def["variants"][format!("-/-/{potential}")]

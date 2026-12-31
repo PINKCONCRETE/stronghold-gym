@@ -132,7 +132,9 @@ impl Field {
         } else {
             None
         };
+        let quercus = rider == Some(super::tier_one::QUERCUS_HIT);
         if u.skill_active
+            && !quercus
             && rider.is_some_and(|r| {
                 r != "2e3a965a29545d0120161ffdcb81d66049c7de60fb3e04552076729541fa0e1a"
             })
@@ -239,6 +241,9 @@ impl Field {
         let amount = atk * (scale * self.units[i].mul("atkScaleMul")?);
         self.heal_element(j, atk * ratio)?;
         self.apply_direct_heal(i, j, amount)?;
+        if quercus {
+            self.quercus_hit(i, j)?;
+        }
         if chain {
             let mut seen = vec![j];
             let mut previous = j;
@@ -327,6 +332,15 @@ impl Field {
                 let count = self.hooks.get("heal").map_or(0, Vec::len);
                 for n in 0..count {
                     let h = &self.hooks["heal"][n];
+                    if !h.once
+                        && h.owner.is_some()
+                        && matches!(&h.rule,Rule::Unknown{symbol} if symbol==super::tier_one::CHESTNUT_HEAL)
+                    {
+                        if h.owner == Some(self.units[i].id) {
+                            self.chestnut_heal(i, j)?;
+                        }
+                        continue;
+                    }
                     if let Rule::HealTalent(talent) = h.rule {
                         if h.once {
                             return Err("one-shot heal talent".into());

@@ -19,6 +19,46 @@ export function operatorProgram(builder,d) {
   const toggle=(key,condition,gate,mods)=>{
     for(const event of ['tick','battleStart','deploy'])on(event,{kind:'conditional_stat',key,condition,gate,mods,flags:null});
   };
+  if(builder==='char_219_meteo'){
+    if(traitBb(d.raw).def_penetrate_fixed!=null)return null;
+    if(t0.prob>0 && t0.atk>0)on('hit',{kind:'guarded_hit',guard:'source',effect:{
+      name:'unknown',symbol:'8bcfe1fdee0ca448bc8ad119a1e89c660a30449d83daa6e6036b9afc0c24fa86'}});
+  }
+  if(builder==='char_4041_chnut')on('heal',unknown('6ba1bd6ce1b6a6be680ad247f2e54f1db5cc4993c3f71162256a0eb814907bfd'));
+  if(builder==='chess_char_1_17_a'){
+    on('deploy',unknown('03e7b2a8d6aa1b50293d26115ab3448c98ebdac8a06dabea3430676c7a209998'));
+    on('beforeAttack',unknown('37c4596a64dbfd3b57fc5b59a19422a4d9735c334dff3e071a64edfca42d9a45'));
+  }
+  if(builder==='char_328_cammou'){
+    if(t0.attack_speed)out.push({op:'stat',key:'cammou:sync',mods:{aspd:t0.attack_speed}});
+    on('hit',unknown('a7f77f69aa0f8eff9ca3461cbd2ae329ffc80de64ccb2aea4e217bfbc20d8a7d'));
+  }
+  if(builder==='char_185_frncat' && traitBb(d.raw).attack_speed>0)return null;
+  if(builder==='chess_char_1_19_a'){
+    on('kill',unknown('777b3bd7df5abdb357239044dc644482b3e0cb7801bc2e64b457132840360a76'));
+    on('deploy',{kind:'deploy_talent',effect:'waiting_cost',cut:Math.abs(t0.value??-1),
+      cap:t0.max_stack_cnt??1,every:t0.flag===1});
+  }
+  if(builder==='chess_char_2_17_a'){
+    if(traitBb(d.raw).damage_scale!=null || !d.skill.rangeGrid)return null;
+    if(t0.hp_ratio>0)on('skillEnd',unknown('da50c204cccefb80153c3e37cc6e12a6ae5f9657ee18c1165c5dd536b25e0c45'));
+  }
+  if(builder==='char_347_jaksel'){
+    if(traitBb(d.raw).prob>0)return null;
+    if(t0.prob>0)out.push({op:'stat',key:'jaksel:talentDodge',mods:{dodgePhys:t0.prob}});
+    on('dodge',unknown('0d1451c018a1d66101d222f639b9d65f8b326b811ea4fa617e7842d400d33465'));
+    on('dodge',unknown('6e6f642a2e09478c641ebccc2eada73dba0584a2931e5ed2b281939fd2ef1240'));
+  }
+  if(builder==='char_492_quercu' && t0.damage_resistance>0)
+    every(.5,unknown('95bfa5390c4986790e776faad36585dadf07d0f4b645bec726d9dd87fb6491bf'),{due:0});
+  if(builder==='char_193_frostl' && talentGrid(d.raw,0))return null;
+  if(builder==='chess_char_2_16_a' && traitBb(d.raw).atk_scale_m>0)return null;
+  if(builder==='char_194_leto' && t0.attack_speed>0)
+    every(.25,unknown('f44ebd9ce9f831cf8cd29ec30447292dc4f68719ab8f3457a508d7ebcddd858f'));
+  if(builder==='char_367_swllow'){
+    if(t0.prob>0)return null;
+    if(t0.attack_speed)out.push({op:'stat',key:'swllow:wind',mods:{aspd:t0.attack_speed}});
+  }
   if(builder==='chess_char_2_07_a'){
     const t=talentBb(d.raw,0);
     if(s!=='skcom_atk_up[3]' || (traitBb(d.raw).atk_scale??1)!==1)return null;

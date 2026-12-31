@@ -281,6 +281,7 @@ impl Field {
             || !matches!(
                 key,
                 "sluggish"
+                    | "slow"
                     | "cold"
                     | "freeze"
                     | "silence"
@@ -407,13 +408,13 @@ impl Field {
             .buffs
             .iter()
             .any(|b| b.status.as_deref().unwrap_or(&b.key) == key);
-        if matches!(key, "fragile" | "resist") {
+        if matches!(key, "fragile" | "resist" | "slow") {
             self.valued_status(
                 j,
                 key,
                 source_id,
                 duration,
-                value.unwrap_or(if key == "resist" { 0.5 } else { 0.3 }),
+                value.unwrap_or(if key == "fragile" { 0.3 } else { 0.5 }),
                 entered,
             )?;
         } else if let Some(index) = t.buffs.iter().position(|b| b.key == key) {
@@ -528,7 +529,7 @@ impl Field {
             .iter_mut()
             .find(|b| b.key == key && b.status.as_deref() == Some(key))
         {
-            let data = old.data.as_mut().ok_or("missing fragile strength")?;
+            let data = old.data.as_mut().ok_or("missing valued status strength")?;
             let strength = data["stackAs"]
                 .as_f64()
                 .or_else(|| data["value"].as_f64())
@@ -537,11 +538,11 @@ impl Field {
             let left = old.time_left.unwrap_or(f64::INFINITY);
             if value.abs() > strength + 1e-12 {
                 if left > duration || !data["tail"].is_null() {
-                    return Err("overlapping stronger fragile tail".into());
+                    return Err(format!("overlapping stronger {key} tail"));
                 }
             } else if value.abs() < strength - 1e-12 {
                 if duration > left {
-                    return Err("weaker fragile tail".into());
+                    return Err(format!("weaker {key} tail"));
                 }
                 return Ok(());
             } else {
@@ -568,6 +569,8 @@ impl Field {
             source,
             if key == "resist" {
                 Value::Null
+            } else if key == "slow" {
+                json!({"moveMul":1.0-value.clamp(0.,1.)})
             } else {
                 json!({"dmgTakenMul":1.0+value})
             },

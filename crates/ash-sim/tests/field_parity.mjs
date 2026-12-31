@@ -39,7 +39,15 @@ if (process.argv[2] === 'tapes') {
         u.stats.elem ?? 0, u.elem.anger, !!u.findBuff('caledo:mirror'), !!u.findBuff('angerBurst'),
         [u.x, u.y], u.blockedBy?.id ?? null, u.blocking.map(e => e.id), !!u.ground,
         u.mem.terrain ?? null, u.mem.terrainSince ?? null, u.mem.mireStacks ?? null, u.mem.mireTriggers ?? null,
-        u.mem.pollutedAt ?? null, !!u.findBuff('ab:refraction')]);
+        u.mem.pollutedAt ?? null, !!u.findBuff('ab:refraction'),
+        [u.skill?.id ?? null, u.skill?.sp ?? null, u.skill?.charges ?? null, u.skill?.active ?? null,
+          u.skill?.pending ?? null, u.skill?.activations ?? null,
+          Number.isFinite(u.skill?.lastStart) ? u.skill.lastStart : null],
+        [u.stats.attacks, u.stats.heal, u.mem.meteoLastId ?? null, u.mem.meteoProc ?? null,
+          u.mem.chnutDirect ?? null, u.trait.funnelScale ?? null, u.trait.funnelTarget ?? null,
+          u.trait.stored ?? null, u.mem.indigoAcc ?? null],
+        ['frncat:s1', 'protect', 'jaksel:evadeAspd', 'stun', 'bind', 'slow', 'tremble'].map(k => !!u.findBuff(k)),
+        u.buffs.filter(v => v.key?.startsWith('leto:rush:')).map(v => v.key)]);
       const obstacles = [];
       b.grid.obstacle.forEach((mask, k) => {
         if (mask) obstacles.push([k, mask, b._occ[k]?.id ?? null]);
@@ -50,6 +58,6 @@ if (process.argv[2] === 'tapes') {
     assert.equal(n, samples.length);
     assert.equal(b.errorCount, 0);
     assert.deepEqual(receipt, {ticks: b.tickCount, rng: b.rng.state(),
-      result: JSON.parse(JSON.stringify(b.result()))}, `seed ${seed} receipt`);
+      result: JSON.parse(JSON.stringify(b.result()))}, `seed ${seed} ${spec.fieldId} receipt`);
   }
 }

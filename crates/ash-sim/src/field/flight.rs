@@ -114,6 +114,7 @@ struct Flight {
 #[derive(Debug)]
 struct Impact {
     profile: std::sync::Arc<Value>,
+    energy: u64,
     index: usize,
     attack: Value,
 }
@@ -134,7 +135,7 @@ impl Flight {
         };
         let impact = self.impact.as_ref().map(|v| {
             json!({"prof":v.profile,"info":{
-                "isSkill":false,"index":v.index,"attackId":v.attack,"fortressMelee":false,"energy":0
+                "isSkill":v.profile["isSkill"]==true,"index":v.index,"attackId":v.attack,"fortressMelee":false,"energy":v.energy
             }})
         });
         json!({
@@ -175,6 +176,7 @@ pub(super) struct NormalHit<'a> {
     pub(super) source: usize,
     pub(super) target: Option<usize>,
     pub(super) profile: &'a Value,
+    pub(super) energy: u64,
     pub(super) skill: bool,
     pub(super) melee: bool,
     pub(super) center: Result<[f64; 2]>,
@@ -182,6 +184,17 @@ pub(super) struct NormalHit<'a> {
 
 impl Field {
     pub(super) fn launch_shot(&mut self, i: usize, j: usize, n: usize, vis: &str) -> Result<()> {
+        self.launch_charged_shot(i, j, n, vis, 0)
+    }
+
+    pub(super) fn launch_charged_shot(
+        &mut self,
+        i: usize,
+        j: usize,
+        n: usize,
+        vis: &str,
+        energy: u64,
+    ) -> Result<()> {
         let (s, t) = (&self.units[i], &self.units[j]);
         let speed = match vis {
             "arrow" => 14,
@@ -217,6 +230,7 @@ impl Field {
             age: None,
             impact: (!enemy).then(|| Impact {
                 profile: s.extras.as_ref().unwrap().combat_profile(),
+                energy,
                 index: n,
                 attack: life["attackSeq"].clone(),
             }),
@@ -372,7 +386,7 @@ impl Field {
             self.advance_flights()?
         };
         for hit in arrived {
-            let (id, i, target, prof, skill, melee, center) = match &hit {
+            let (id, i, target, prof, attack, energy, skill, melee, center) = match &hit {
                 Landed::Local(p) => {
                     let i = self.lookup(p.source)?;
                     let target = p.target.map(|v| self.lookup(v)).transpose()?;
@@ -387,7 +401,9 @@ impl Field {
                         i,
                         target,
                         impact.profile.as_ref(),
-                        false,
+                        impact.attack.as_u64(),
+                        impact.energy,
+                        impact.profile["isSkill"] == true,
                         false,
                         Ok(p.pos),
                     )
@@ -428,21 +444,27 @@ impl Field {
                         i,
                         target,
                         &p["impact"]["prof"],
+                        info["attackId"].as_u64(),
+                        info["energy"].as_u64().ok_or("missing projectile energy")?,
                         info["isSkill"] != false,
                         info["fortressMelee"] == true,
                         center,
                     )
                 }
             };
-            self.normal_impact(NormalHit {
+            self.tier_one.impact = attack.map(|a| (i, a));
+            let result = self.normal_impact(NormalHit {
                 id,
                 source: i,
                 target,
                 profile: prof,
+                energy,
                 skill,
                 melee,
                 center,
-            })?;
+            });
+            self.tier_one.impact = None;
+            result?;
         }
         Ok(())
     }
@@ -468,6 +490,7 @@ mod tests {
             age: None,
             impact: Some(Impact {
                 profile: Arc::new(json!({"atkScale": 0.8})),
+                energy: 0,
                 index: 2,
                 attack: json!(123),
             }),

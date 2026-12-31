@@ -128,13 +128,39 @@ impl Field {
                     "onHit"
                         if matches!(
                             v["$callback"].as_str(),
-                            Some(super::sword::DIRECTIONAL_PUSH | super::varkis::HIT)
+                            Some(
+                                super::sword::DIRECTIONAL_PUSH
+                                    | super::varkis::HIT
+                                    | super::tier_one::MOUSSE_HIT
+                                    | super::tier_one::FROSTLEAF_HIT
+                            )
                         ) =>
                     {
                         "skillOnHit"
                     }
                     "onEachHit" => "skillOnEachHit",
                     "atkScale" => "atkScale",
+                    "dmgType" | "heal"
+                        if sk["id"] == "skchr_quercu_2"
+                            || (k == "dmgType" && sk["id"] == "skchr_whitew_2" && v == "arts") =>
+                    {
+                        let value = if k == "heal" { json!(true) } else { v.clone() };
+                        u.attack_profile
+                            .as_mut()
+                            .unwrap()
+                            .overrides
+                            .insert(k.clone(), value);
+                        k.as_str()
+                    }
+                    "healScale" | "projectile" if sk["id"] == "skchr_quercu_2" => k.as_str(),
+                    "dmgMul"
+                        if sk["id"] == "skchr_whitew_2"
+                            && v["$callback"] == super::tier_one::LAPPLAND_DAMAGE =>
+                    {
+                        "dmgMul"
+                    }
+                    "splashRadius" if sk["id"] == "skchr_meteo_1" => "splashRadius",
+                    "hits" if sk["id"] == "skchr_swllow_2" => "hits",
                     "canHitFly" | "groundOnly" | "hitAllBlocked" | "maxTargets" | "priority"
                     | "strictAttackRange" | "attackRangeRadius" | "rangeTiles" => {
                         let target = std::sync::Arc::make_mut(&mut u.act_mut().target_spec);

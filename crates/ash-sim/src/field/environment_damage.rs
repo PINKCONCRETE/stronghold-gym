@@ -2,7 +2,7 @@
 //! callback must be dispatched or ruled out before advancing the field.
 use super::{
     DamageFilter, Field, Result, Rule, js_round,
-    strike::{CombatGuard, no_enemy_callback},
+    strike::{CombatGuard, no_enemy_callback, no_non_water_hit_callback},
 };
 use serde_json::json;
 
@@ -44,6 +44,11 @@ impl Field {
             let inactive = match &h.rule {
                 // 摆渡人 requires an actual Minos attacker. Burst credit is not a source.
                 Rule::MinosPeak { .. } => true,
+                Rule::Unknown { symbol }
+                    if symbol == super::drones::CLICK_HIT && h.owner.is_some() =>
+                {
+                    true
+                }
                 Rule::GuardedHit { guard, .. } => match guard.as_str() {
                     "source" | "pack" | "pack_owner" => true,
                     "target" => h.owner != Some(t.id),
@@ -53,7 +58,7 @@ impl Field {
                     CombatGuard::EnemySource
                     | CombatGuard::SourceOwner
                     | CombatGuard::SourceBonds => true,
-                    CombatGuard::EnemyTargetAbility => no_enemy_callback(t, "hitIn"),
+                    CombatGuard::EnemyTargetAbility => no_non_water_hit_callback(t),
                     CombatGuard::Chalice => life["chalices"].as_u64() == Some(0),
                     _ => false,
                 },
@@ -140,23 +145,25 @@ impl Field {
             self.event(json!(["fx","hitCap",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":id,"n":estimate.ceil()}]));
             return Ok(());
         }
-        let amount = self
-            .ordered_hp_injury(
-                None,
-                j,
-                super::strike::DamageKind {
-                    ty,
-                    origin: if credit.is_some() {
-                        super::strike::HitOrigin::Periodic
-                    } else {
-                        super::strike::HitOrigin::Unclassified
-                    },
+        let injury = self.ordered_hp_injury(
+            None,
+            j,
+            super::strike::DamageKind {
+                ty,
+                origin: if credit.is_some() {
+                    super::strike::HitOrigin::Periodic
+                } else {
+                    super::strike::HitOrigin::Unclassified
                 },
-                key,
-                expected,
-                &mut |_, _, _| Ok(()),
-            )?
-            .amount;
+            },
+            key,
+            (expected, expected),
+            &mut |_, _, _| Ok(()),
+        )?;
+        if injury.dodged {
+            return Ok(());
+        }
+        let amount = injury.amount;
         let t = &mut self.units[j];
         let hp_amount = if amount > 0.0 && (t.flag("hitCount") || t.flag("hitCountArts")) {
             f64::from(t.flag("hitCount") || matches!(ty, "arts" | "true"))

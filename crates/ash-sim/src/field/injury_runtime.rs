@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub(super) struct Injury {
     pub amount: f64,
     pub deferred_anger: f64,
+    pub dodged: bool,
 }
 
 pub(super) const TRACK_HIT: &str =
@@ -29,7 +30,10 @@ impl Buff {
             "arts" => self.mods["dodgeArts"].as_f64(),
             _ => None,
         };
-        if d["damageReduction"][ty].as_f64().unwrap_or(0.) > 0. || dodge.unwrap_or(0.) > 0. {
+        if d["damageReduction"][ty].as_f64().unwrap_or(0.) > 0.
+            || (dodge.unwrap_or(0.) > 0.
+                && !(ty == "phys" && self.key == "jaksel:talentDodge" && self.stacks == 1.))
+        {
             return Err(format!("ordered injury effect {}", self.key));
         }
         if self.stacks.fract() != 0. || self.stacks > 65535. {
@@ -54,7 +58,7 @@ impl Field {
         target: usize,
         super::strike::DamageKind { ty, origin }: super::strike::DamageKind<'_>,
         key: &str,
-        mut amount: f64,
+        (mut amount, expected): (f64, f64),
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<Injury> {
         let buffs = &self.units[target].buffs;
@@ -78,6 +82,7 @@ impl Field {
         order.sort_by(|(ap, an), (bp, bn)| bp.total_cmp(ap).then(an.cmp(bn)));
         let mut shield_changed = false;
         let mut deferred_anger = 0.;
+        let mut dodged = false;
         for (_, seq) in order {
             let Some(idx) = self.units[target].buffs.iter().position(|b| b.seq == seq) else {
                 continue;
@@ -87,6 +92,11 @@ impl Field {
                 amount = b.apply_injury_scale(ty, key, amount)?;
             }
             let d = b.details.as_ref().unwrap();
+            let dodge = if ty == "phys" {
+                b.mods["dodgePhys"].as_f64().unwrap_or(0.)
+            } else {
+                0.
+            };
             let mirror =
                 b.key == super::caledo::MIRROR && d["injury"]["$callback"] == super::caledo::CUT;
             if !d["injury"].is_null() && !mirror && amount > 0. {
@@ -176,6 +186,13 @@ impl Field {
                 }
                 amount *= 1. - resist.clamp(0., 1.);
             }
+            // A dodge is attempted after this buff's shield and injury effects.
+            // Later observers still see the cancellation, but there is no HP hit.
+            if amount > 0. && dodge > 0. && self.draw() < dodge.min(1.) {
+                self.physical_dodge(target, amount + super::EPS >= expected * 1.5)?;
+                amount = 0.;
+                dodged = true;
+            }
             let Some((key, provider, descriptor)) = registered else {
                 continue;
             };
@@ -205,6 +222,7 @@ impl Field {
         Ok(Injury {
             amount,
             deferred_anger,
+            dodged,
         })
     }
 

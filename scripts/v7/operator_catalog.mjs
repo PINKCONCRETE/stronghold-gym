@@ -11,21 +11,47 @@ const callback=v=>v?fingerprint(v):null;
 const rules=(v)=>typeof v==='function'?{$callback:fingerprint(v)}:Array.isArray(v)?v.map(rules):
   v && typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,rules(x)])):v;
 
+// Kit keys are resolved via the versioned character, not the shop slot.
+// The instant attack overrides are closure data, absent from format 5's startRules.
+const firstTier = new Map([
+  ['char_219_meteo', ['skchr_meteo_1', 'instant']],
+  ['char_4041_chnut', ['skchr_chnut_1', 'instant']],
+  ['char_185_frncat', ['skchr_frncat_1', 'instant']],
+  ['char_193_frostl', ['skchr_frostl_2', 'duration']],
+  ['char_367_swllow', ['skchr_swllow_2', 'duration']],
+  ['chess_char_1_17_a', ['skchr_indigo_2', 'duration']],
+  ['char_328_cammou', ['skchr_cammou_2', 'duration']],
+  ['char_347_jaksel', ['skchr_jaksel_1', 'instant']],
+  ['char_492_quercu', ['skchr_quercu_2', 'duration']],
+  ['chess_char_1_19_a', ['skchr_wildmn_2', 'duration']],
+  ['chess_char_2_17_a', ['skchr_branch_2', 'duration']],
+  ['chess_char_2_16_a', ['skchr_whitew_2', 'duration']],
+  ['char_194_leto', ['skchr_leto_2', 'duration']],
+]);
+
 export function operatorCatalog(data, ds) {
   const operators={};
+  // The pinned Leto talent checks the character, independently of the skill
+  // selected on a piece. Resolve its membership to this version's shop IDs.
+  const students=new Set(['char_196_sunbr','char_115_headbr','char_194_leto','char_405_absin',
+    'char_195_glassb','char_197_poca','char_1051_headb2']);
+  const studentIds=Object.keys(data.chess).filter(id=>students.has(data.chess[id].charId));
   for(const id of Object.keys(data.chess).sort()){
     const base=ds.getChess(id);
     if(!base || base.standInFor)continue;
     const builder=officialKitKey(base,data);
     if(base.golden && builder==='chess_char_1_02_a')continue;
     const caledo=builder==='char_4169_caledo' && !base.golden;
-    if(!caledo && !['chess_char_1_02_a','chess_char_2_07_a','char_4166_varkis','chess_char_1_12_a','char_325_bison','chess_char_3_20_a','chess_char_5_14_a','chess_char_2_05_a','chess_char_1_11_a','chess_char_6_19_a','chess_char_6_02_a','chess_char_3_14_a','chess_char_4_25_a'].includes(builder))continue;
+    const tier=firstTier.get(builder);
+    if(tier && base.golden)continue;
+    if(!tier && !caledo && !['chess_char_1_02_a','chess_char_2_07_a','char_4166_varkis','chess_char_1_12_a','char_325_bison','chess_char_3_20_a','chess_char_5_14_a','chess_char_2_05_a','chess_char_1_11_a','chess_char_6_19_a','chess_char_6_02_a','chess_char_3_14_a','chess_char_4_25_a'].includes(builder))continue;
     const garrisons=Object.values(data.garrisons).filter(g=>g.owners?.includes(id));
     const battleGarrisons=(base.raw.garrisonIds??[]).filter(id=>data.garrisons[id]?.eventType==='IN_BATTLE');
     const variants={},specs=[],bySpec=new Map();
     const modules=[...new Set([null,...(base.raw.modules??[]).map(m=>m.uniEquipId),...(base.raw.modules?.length?['none']:[])])];
     for (const potential of [null,1,2,3,4,5,6]) for (const skillIndex of [null,...(base.raw.skills??[]).map(s=>s.index)]) for(const moduleId of modules) {
       const d=ds.getChess(id,{skillIndex,...(potential ? {potential} : {}),moduleId});
+      if(tier && (d.skill.id!==tier[0] || moduleId!==null || d.loadout.moduleId!=null))continue;
       if(caledo && (d.skill.id!=='skchr_caledo_2'||d.raw.trait?.bb?.ep_damage_scale>1))continue;
       const bb=d.skill.bb;
       const k=selectSkillSpec(KITS[builder](bb,d.raw,d),bb,d.raw,d);
@@ -33,16 +59,20 @@ export function operatorCatalog(data, ds) {
       if(builder==='chess_char_5_14_a' && (d.skill.id!=='skchr_svash2_3'||talent(d.raw,-1).value))continue;
       const program=operatorProgram(builder,d);
       if(!program)continue;
-      assert.equal(skill.kind,'duration');
+      assert.equal(skill.kind,tier?.[1]??'duration');
       if(skill.id)assert.equal(skill.id,d.skill.id);
       assert.ok(Object.keys(skill).every(x=>['id','kind','mods','flags','onStart','onEnd','onTick','targeting','attack','duration','heal','onHit'].includes(x)));
       const key=[skillIndex??'-',moduleId??'-',potential??'-'].join('/');
       const profile=resolveProfile(d,k.trait??null);
       const t=talent(d.raw,0), t1=talent(d.raw,1);
       const eyeId=d.raw.skill?.overrideTokenKey??talentRec(d.raw,0)?.tokenKey??'token_10057_svash2_eagle2';
-      const desc={...program,skill:d.skill,skillDuration:skill.duration??d.skill.duration,heal:skill.heal??(profile.dmgType==='heal'&&!!profile.heal),onHit:callback(skill.onHit),mods:skill.mods,...(skill.flags?{flags:skill.flags}:{}),profile:rules(profile),grid:d.rangeGrid,
+      const desc={...program,skill:d.skill,skillKind:skill.kind,skillDuration:skill.duration??d.skill.duration,heal:skill.heal??(profile.dmgType==='heal'&&!!profile.heal),onHit:callback(skill.onHit),mods:skill.mods,...(skill.flags?{flags:skill.flags}:{}),profile:rules(profile),grid:d.rangeGrid,
         resFlat:t.magic_resistance??0,onStart:callback(skill.onStart),onEnd:callback(skill.onEnd),onTick:callback(skill.onTick),
-        ...(skill.targeting||skill.attack?{window:rules({targeting:skill.targeting??{$undefined:true},attack:skill.attack??{$undefined:true}}),targeting:!!skill.targeting,
+        ...(tier?{captures:{talent:t,attack:skill.kind==='instant'?rules(skill.attack):undefined,
+          skillGrid:d.skill.id==='skchr_branch_2'?d.skill.rangeGrid:undefined,
+          students:d.skill.id==='skchr_leto_2'?studentIds:undefined,
+          targeting:d.skill.id==='skchr_leto_2'?rules(skill.targeting):undefined}}:{}),
+        ...(skill.kind==='duration' && (skill.targeting||skill.attack)?{window:rules({targeting:skill.targeting??{$undefined:true},attack:skill.attack??{$undefined:true}}),targeting:!!skill.targeting,
           changesRange:!!(skill.targeting?.rangeGrid||skill.targeting?.rangeExtend||skill.targeting?.noRangeExtend)}:{}),hasAttack:!!skill.attack,
         ...(caledo?{craft:[t.hp_ratio_1,t.hp_ratio_2]}:{}),
         ...(builder==='chess_char_5_14_a'?{eyeCost:ds.getToken(eyeId,id,d.loadout)?.stats?.cost??14,

@@ -246,7 +246,7 @@ mod tests {
                     origin: HitOrigin::Unclassified,
                 };
                 let injury = f
-                    .ordered_hp_injury(source, 0, damage, key, 100., &mut |_, _, _| Ok(()))
+                    .ordered_hp_injury(source, 0, damage, key, (100., 100.), &mut |_, _, _| Ok(()))
                     .unwrap();
                 assert_eq!(
                     injury.amount,
