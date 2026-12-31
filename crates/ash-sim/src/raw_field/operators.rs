@@ -374,7 +374,7 @@ impl Roster {
         if spec["skill"]["id"] == "skchr_wildmn_2" {
             extras["wildManeDeploys"] = json!(0);
         }
-        let unit = json!({"id":id,"kind":"op","side":"ally","defId":key,"owner":owner,"alive":false,"action":action,
+        let mut unit = json!({"id":id,"kind":"op","side":"ally","defId":key,"owner":owner,"alive":false,"action":action,
             "skill":skill,"deployment":{"home":[row,col],"body":null,"downAtHome":false,"profession":body["profession"],
             "persist":{"redeployMul":1,"freeRedeploys":0},"aggro":0,"uid":uid},"extras":extras,"route":null,"spawnSeq":0,"deploySeq":0,
             "spawnMeta":null,"terrainMem":{},"deployed":false,"removed":false,"hidden":false,"deployedAt":null,"nation":body["nation"],
@@ -384,6 +384,12 @@ impl Roster {
             "active":false,"overrides":{}},"hasBodyRect":false,"practice":false,"enemyAbility":null,"leader":false,"taken":0,"lastHit":null,
             "skillActive":false,"chargeTimes":motes,"base":base,"cultivation":cultivation,"hp":base["maxHp"],"dirty":true,"cachedMax":null,
             "bossPool":false,"heal":0,"customHealThrough":false,"regenAcc":null,"buffs":buffs});
+        if let Some(delta) = spec["deploymentCostDelta"].as_f64() {
+            let cost = base["cost"]
+                .as_f64()
+                .ok_or("missing base deployment cost")?;
+            unit["base"]["cost"] = json!((cost + delta).max(0.));
+        }
         let mut visual = json!({"id":id,"kind":"op","side":"ally","ownerId":owner,"defId":key,"name":body["name"],
             "tier":body["tier"],"golden":body["golden"],"spine":body["spine"],"avatar":body["avatar"],
             "facing":if dir=="LEFT"{-1}else{1},"dir":dir,"skillIndex":spec["skill"]["index"]});

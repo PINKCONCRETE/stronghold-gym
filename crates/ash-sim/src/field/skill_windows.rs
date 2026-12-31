@@ -118,7 +118,13 @@ impl Field {
         let rules = sk.get("startRules").cloned().ok_or("missing cast rules")?;
         let volley = rules["onStart"] == super::hunter::START
             && matches!(sk["kind"].as_str(), Some("charges" | "instant"));
-        let attack_window = self.has_operator_captures(i);
+        // S2 only changes the melee target count. Its declarative window
+        // contains no attack callback or other captures to bind.
+        let attack_window = self.has_operator_captures(i)
+            || (sk["id"] == "skchr_astesi_2"
+                && sk["kind"] == "duration"
+                && rules["window"]["attack"] == json!({"hitAllBlocked":true})
+                && rules["window"]["targeting"]["$undefined"] == true);
         let instant = self.instant_operator_cast(i, &sk);
         if sk["startRules"]["onStart"] == super::bombard::START && sk["kind"] == "ammo" {
             return self.begin_lock(i, &mut sk, observe);
@@ -318,6 +324,9 @@ impl Field {
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
+            Some(super::gravel::START) if sk["id"] == super::gravel::SKILL => {
+                self.gravel_shadow(i, sk)?;
+            }
             Some(super::liesel::START) if sk["id"] == super::liesel::SKILL => {
                 self.cast_liesel(i, sk)?;
             }
@@ -783,13 +792,17 @@ impl Field {
         if landing {
             self.release_blocked(i)?;
         }
+        let shadow = rules["onEnd"] == super::gravel::END && sk["id"] == super::gravel::SKILL;
+        if shadow {
+            self.remove_layer_buff(i, super::gravel::KEY)?;
+        }
         let counter = rules["onEnd"] == super::bubble::END && sk["id"] == super::bubble::SKILL;
         if counter {
             self.remove_layer_buff(i, "bubble:counter")?;
         }
         let u = &mut self.units[i];
         match rules["onEnd"].as_str() {
-            Some(_) if landing || counter => {}
+            Some(_) if landing || counter || shadow => {}
             Some(super::tier_one::LETO_END) if sk["id"] == "skchr_leto_2" => {
                 let profile = u.extras.as_mut().unwrap()["memory"]["letoProf"].take();
                 if !profile.is_object() {

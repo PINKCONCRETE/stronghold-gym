@@ -62,10 +62,14 @@ pub(super) struct HealPlan {
 }
 
 impl HealPlan {
-    fn new(p: &Value) -> Self {
+    fn new(p: &Value, gospel: bool) -> Self {
         let h = &p["heal"];
         let chain = h["mode"] == "chain";
-        let multi = if h["mode"] == "multi" && p["sub"] == "ringhealer" {
+        let extended =
+            gospel && p["sub"] == "physician" && h["mode"] == "single" && p["maxTargets"] == 2;
+        let multi = if extended {
+            2
+        } else if h["mode"] == "multi" && p["sub"] == "ringhealer" {
             h["count"].as_u64().unwrap_or(3).max(1) as usize
         } else {
             0
@@ -82,7 +86,7 @@ impl HealPlan {
                     || multi > 0
                     || chain
                     || (h == true && h["mode"].is_null()))
-                || p["maxTargets"] != 1
+                || (p["maxTargets"] != 1 && !extended)
                 || !h["farMul"].is_null(),
         }
     }
@@ -99,6 +103,69 @@ impl Unit {
 }
 
 impl Field {
+    /// The map medic checks her skill grid even while her ordinary heals
+    /// still use the smaller base grid. Only the extra heal tests isolation.
+    pub(super) fn has_injured_ally(&mut self, i: usize, keys: &[i32]) -> Result<bool> {
+        for n in 0..self.allies.len() {
+            let j = self.lookup(self.allies[n])?;
+            let a = &mut self.units[j];
+            if !a.active()
+                || a.hidden
+                || a.kind == "device"
+                || !keys.contains(&(a.tile[0] * 21 + a.tile[1]))
+            {
+                continue;
+            }
+            a.read_stats()?;
+            if (i == j || !a.blocks_ally_healing())
+                && a.hp < a.cached_max.ok_or("missing max HP")? - 1e-6
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn touch_extra_heal(&mut self, i: usize, j: usize, amount: f64) -> Result<()> {
+        if amount <= 0. {
+            return Ok(());
+        }
+        let source = self.units[i].id;
+        let a = &mut self.units[j];
+        a.read_stats()?;
+        let mut best = j;
+        let mut lowest = a.hp / a.cached_max.ok_or("missing primary max HP")?;
+        let pos = a.position;
+        let tile = a.tile;
+        for n in 0..self.allies.len() {
+            let k = self.lookup(self.allies[n])?;
+            let b = &mut self.units[k];
+            if k == j
+                || !b.active()
+                || b.hidden
+                || b.kind == "device"
+                || (tile[0] - b.tile[0]).abs() + (tile[1] - b.tile[1]).abs() != 1
+            {
+                continue;
+            }
+            let dx = b.position[0] - pos[0];
+            let dy = b.position[1] - pos[1];
+            if dx * dx + dy * dy > 1. + super::EPS {
+                continue;
+            }
+            b.read_stats()?;
+            if (b.id != source && b.flag("isolated")) || b.blocks_ally_healing() {
+                continue;
+            }
+            let ratio = b.hp / b.cached_max.ok_or("missing secondary max HP")?;
+            if ratio < lowest - super::EPS {
+                lowest = ratio;
+                best = k;
+            }
+        }
+        self.apply_direct_heal(i, best, amount)
+    }
+
     pub(super) fn healing_attack(
         &mut self,
         i: usize,
@@ -108,6 +175,18 @@ impl Field {
         let id = u.id;
         let sk = u.skill.as_ref().ok_or("missing healing skill state")?;
         let clock = sk.clock();
+        let touch = sk["id"] == super::map_medics::GOSPEL
+            && sk["onHit"] == super::map_medics::EXTRA
+            && sk["rule"] == "ACTIVE_RANGE"
+            && u.kind == "token";
+        let gospel = u.skill_active && touch;
+        let extra = if gospel {
+            sk["bb"]["attack@addition_heal_scale"]
+                .as_f64()
+                .ok_or("missing extra heal ratio")?
+        } else {
+            0.
+        };
         let HealPlan {
             ratio,
             min_hp,
@@ -116,7 +195,7 @@ impl Field {
             conditional,
         } = *u
             .heal_plan
-            .get_or_insert_with(|| HealPlan::new(&u.extras.as_ref().unwrap()["combat"]));
+            .get_or_insert_with(|| HealPlan::new(&u.extras.as_ref().unwrap()["combat"], gospel));
         let armed = sk["charges"].as_f64().is_some_and(|n| n >= 1.0);
         let may_cast = armed
             && !u.skill_active
@@ -157,6 +236,7 @@ impl Field {
         let quercus = rider == Some(super::tier_one::QUERCUS_HIT);
         if u.skill_active
             && !quercus
+            && !gospel
             && rider.is_some_and(|r| {
                 r != "2e3a965a29545d0120161ffdcb81d66049c7de60fb3e04552076729541fa0e1a"
             })
@@ -229,6 +309,7 @@ impl Field {
             return self.healing_attack(i, observe);
         }
         if armed
+            && !touch
             && self.units[i]
                 .skill
                 .as_ref()
@@ -265,6 +346,13 @@ impl Field {
         let amount = atk * (scale * self.units[i].mul("atkScaleMul")?);
         self.heal_element(j, atk * ratio)?;
         self.apply_direct_heal(i, j, amount)?;
+        if gospel && amount > 0. {
+            // The extra target uses post-heal HP, while the amount uses
+            // pre-boost ATK. This runs once, even with two patients.
+            let memory = &mut self.units[i].extras.as_mut().unwrap();
+            memory["memory"]["touchExtraAt"] = memory["attacks"].clone();
+            self.touch_extra_heal(i, j, amount * extra)?;
+        }
         // Selection is a snapshot taken before the first heal in the group.
         // All patients share one attack sequence, animation and SP gain.
         if multi > 0 {

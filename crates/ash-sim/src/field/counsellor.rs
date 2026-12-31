@@ -42,9 +42,14 @@ impl Field {
     ) -> Result<()> {
         let u = &self.units[i];
         let tg = &sk["startRules"]["window"]["targeting"];
+        let gospel = sk["id"] == super::map_medics::GOSPEL
+            && sk["rule"] == "ACTIVE_RANGE"
+            && sk["healSkill"] == true
+            && sk["triggerEnemies"] == false
+            && sk["onHit"] == super::map_medics::EXTRA;
         if !tg.is_object()
             || !sk["triggerGrid"].is_array()
-            || sk["healSkill"] == true
+            || (sk["healSkill"] == true && !gospel)
             || sk["triggerAllies"] == true
         {
             return Err(format!("unsupported ACTIVE_RANGE predicate {}", sk["id"]));
@@ -61,6 +66,12 @@ impl Field {
             grid_keys(u, grid, extend as i32)
         })?;
         let keys = sk.range_keys();
+        if gospel {
+            if self.has_injured_ally(i, keys)? {
+                self.start_duration(i, sk, observe)?;
+            }
+            return Ok(());
+        }
         let custom_spec;
         let spec = if custom {
             custom_spec = json!({"canHitFly":true});

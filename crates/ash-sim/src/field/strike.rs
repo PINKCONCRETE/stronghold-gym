@@ -1388,6 +1388,22 @@ impl Field {
             .get("dmgMul")
             .is_some_and(|v| v["$callback"] == super::reinforcements::PACK_DAMAGE);
         let bombarder = super::bombarder::profile(prof) && self.has_operator_captures(i);
+        let split = match prof.get("hitDmgMul") {
+            None => 1.,
+            Some(value)
+                if value.as_f64() == Some(0.5)
+                    && prof.get("hits").and_then(Value::as_u64) == Some(2)
+                    && prof.get("sub").is_some_and(|v| v == "executor")
+                    && prof.get("attack").is_some_and(|v| v == "melee")
+                    && self.units[i]
+                        .skill
+                        .as_ref()
+                        .is_some_and(|s| s["id"] == super::gravel::SKILL) =>
+            {
+                0.5
+            }
+            _ => return Err("unsupported split attack".into()),
+        };
         for k in prof.keys() {
             // installStalker consumes this value only when it registers the persistent dodge buff.
             if stalker && k == "dodge" {
@@ -1427,6 +1443,7 @@ impl Field {
                     | "splashOthersOnly"
                     | "groundOnly"
                     | "hits"
+                    | "hitDmgMul"
                     | "hitsFn"
                     | "dpOnKill"
                     | "chain"
@@ -1681,7 +1698,12 @@ impl Field {
                     } else {
                         HitOrigin::Normal
                     };
-                    self.hit_damage(i, j, &ty, raw * mult, origin, observe)?;
+                    // Only the first part may grant defensive SP. Enemy targets
+                    // have no ally skill clock, so never extend this to allies.
+                    if split != 1. && self.units[j].side != "enemy" {
+                        return Err("split attack against non-enemy".into());
+                    }
+                    self.resolve_strike(i, j, &ty, raw * mult, (origin, split), observe)?;
                     if caledo && self.units[j].alive {
                         self.caledo_main_hit(i, j)?;
                     }
@@ -1833,6 +1855,18 @@ impl Field {
         origin: HitOrigin,
         observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
     ) -> Result<()> {
+        self.resolve_strike(i, j, ty, raw, (origin, 1.), observe)
+    }
+
+    fn resolve_strike(
+        &mut self,
+        i: usize,
+        j: usize,
+        ty: &str,
+        raw: f64,
+        (origin, split): (HitOrigin, f64),
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         if !self.units[j].active() || self.units[j].removed || self.units[j].hidden {
             return Ok(());
         }
@@ -1862,7 +1896,8 @@ impl Field {
             return Ok(());
         }
         self.units[j].read_stats()?;
-        let hook_mul = mods.multiplier;
+        // The split coefficient scales the post-DEF result, not the ATK.
+        let hook_mul = split * mods.multiplier;
         let raw = raw * mods.scale;
         let mut ty = mods.retyped.unwrap_or(ty);
         let calculation_count = if matches!(

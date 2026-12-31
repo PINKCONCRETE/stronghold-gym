@@ -85,6 +85,16 @@ impl FixedKit {
 }
 
 fn selected_skill(raw: &Value) -> Result<Value> {
+    if raw["skillId"] == "skchr_gravel_1"
+        && raw["skillType"] == "PASSIVE"
+        && raw["spType"] == "ON_DEPLOY"
+    {
+        return Ok(
+            json!({"id":raw["skillId"],"index":raw["index"],"skillType":"PASSIVE",
+            "trigger":{"rule":"NEVER","grid":null},"spType":"none","initSp":raw["initSp"],
+            "spCost":0,"maxCharges":1,"duration":raw["bb"]["duration"],"bb":raw["bb"]}),
+        );
+    }
     let sp = match raw["spType"].as_str() {
         Some("INCREASE_WITH_TIME") => "time",
         Some("INCREASE_WHEN_ATTACK") => "attack",
@@ -110,6 +120,7 @@ impl FieldCatalog {
         self.install_bubble()?;
         self.install_rosesa()?;
         self.install_combat_variants()?;
+        self.install_melee_variants()?;
         if !self.kit_inputs.is_empty() {
             return Err("unused second-round kit inputs".into());
         }
@@ -120,6 +131,59 @@ impl FieldCatalog {
         self.kit_inputs
             .remove(id)
             .ok_or_else(|| format!("missing combat kit {id}"))
+    }
+
+    fn install_melee_variants(&mut self) -> Result<()> {
+        use crate::field::gravel;
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_18_a",
+            "skchr_astesi_2",
+            1,
+            "DEFAULT",
+            None,
+        )?;
+        if !kit.traits["damage_scale"].is_null() {
+            return Err("unsupported Astesia fragility module".into());
+        }
+        let bb = &kit.skill["bb"];
+        let spec = json!({
+            "profile":{"sub":"artsfghter","attack":"melee","projectile":"none","dmgType":"arts",
+                "canHitFly":false,"maxTargets":1,"hitAllBlocked":false,"allInRange":false,
+                "groundOnly":false,"hits":1,"noHeal":false,"blockFly":false},
+            "memory":{"astesiN":0,"astesiAcc":0},
+            "program":[
+                {"op":"on","event":"deploy","rule":{"kind":"deploy_talent","effect":"astesia_reset"}},
+                {"op":"on","event":"tick","rule":{"kind":"astesia_growth",
+                    "max":kit.talent["max_stack_cnt"],"interval":kit.talent["interval"],"step":kit.talent["attack_speed"]}}
+            ],
+            "mods":{"atkPct":bb["atk"],"defPct":bb["def"],"blockCnt":bb["block_cnt"]},
+            "window":{"attack":{"hitAllBlocked":true},"targeting":{"$undefined":true}},
+            "skillKind":"duration","heal":false,"hasAttack":true
+        });
+        kit.register(self, spec);
+
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_06_a",
+            "skchr_gravel_1",
+            0,
+            "DEFAULT",
+            None,
+        )?;
+        if !kit.talent["def"].is_null() || kit.skill["spType"] != "none" {
+            return Err("unsupported Gravel aura or skill".into());
+        }
+        let spec = json!({
+            "profile":{"sub":"executor","attack":"melee","projectile":"none","dmgType":"phys",
+                "canHitFly":false,"maxTargets":1,"hitAllBlocked":false,"allInRange":false,
+                "groundOnly":false,"hits":2,"hitDmgMul":0.5,"noHeal":false,"blockFly":false},
+            "program":[],"deploymentCostDelta":kit.talent["cost"],
+            "skillKind":"duration","heal":false,"hasAttack":false,"activateOnDeploy":true,
+            "onStart":gravel::START,"onEnd":gravel::END
+        });
+        kit.register(self, spec);
+        Ok(())
     }
 
     fn install_combat_variants(&mut self) -> Result<()> {

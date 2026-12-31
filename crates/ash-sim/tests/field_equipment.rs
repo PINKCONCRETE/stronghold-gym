@@ -577,3 +577,134 @@ fn liesel_skill_overlaps_but_each_enemy_takes_only_one_dot_per_cast() {
     rows.push(row);
     verify(&rows);
 }
+
+#[test]
+fn astesia_stacks_in_combat_and_gravel_splits_physical_damage_after_defense() {
+    let mut rows = vec![];
+    for (id, boosted, ticks, rng, damage) in [
+        ("2_18_a", false, 1686, 510417987_u32, 5342.),
+        ("2_18_a", true, 2700, 2845937076, 24506.),
+        ("2_06_a", false, 2080, 3541713943, 3413.),
+        ("2_06_a", true, 2700, 2845937076, 9932.),
+    ] {
+        let mut spec = field();
+        spec["players"][0]["units"][1]["chessId"] = json!(format!("chess_char_{id}"));
+        if boosted {
+            waves(&mut spec, 4., 0.5, Some(4));
+        }
+        let row = run_at(
+            SEED,
+            &spec,
+            Some(&[
+                1, 29, 30, 31, 209, 210, 211, 599, 600, 601, 750, 751, 752, 1080, 1081, 1082, 1199,
+                1200, 1201,
+            ]),
+        )
+        .unwrap();
+        assert_eq!(row["receipt"]["ticks"], ticks, "{id} {boosted}");
+        assert_eq!(row["receipt"]["rng"], rng, "{id} {boosted}");
+        assert_eq!(
+            row["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"][1]["dmg"].as_f64(),
+            Some(damage)
+        );
+        rows.push(row);
+    }
+    verify(&rows);
+}
+
+#[test]
+fn unverified_alternate_skills_and_potentials_stay_closed() {
+    let mut field = field();
+    for (id, alternate) in [("2_18_a", 0), ("2_06_a", 1), ("2_07_a", 0)] {
+        let chess_id = format!("chess_char_{id}");
+        for (slot, potential, variant) in [
+            (json!(alternate), 6, format!("{alternate}/-/6")),
+            (Value::Null, 5, "-/-/5".to_owned()),
+        ] {
+            let u = &mut field["players"][0]["units"][1];
+            u["chessId"] = json!(chess_id);
+            u["skillIndex"] = slot;
+            u["potential"] = json!(potential);
+            assert_eq!(
+                run(SEED, &field, false).unwrap_err(),
+                format!("raw {chess_id}: unsupported loadout {variant}")
+            );
+        }
+    }
+}
+
+#[test]
+fn gravel_early_contact_checks_defense_steps_and_expiry() {
+    let mut rows = vec![];
+    for (speed, ticks, rng, damage) in [
+        (2, 2051, 4173549613_u32, 7961.),
+        (4, 1961, 2973819470, 6432.),
+    ] {
+        let mut spec = field();
+        spec["players"][0]["units"][1]["chessId"] = json!("chess_char_2_06_a");
+        waves(&mut spec, 6., 1.3, Some(3));
+        for (index, time) in [0, 25].into_iter().enumerate() {
+            spec["spawns"][index]["time"] = json!(time);
+            spec["spawns"][index]["mods"]["speedMul"] = json!(speed);
+        }
+        let row = run_at(
+            SEED,
+            &spec,
+            Some(&[
+                89, 90, 91, 119, 120, 121, 149, 150, 151, 168, 169, 170, 179, 180, 181, 209, 210,
+                211,
+            ]),
+        )
+        .unwrap();
+        assert_eq!(row["receipt"]["ticks"], ticks);
+        assert_eq!(row["receipt"]["rng"], rng);
+        assert_eq!(
+            row["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"][1]["dmg"].as_f64(),
+            Some(damage)
+        );
+        rows.push(row);
+    }
+    verify(&rows);
+}
+
+#[test]
+fn map_medic_extends_range_and_grants_sp_on_additional_heal() {
+    let mut rows = vec![];
+    for (other, module, partner, atk, cast, rng, heal) in [
+        ("1_11_b", "quercu", false, 1.5, 610, 3733537534_u32, 551.),
+        ("1_11_b", "quercu", true, 3.3, 610, 758606475, 14070.),
+        ("1_18_b", "whitew", true, 3.3, 599, 3917784825, 20156.),
+        ("1_13_b", "frostl", true, 3.3, 599, 566782884, 13055.),
+    ] {
+        let mut spec = field();
+        let u = &mut spec["players"][0]["units"][0];
+        u["chessId"] = json!("chess_char_1_11_b");
+        u["moduleId"] = json!("uniequip_002_quercu");
+        add(&mut spec, other, 5);
+        spec["players"][0]["units"][2]["moduleId"] = json!(format!("uniequip_002_{module}"));
+        if partner {
+            add(&mut spec, "1_05_a", 5);
+            let u = &mut spec["players"][0]["units"][3];
+            u["row"] = json!(9);
+            u["moduleId"] = Value::Null;
+        }
+        waves(&mut spec, 6., atk, Some(5));
+        let row = run_at(
+            SEED,
+            &spec,
+            Some(&[cast - 1, cast, cast + 1, cast + 29, cast + 30, cast + 31]),
+        )
+        .unwrap();
+        assert_eq!(row["receipt"]["ticks"], 2700);
+        assert_eq!(row["receipt"]["rng"], rng);
+        let medic = row["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(medic["defId"], "char_613_acmedc");
+        assert_eq!(medic["heal"].as_f64(), Some(heal));
+        rows.push(row);
+    }
+    verify(&rows);
+}

@@ -33,6 +33,7 @@ pub(super) enum DeployTalent {
         cap: f64,
         every: bool,
     },
+    AstesiaReset,
     FirstAttack {
         atk: f64,
     },
@@ -681,6 +682,17 @@ impl Field {
                     if !prior {
                         self.event(json!(["status", id, key, 1]));
                     }
+                }
+            }
+            DeployTalent::AstesiaReset => {
+                if owner == target {
+                    let memory = &mut self.units[owner]
+                        .extras
+                        .as_mut()
+                        .ok_or("missing sky state")?["memory"];
+                    memory["astesiAcc"] = json!(0);
+                    memory["astesiN"] = json!(0);
+                    self.remove_layer_buff(owner, "astesi:sky")?;
                 }
             }
             DeployTalent::FirstAttack { atk } => {

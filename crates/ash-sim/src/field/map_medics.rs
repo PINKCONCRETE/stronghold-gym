@@ -1,4 +1,7 @@
-use super::{AttackProfile, Field, Hook, Result, Rule, Unit};
+use super::{AttackProfile, Field, Hook, Result, Rule, Unit, healing::HealTalent};
+
+pub(super) const GOSPEL: &str = "skchr_acmedc_3";
+pub(super) const EXTRA: &str = "97c5262df267c63b70b84c51dec2989fc506b3206c019c62c4b1913fad76b75d";
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -124,7 +127,7 @@ impl Field {
         let i = self.units.len();
         let prof = &def["profile"];
         let sk = &def["skill"];
-        let touch = sk["id"] == "skchr_acmedc_3";
+        let touch = sk["id"] == GOSPEL;
         if !touch && sk["id"] != "skcom_heal_up[2]" {
             return Err(format!("map character kit {key}"));
         }
@@ -174,7 +177,7 @@ impl Field {
           "timeLeft":0,"duration":sk["duration"],"ammoLeft":0,"ammoMax":0,"opReadyAt":never,"nextCastAt":never,"manual":sk["skillType"]=="MANUAL",
           "triggerAllies":false,"healSkill":true,"triggerRanges":[],"bb":bb,"_trigKeys":null,"_trigSet":null,"activations":0,"lastStart":never,
           "ammo":0,"initSp":sk["initSp"],"triggerEnemies":false,"triggerHpAtMost":1,"triggerGrid":if target{grid}else{&sk["trigger"]["grid"]},
-          "attackTriggerRanges":{"$set":[]},"_buffKey":format!("skill:{id}"),"hasAttack":false,"onHit":if touch{Some("97c5262df267c63b70b84c51dec2989fc506b3206c019c62c4b1913fad76b75d")}else{None},
+          "attackTriggerRanges":{"$set":[]},"_buffKey":format!("skill:{id}"),"hasAttack":false,"onHit":if touch{Some(EXTRA)}else{None},
           "onAttack":null,"onTick":null,"skillAnimUntil":null,"activateOnDeploy":false,"endRules":{"onEnd":null,"baseProfile":prof,
           "changesRange":target,"grid":body["rangeGrid"],"extraKeys":[]},"startRules":start})).map_err(|e|format!("map character skill: {e}"))?;
         let u = Unit {
@@ -220,7 +223,12 @@ impl Field {
             self.install_map_hook(
                 "heal",
                 id,
-                "0337f6c05850b240381ae72f03c78b8a796c058b196f36b1a5e649aa14ba4545",
+                Rule::HealTalent(HealTalent::SkillBoost {
+                    ratio: bb["hp_ratio"].as_f64().ok_or("missing Touch threshold")?,
+                    boost: bb["heal_scale"]
+                        .as_f64()
+                        .ok_or("missing Touch heal boost")?,
+                }),
                 0,
             );
         }
@@ -237,14 +245,19 @@ impl Field {
                 self.install_map_hook(
                     "heal",
                     id,
-                    "9a1f8386f7127be7210c421256bbecb7bd926cd575d7f71a10bc6a60e79af51e",
+                    Rule::HealTalent(HealTalent::Sp {
+                        amount: data["sp"].as_f64().unwrap(),
+                    }),
                     -200,
                 );
             } else if data["sp"].as_f64().is_some_and(|v| v > 0.0) && desc.contains("被击倒") {
                 self.install_map_hook(
                     "death",
                     id,
-                    "840753512d5e24bb0b81f05dda0517755e39e2716d2b28e54c41e63920a5cce0",
+                    Rule::Unknown {
+                        symbol: "840753512d5e24bb0b81f05dda0517755e39e2716d2b28e54c41e63920a5cce0"
+                            .into(),
+                    },
                     0,
                 );
             } else if !desc.contains(['时', '每', '若', '当']) {
@@ -286,7 +299,7 @@ impl Field {
         Ok(id)
     }
 
-    fn install_map_hook(&mut self, event: &str, id: u32, symbol: &str, priority: i32) {
+    fn install_map_hook(&mut self, event: &str, id: u32, rule: Rule, priority: i32) {
         let hooks = self.hooks.entry(event.into()).or_default();
         let priority = f64::from(priority);
         let index = hooks.partition_point(|h| h.priority.unwrap_or(0.0) >= priority);
@@ -296,9 +309,7 @@ impl Field {
                 priority: (priority != 0.0).then_some(priority),
                 owner: Some(id),
                 once: false,
-                rule: Rule::Unknown {
-                    symbol: symbol.into(),
-                },
+                rule,
             },
         );
     }

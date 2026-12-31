@@ -165,6 +165,46 @@ impl Field {
         )
     }
 
+    pub(super) fn astesia_growth(
+        &mut self,
+        i: usize,
+        interval: f64,
+        step: f64,
+        max: u64,
+    ) -> Result<()> {
+        if !self.units[i].active() {
+            return Ok(());
+        }
+        let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
+        let prev = memory["astesiN"]
+            .as_u64()
+            .ok_or("missing sky stack count")?;
+        if prev >= max {
+            return Ok(());
+        }
+        let mut elapsed = memory["astesiAcc"].as_f64().ok_or("missing sky timer")? + self.dt;
+        let mut n = prev;
+        for _ in 0..8 {
+            if elapsed + super::EPS < interval || n >= max {
+                break;
+            }
+            elapsed -= interval;
+            n += 1;
+        }
+        memory["astesiAcc"] = json!(elapsed);
+        if n != prev {
+            memory["astesiN"] = json!(n);
+            self.indefinite_buff(i, "astesi:sky", json!({"aspd":step*n as f64}), true)?;
+            let buff = self.units[i]
+                .buffs
+                .iter_mut()
+                .find(|b| b.key == "astesi:sky")
+                .unwrap();
+            buff.details.as_mut().ok_or("missing sky buff metadata")?["tags"] = json!(["talent"]);
+        }
+        Ok(())
+    }
+
     pub(super) fn halo_growth(
         &mut self,
         i: usize,

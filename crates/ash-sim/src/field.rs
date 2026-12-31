@@ -33,6 +33,7 @@ mod enemy_zones;
 mod environment_damage;
 mod flight;
 mod gifts;
+pub(crate) mod gravel;
 mod gun;
 mod healing;
 mod hit_rules;
@@ -192,6 +193,11 @@ enum Rule {
     SpiritPulse(primcaster::Spirit),
     PalsyFeast {
         scale: f64,
+    },
+    AstesiaGrowth {
+        interval: f64,
+        step: f64,
+        max: u64,
     },
     HaloGrowth {
         interval: f64,
@@ -2481,6 +2487,8 @@ impl Field {
                                 for _ in 0..count {
                                     self.resist_decay(i)?;
                                 }
+                            } else if symbol == gravel::TICK && b.key == gravel::KEY {
+                                self.decay_shadow(i, j, count)?;
                             } else if symbol == rosesa::TICK && b.key == "rosesa:dot" {
                                 let data = b.data.as_ref().ok_or("missing ward debt")?;
                                 let amount = data["per"].as_f64().ok_or("missing ward loss")?;

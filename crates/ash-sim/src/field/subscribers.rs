@@ -652,6 +652,16 @@ impl Field {
                     ) if !h.once => {
                         self.halo_growth(i, *interval, *step, *max)?;
                     }
+                    (
+                        Rule::AstesiaGrowth {
+                            interval,
+                            step,
+                            max,
+                        },
+                        Some(i),
+                    ) if !h.once => {
+                        self.astesia_growth(i, *interval, *step, *max)?;
+                    }
                     (Rule::ConditionalStat(rule), Some(i)) if !h.once => {
                         self.check_stat_condition(i, rule)?
                     }
