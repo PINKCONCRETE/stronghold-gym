@@ -25,7 +25,7 @@ function battle(input) {
   return {ticks: b.tickCount, rng: b.rng.state(), result: b.result()}
 }
 
-function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], checkNextWire = false}) {
+function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], checkNextWire = false, checkPrepEnd = false}) {
   const scheduler = new VirtualScheduler()
   const modeId = 'mode_multi_abyss'
   const seats = bands.map((_, seat) => ({
@@ -80,6 +80,13 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], ch
     return view(seat)
   })
   const result = {initial, before, after}
+  if (checkPrepEnd) {
+    for (let i=0; match.phase === 'PREP'; i++) assert.ok(i < 5000 && scheduler.runNext())
+    assert.equal(match.round, 1)
+    result.activeLayers = match.order.map(p=>Object.fromEntries(
+      Object.entries(p.bonds).filter(([,b])=>b.active).map(([id,b])=>[id,b.layers])
+    ))
+  }
   if (nextPrep) {
     for (let i=0; match.round !== 2 || match.phase !== 'PREP'; i++) {
       assert.ok(i < 50000 && scheduler.runNext(), 'expected normal R2 preparation')

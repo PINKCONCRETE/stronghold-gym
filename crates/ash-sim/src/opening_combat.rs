@@ -94,7 +94,14 @@ fn end_prep(ps: &mut Value, book: &OpeningBook, rng: &mut Rng, round: u8) -> Res
         rec["currentCost"] = json!((number(rec, "currentCost") - number(p, "delta")).max(0));
     }
     if ps["bonds"]["deputShip"]["active"] == true {
-        return Err("R1 onPrepEnd deputShip active-layer grant".into());
+        let grant = rules.deput_layers.ok_or("missing deputShip layer grant")?;
+        let higher = number(&ps["bonds"]["deputShip"], "tier") >= 2;
+        let amount = grant[usize::from(higher)];
+        for id in book.rules.features.bond_ids() {
+            if ps["bonds"][id]["active"] == true {
+                add_layers(ps, book, id, amount, true)?;
+            }
+        }
     }
     let hand = array(&ps["hand"]).to_vec();
     for (idx, piece) in board
