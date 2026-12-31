@@ -129,6 +129,16 @@ impl MatchOpening {
     }
 
     pub fn buy(&mut self, seat: usize, index: usize) -> Result<Vec<u8>, String> {
+        self.receive(seat, index, false)
+    }
+    pub(in crate::opening) fn claim_reward(
+        &mut self,
+        seat: usize,
+        index: usize,
+    ) -> Result<Vec<u8>, String> {
+        self.receive(seat, index, true)
+    }
+    fn receive(&mut self, seat: usize, index: usize, reward: bool) -> Result<Vec<u8>, String> {
         if self.prep_seat != Some(seat) {
             return Err("seat has no active prep decision".into());
         }
@@ -160,11 +170,25 @@ impl MatchOpening {
         if ps["bonds"]["investShip"]["active"] == true {
             return Err(format!("R{round} investment garrison repetitions"));
         }
-        let s = &ps["shop"]["slots"][index];
+        let s = if reward {
+            &ps["offers"][0]["slots"][index]
+        } else {
+            &ps["shop"]["slots"][index]
+        };
         if s.is_null() || s["sold"] == true {
             return Err("shop slot unavailable".into());
         }
-        let price = rules.first_price(ps, s, round)?;
+        let price = if reward {
+            if s["kind"] != "chess"
+                || s["price"] != 0
+                || ps["offers"][0]["picks"].as_i64().unwrap_or(1) != 1
+            {
+                return Err("unsupported promotion reward".into());
+            }
+            0
+        } else {
+            rules.first_price(ps, s, round)?
+        };
         if num(ps, "funds") < price {
             return Err("insufficient funds for purchase".into());
         }
@@ -183,12 +207,9 @@ impl MatchOpening {
         if !chess && (card["equip"].is_null() || held_items(ps).any(|item| item["id"] == id)) {
             return Err(format!("R{round} equipment effect or merge for {id}"));
         }
-        if chess
+        let promote = chess
             && owned_chess.filter(|p| p["id"] == id).count() + 1
-                >= card["mergeCount"].as_u64().unwrap_or(u64::MAX) as usize
-        {
-            return Err(format!("R{round} chess merge for {id}"));
-        }
+                >= card["mergeCount"].as_u64().unwrap_or(u64::MAX) as usize;
         if card["traitEvents"]
             .as_array()
             .is_some_and(|v| v.iter().any(|e| e == "gain" || e == "buy"))
@@ -213,6 +234,7 @@ impl MatchOpening {
                 "hand",
                 "board",
                 "temp",
+                "offers",
                 "counters",
                 "layers",
                 "funds",
@@ -222,30 +244,64 @@ impl MatchOpening {
                 "prepSteps",
             ],
         );
-        let next_uid = self.uid_seq + 1;
-        increment(&mut ps, "funds", -price);
-        increment(&mut ps["round"], "spent", price);
-        if ps["stats"].is_object() {
-            increment(&mut ps["stats"], "gold", price);
-            increment(&mut ps["stats"], "buys", 1);
+        let next_uid = self.uid_seq + 1 + u32::from(promote);
+        if reward {
+            ps["offers"]
+                .as_array_mut()
+                .ok_or("invalid offer queue")?
+                .remove(0);
+        } else {
+            increment(&mut ps, "funds", -price);
+            increment(&mut ps["round"], "spent", price);
+            if ps["stats"].is_object() {
+                increment(&mut ps["stats"], "gold", price);
+                increment(&mut ps["stats"], "buys", 1);
+            }
+            ps["shop"]["slots"][index]["sold"] = json!(true);
+            ps["freezeBlocked"] = json!(false);
         }
-        ps["shop"]["slots"][index]["sold"] = json!(true);
-        ps["freezeBlocked"] = json!(false);
-        let mut piece = json!({"uid":next_uid,"kind":if chess{"chess"}else{"item"},"id":id,"poolCopies":i64::from(chess),"boughtRound":round,"meta":{}});
         if chess {
-            piece["items"] = json!([]);
             increment(&mut ps["round"], "gainedChess", 1);
         }
-        ps[row][idx] = piece;
+        let merged = if promote {
+            Some(self.merge_chess(
+                &mut ps,
+                effects,
+                stock.ok_or("promotion without stock")?,
+                round,
+            )?)
+        } else {
+            let mut piece = json!({"uid":next_uid,"kind":if chess{"chess"}else{"item"},"id":id,"poolCopies":i64::from(chess),"boughtRound":round,"meta":{}});
+            if chess {
+                piece["items"] = json!([]);
+            }
+            ps[row][idx] = piece;
+            None
+        };
         if chess {
-            for b in card["bonds"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
+            let card = merged
+                .as_ref()
+                .map_or(card, |v| &rules.card_stats[&v.golden]);
+            // Match.acquireChess recomputes before onGain. A new bench card can
+            // complete a deck bond and a promotion can replace a board copy.
+            if (promote
+                || card["bonds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|b| book.rules.features.counts_hand(b)))
+                && card["garrisons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|g| g["event"] == "onGain")
             {
-                if book.rules.features.counts_hand(b) {
-                    return Err(format!("R1 hand-count bond {b}"));
+                book.rules
+                    .features
+                    .board_bonds(&mut ps, rules, &self.config.off)?;
+                if ps["bonds"]["investShip"]["active"] == true {
+                    return Err(format!("R{round} investment garrison repetitions"));
                 }
             }
             for g in card["garrisons"]
@@ -259,7 +315,7 @@ impl MatchOpening {
                 let mut count = num(bb, "count");
                 match key {
                     "SERVER_ADD_BOND" => {}
-                    "SERVER_ADD_BOND_UPGRADE_LAYER" => {
+                    "SERVER_ADD_BOND_UPGRADE_LAYER" | "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" => {
                         let counter = format!(
                             "garrison:upgrade:{}:{key}",
                             card["unit"]["base"].as_str().ok_or("missing base card")?
@@ -269,6 +325,10 @@ impl MatchOpening {
                             * num(bb, "delta_count"))
                         .min(bb["max_count"].as_i64().unwrap_or(i64::MAX));
                         increment(&mut ps["counters"], &counter, 1);
+                        if key == "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT" {
+                            increment(&mut ps["shop"], "freeRefreshes", count.max(0));
+                            continue;
+                        }
                     }
                     _ => return Err(format!("R1 unimplemented onGain garrison {key}")),
                 }
@@ -286,7 +346,8 @@ impl MatchOpening {
                         .as_array()
                         .is_some_and(|v| v.iter().any(|x| x == b))
                         || book.rules.features.no_stack(b)
-                        || g["requireActive"] == true && prior_bonds[b]["active"] != true
+                        || g["requireActive"] == true
+                            && ps.get("bonds").unwrap_or(prior_bonds)[b]["active"] != true
                     {
                         continue;
                     }
@@ -297,8 +358,19 @@ impl MatchOpening {
                 }
             }
         }
-        increment(&mut ps["round"], "buys", 1);
+        if !reward {
+            increment(&mut ps["round"], "buys", 1);
+        }
         for (key, p) in &effects.purchase {
+            if reward
+                && key != "gain_bond_cnt_shop_up_discount"
+                && key != "skill_cost_reduce_on_buy_bond"
+                && key != "buy_bond_char_cnt_gain_equip"
+            {
+                return Err(format!(
+                    "R{round} unimplemented reward economic callback {key}"
+                ));
+            }
             match key.as_str() {
                 "first_buy_in_round_char_price_change" | "round_buy_bond_char_price" => {
                     if chess && has_bond(card, &p["bond"]) {
@@ -318,7 +390,15 @@ impl MatchOpening {
             .board_bonds(&mut ps, rules, &self.config.off)?;
         increment(&mut ps, "prepSteps", 1);
         let wire = self.commit_rebond(seat, ps)?;
-        if let Some(index) = stock {
+        if let Some(result) = merged {
+            self.pool = result.pool;
+            self.rng.insert("shop", result.rng);
+            self.prep_live
+                .as_mut()
+                .unwrap()
+                .rng
+                .insert("shop", result.rng);
+        } else if let Some(index) = stock {
             self.pool.take(index, 1, true);
         }
         self.uid_seq = next_uid;

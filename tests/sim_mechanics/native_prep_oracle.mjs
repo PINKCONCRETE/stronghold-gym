@@ -9,6 +9,7 @@ const version = 'act3autochess@V3_1_1'
 const data = getVersionData(version, {log: {}})
 setData(data)
 rememberOfficialBounds(data)
+const {encodeTacticalObservation, recordTacticalMove} = await import('../../src/ash_sim/node_worker/tactical_encoding.mjs')
 const {Match} = await import('../../third_party/stronghold-protocol/server/match/Match.js')
 const {VirtualScheduler} = await import('../../third_party/stronghold-protocol/server/match/scheduler.js')
 const {Battle} = await import('../../third_party/stronghold-protocol/server/sim/Battle.js')
@@ -24,7 +25,7 @@ function battle(input) {
   return {ticks: b.tickCount, rng: b.rng.state(), result: b.result()}
 }
 
-function opening({seed, bands, actions = [], nextPrep = false}) {
+function opening({seed, bands, actions = [], nextPrep = false, roundTwo = []}) {
   const scheduler = new VirtualScheduler()
   const modeId = 'mode_multi_abyss'
   const seats = bands.map((_, seat) => ({
@@ -60,6 +61,8 @@ function opening({seed, bands, actions = [], nextPrep = false}) {
     return {
       seat, lp, funds, slots: shop.slots, hand: p.hand.map(piece),
       gained: p.round.gainedChess, stage: match.stageId,
+      reward: shop.rewardOffer, freeRefreshes: shop.freeRefreshes, merges: p.stats.merges, purchases: p.stats.buys,
+      promotions: p.round['command:promote'] ?? 0, rngShop: match.rngShop.state(),
       visible: {
         bench: hand.map(visible), items: temp.map(visible),
         board: board.map(x=>[...visible(x), x.row, x.col, x.dir]).sort((a,b)=>a[0]-b[0]),
@@ -79,6 +82,21 @@ function opening({seed, bands, actions = [], nextPrep = false}) {
     }
     result.next = match.order.map(p => view(p.seat))
     result.stock = [...match.pool.entries].map(([id, entry]) => [id, entry.left])
+    const context = {currentModeCfg:{teammate_visibility:'visible'},idBuckets:new Map()}
+    for (const k of ['prepStepsBySeat','commandBlockedStateBySeat','bandMaskOverrideBySeat',
+      'freezeBlockedShopBySeat','moveCountBySeat','visitedTilesBySeat','selfRotatedBySeat']) context[k]=new Map()
+    result.roundTwo = roundTwo.map(([seat, action]) => {
+      const pid = match.order[seat].playerId
+      if (action.t === 'g.move') {
+        const prev = match.order[seat].privateView().board.find(x=>x.uid===action.uid)
+        assert.equal(action.to.area,'board')
+        recordTacticalMove(context,pid,action.uid,prev ? [prev.row,prev.col] : null,[action.to.row,action.to.col])
+      }
+      submit(pid, action)
+      context.prepStepsBySeat.set(pid,(context.prepStepsBySeat.get(pid) || 0)+1)
+      const wire = encodeTacticalObservation(pid,'prep',match,context).binBuf.toString('base64')
+      return {...view(seat), wire, stock:[...match.pool.entries].map(([id, entry]) => [id, entry.left])}
+    })
   }
   match.dispose()
   return result

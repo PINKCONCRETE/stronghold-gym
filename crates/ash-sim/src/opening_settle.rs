@@ -125,7 +125,7 @@ impl MatchOpening {
             let mut stats = ps["stats"].clone();
             if stats.is_null() {
                 stats = json!({"gold":ps["round"]["spent"],"buys":ps["round"]["buys"],"sells":ps["round"]["sells"],
-                    "refreshes":ps["round"]["refreshes"],"fundsGained":number(ps,"fundsGained"),"merges":0,"itemMerges":0,
+                    "refreshes":ps["round"]["refreshes"],"fundsGained":number(ps,"fundsGained"),"merges":number(&ps["round"],"merges"),"itemMerges":0,
                     "itemsEquipped":number(ps,"itemsEquipped"),"bossDamage":0});
             }
             stats["dmgDealt"] = json!(
