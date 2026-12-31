@@ -57,7 +57,11 @@ impl FixedKit {
 
     fn register(self, catalog: &mut FieldCatalog, mut spec: Value) {
         spec["grid"] = self.grid;
-        spec["skillDuration"] = self.skill["duration"].clone();
+        spec["skillDuration"] = if spec["skillKind"] == "instant" {
+            json!(0)
+        } else {
+            self.skill["duration"].clone()
+        };
         spec["skill"] = self.skill;
         spec["profile"]["tb"] = self.traits;
         let ground = spec["profile"]["attack"] == "melee";
@@ -119,6 +123,28 @@ impl FieldCatalog {
     }
 
     fn install_combat_variants(&mut self) -> Result<()> {
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_07_a",
+            "skchr_liesel_2",
+            1,
+            "DEFAULT",
+            None,
+        )?;
+        let spec = json!({
+            "profile":{"sub":"splashcaster","attack":"ranged","dmgType":"arts","projectile":"bolt",
+                "canHitFly":true,"maxTargets":1,"hitAllBlocked":false,"allInRange":false,
+                "splashRadius":1.1,"splashScale":1,"splashOthersOnly":false,
+                "groundOnly":false,"hits":1,"blockFly":false,"noHeal":false},
+            "program":[
+                {"op":"on","event":"beforeAttack","priority":0,"rule":{"kind":"liesel_blast","minimum":kit.talent["min_target_cnt"]}},
+                {"op":"on","event":"hit","priority":0,"rule":{"kind":"guarded_hit","guard":"liesel","effect":{"boost":kit.talent["damage_scale"]}}}
+            ],
+            "captures":{"talent":kit.talent},"skillKind":"instant","heal":false,"hasAttack":false,
+            "onStart":crate::field::liesel::START
+        });
+        kit.register(self, spec);
+
         // The base profession supplies only the ordinary attack, never its
         // skill, permanent stats or deployment program.
         let profile = |catalog: &Self, name: &str, sub: &str| -> Result<Value> {

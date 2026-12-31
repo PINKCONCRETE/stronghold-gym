@@ -318,6 +318,9 @@ impl Field {
         self.event(json!(["skill", id, 1]));
         sk["skillAnimUntil"] = json!(self.time + 0.5);
         match rules["onStart"].as_str() {
+            Some(super::liesel::START) if sk["id"] == super::liesel::SKILL => {
+                self.cast_liesel(i, sk)?;
+            }
             Some(super::rosesa::START) if sk["id"] == super::rosesa::SKILL => {
                 let [x, y] = self.units[i].position;
                 self.event(json!(["fx","saltWard",x,y,{"id":id}]));

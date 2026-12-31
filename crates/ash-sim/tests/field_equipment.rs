@@ -526,3 +526,54 @@ fn andreana_targets_and_personal_kill_cap_follow_the_holder() {
     }
     verify(&rows);
 }
+
+#[test]
+fn liesel_skill_overlaps_but_each_enemy_takes_only_one_dot_per_cast() {
+    let mut base = field();
+    base["players"][0]["units"][0]["chessId"] = json!("chess_char_2_07_a");
+    let mut rows = vec![];
+    for (num, pair, cast, damage) in [
+        (2, false, 528, 49325.),
+        (3, false, 528, 94380.),
+        (5, true, 624, 67057.),
+    ] {
+        let mut spec = base.clone();
+        if pair {
+            add(&mut spec, "2_07_a", 5);
+        }
+        waves(&mut spec, 6., 0.5, Some(num));
+        spec["spawns"][0]["interval"] = json!(0.15);
+        let row = run_at(
+            SEED,
+            &spec,
+            Some(&[
+                cast - 1,
+                cast,
+                cast + 1,
+                cast + 29,
+                cast + 30,
+                cast + 31,
+                cast + 180,
+                cast + 210,
+            ]),
+        )
+        .unwrap();
+        assert_eq!(row["receipt"]["ticks"], 2700);
+        assert_eq!(row["receipt"]["rng"], 3733537534_u32);
+        assert_eq!(
+            row["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"][0]["dmg"].as_f64(),
+            Some(damage)
+        );
+        rows.push(row);
+    }
+    base["players"][0]["units"][1]["chessId"] = json!("chess_char_2_12_a");
+    waves(&mut base, 5., 0.9, Some(4));
+    let w = &mut base["spawns"][1];
+    w["enemyKey"] = json!("enemy_1005_yokai");
+    w["preview"]["fly"] = json!(true);
+    w["time"] = json!(3);
+    let row = run_at(SEED, &base, Some(&[489, 490, 491, 519, 520, 521])).unwrap();
+    assert_eq!(row["receipt"]["ticks"], 583);
+    rows.push(row);
+    verify(&rows);
+}

@@ -42,6 +42,7 @@ mod indom;
 mod injury_runtime;
 mod items;
 mod layers;
+pub(crate) mod liesel;
 mod logos;
 mod map_medics;
 mod modifiers;
@@ -287,6 +288,11 @@ enum Rule {
         target: EntityId,
         damage: String,
         amount: f64,
+    },
+    LieselPulses {
+        hit: Vec<EntityId>,
+        amount: f64,
+        ticks: u64,
     },
     LieselBlast {
         minimum: f64,
@@ -1334,6 +1340,14 @@ impl Field {
 
     fn dispatch_timer(&mut self, timer: usize) -> Result<()> {
         let t = &self.timers[timer];
+        if let Rule::LieselPulses {
+            ref hit,
+            amount,
+            ticks,
+        } = t.rule
+        {
+            return self.liesel_pulse(timer, &hit.clone(), amount, ticks);
+        }
         if let Rule::Herbalist { multiplier } = t.rule {
             let i = self.lookup(t.owner.ok_or("missing herbalist")?)?;
             return self.herbalist_aura(i, multiplier);

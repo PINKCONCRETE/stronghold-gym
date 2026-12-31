@@ -117,6 +117,8 @@ impl Field {
                 }
                 Rule::GuardedHit { guard, effect } => match guard.as_str() {
                     "source" | "pack" | "pack_owner" => true,
+                    // Liesel boosts only attacks made by the registered caster.
+                    "liesel" => h.owner.is_some(),
                     "target" => h.owner != Some(t.id) || effect["name"] == "blocked_source",
                     _ => false,
                 },

@@ -71,6 +71,7 @@ impl Field {
                     | "skchr_bluep_1"
                     | "skchr_aosta_2"
                     | "skchr_kaitou_2"
+                    | super::liesel::SKILL
                     | super::bubble::SKILL
                     | super::tinman::SKILL
                     | "skchr_christ_2"
