@@ -61,6 +61,10 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], ch
     return {
       seat, lp, funds, slots: shop.slots, hand: p.hand.map(piece),
       gained: p.round.gainedChess, stage: match.stageId,
+      pending:p.pendingFunds, upgradePrice:shop.upgradePrice,
+      cost:p.command?.records?.[p.command.currentEffectId]?.currentCost,
+      discount:p.counters['command:discount'] ?? 0,
+      income:p.counters['band:mlynar'] ?? 0, incomeRound:p.counters['band:mlynar:r'] ?? 0,
       reward: shop.rewardOffer, freeRefreshes: shop.freeRefreshes, merges: p.stats.merges, purchases: p.stats.buys,
       promotions: p.round['command:promote'] ?? 0, rngShop: match.rngShop.state(),
       visible: {

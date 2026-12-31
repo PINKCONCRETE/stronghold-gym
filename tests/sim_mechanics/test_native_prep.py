@@ -308,6 +308,37 @@ def test_prep_through_a_full_round_with_reprise(seed: int) -> None:
 
 
 @requires_node
+@pytest.mark.parametrize(
+    ("seed", "band", "card"),
+    [
+        (97330, "sargon", "chess_char_1_02_a"),
+        (97334, "mlynar", "chess_char_1_04_a"),
+        (97346, "ursus", "chess_char_1_16_a"),
+    ],
+)
+def test_purchase_band_effects(seed: int, band: str, card: str) -> None:
+    if native.NativeMatchOpening.ruleset()[0] != "season01":
+        pytest.skip("Pinned opening cards apply to season01")
+    lineup = ("band_" + band, *BANDS[1:])
+    m = start(lineup, seed)
+    assert json.loads(m.prep_view(0))["shop"]["slots"][1]["id"] == card
+    actions = [dict(BUY, slot=1)]
+    case = dict(seed=seed, bands=lineup, actions=[[0, action] for action in actions])
+    ref = oracle(cases=[case])["cases"][0]
+    for action, expected in zip(actions, ref["after"], strict=True):
+        apply(m, 0, action)
+        check_view(m, expected)
+        state = json.loads(m.save_state())["prepLive"]["seats"][0]
+        cmd = state["command"]
+        assert state.get("pendingFunds", 0) == expected["pending"]
+        assert state["shop"]["upgradePrice"] == expected["upgradePrice"]
+        assert cmd["records"][cmd["currentEffectId"]]["currentCost"] == expected["cost"]
+        assert state["counters"].get("command:discount", 0) == expected["discount"]
+        assert state["counters"].get("band:mlynar", 0) == expected["income"]
+        assert state["counters"].get("band:mlynar:r", 0) == expected["incomeRound"]
+
+
+@requires_node
 def test_scheduled_grants_only_fire_on_their_round() -> None:
     if native.NativeMatchOpening.ruleset()[0] != "season01":
         pytest.skip("Preview is restricted to preparation")
