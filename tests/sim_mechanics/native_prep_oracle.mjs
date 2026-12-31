@@ -25,7 +25,7 @@ function battle(input) {
   return {ticks: b.tickCount, rng: b.rng.state(), result: b.result()}
 }
 
-function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], checkNextWire = false, checkPrepEnd = false}) {
+function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], checkNextWire = false, checkPrepEnd = false, viewsOnly = false}) {
   const scheduler = new VirtualScheduler()
   const modeId = 'mode_multi_abyss'
   const seats = bands.map((_, seat) => ({
@@ -60,7 +60,10 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], ch
     const visible = x => x && [x.uid, x.id, x.kind, x.items.map(i => [i.uid,i.id])]
     return {
       seat, lp, funds, slots: shop.slots, hand: p.hand.map(piece),
-      gained: p.round.gainedChess, stage: match.stageId,
+      gained: p.round.gainedChess, stage: match.stageId, incomeTotal:p.stats.fundsGained,
+      rngMeta:match.rngMeta.state(), layers:{...p.layers},
+      pieceRounds:Object.fromEntries([...p.board.values(),...p.hand].filter(x=>x?.meta?.round)
+        .map(x=>[x.uid, structuredClone(x.meta.round)])),
       pending:p.pendingFunds, upgradePrice:shop.upgradePrice,
       cost:p.command?.records?.[p.command.currentEffectId]?.currentCost,
       discount:p.counters['command:discount'] ?? 0,
@@ -101,6 +104,10 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], ch
     }
     result.roundTwo = roundTwo.map(([seat, action]) => {
       const pid = match.order[seat].playerId
+      if (viewsOnly) {
+        submit(pid, action)
+        return {...view(seat), stock:[...match.pool.entries].map(([id, entry]) => [id, entry.left])}
+      }
       if (action.t === 'g.move') {
         const prev = match.order[seat].privateView().board.find(x=>x.uid===action.uid)
         assert.equal(action.to.area,'board')

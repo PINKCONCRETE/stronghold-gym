@@ -90,6 +90,15 @@ def test_preparation_visibility_and_atomic_rejections() -> None:
     assert copy.save_state() == m.save_state()
 
 
+def second_prep(game: Any, actions: list[tuple[int, dict[str, Any]]]) -> None:
+    for seat, command in actions:
+        apply(game, seat, command)
+    game.resolve_normal_fields()
+    game.resolve_post_combat()
+    game.settle_round_one()
+    game.advance_prep_wire()
+
+
 def promotion_preparation() -> Any:
     game = start(seed=97337)
     if game.ruleset()[0] != "season01":
@@ -181,6 +190,161 @@ def test_reprise_reward_queue_matches_referee_all_picks() -> None:
             assert state["round"].get("command:promote", 0) == ref["promotions"]
             assert state["stats"]["buys"] == ref["purchases"]
             assert m.first_prep_wire() == base64.b64decode(ref["wire"])
+
+
+@requires_node
+@pytest.mark.parametrize(("seed", "col"), [(97371, 3), (97373, 4)])
+def test_skillful_does_not_block_the_first_refresh_without_an_award(seed: int, col: int) -> None:
+    # Both openings have Caster #09 and Sniper #17 to activate Skillful.
+    game = start(seed=seed)
+    actions: list[tuple[int, dict[str, Any]]] = [(0, BUY), (0, dict(BUY, slot=2))]
+    for uid in (1, 2):
+        to = {"area": "board", "row": 9 + uid, "col": col}
+        actions.append((0, dict(MOVE, uid=uid, to=to)))
+    actions.extend((seat, READY) for seat in range(4))
+    refresh = [(0, {"t": "g.refresh"})] * 2
+    payload = dict(seed=seed, bands=BANDS, actions=actions, nextPrep=True, roundTwo=refresh)
+    refs = oracle(cases=[payload, dict(payload, viewsOnly=True)])["cases"]
+    second_prep(game, actions)
+    snapshot = json.loads(game.ready_snapshot())["seats"][0]
+    assert snapshot["bonds"]["skillfulShip"]["active"]
+    assert snapshot["round"]["refreshes"] == 0
+    for i, ((seat, action), full, visible) in enumerate(
+        zip(refresh, refs[0]["roundTwo"], refs[1]["roundTwo"], strict=True), 1
+    ):
+        assert {k: v for k, v in full.items() if k != "wire"} == visible
+        apply(game, seat, action)
+        check_view(game, visible)
+        state = json.loads(game.purchase_state())
+        assert state["round"]["refreshes"] == i
+        assert state["stock"] == visible["stock"]
+        assert state["rng"]["shop"] == visible["rngShop"]
+        assert game.first_prep_wire() == base64.b64decode(full["wire"])
+
+
+@requires_node
+@pytest.mark.parametrize("round_no", [1, 2])
+def test_first_refresh_refunds_the_active_command_each_round(round_no: int) -> None:
+    bands = ("band_siracusa", *BANDS[1:])
+    game = start(bands)
+    refresh = [(0, {"t": "g.refresh"})] * 2
+    ready = [(seat, READY) for seat in range(4)]
+    earlier = ready if round_no == 2 else []
+    payload = dict(
+        seed=SEED,
+        bands=bands,
+        actions=ready if earlier else refresh,
+        nextPrep=bool(earlier),
+        roundTwo=refresh if earlier else [],
+        viewsOnly=True,
+    )
+    ref = oracle(cases=[payload])["cases"][0]
+    if earlier:
+        second_prep(game, earlier)
+    before = json.loads(game.save_state())["prepLive"]["seats"][0]
+    rows = ref["roundTwo" if earlier else "after"]
+    for i, ((seat, cmd), row) in enumerate(zip(refresh, rows, strict=True), 1):
+        apply(game, seat, cmd)
+        check_view(game, row)
+        state = json.loads(game.purchase_state())
+        assert state["rng"]["shop"] == row["rngShop"]
+        assert state["funds"] == before["funds"] - i + 1
+        assert state["round"]["spent"] == i
+        current = json.loads(game.save_state())["prepLive"]["seats"][0]
+        assert current["fundsGained"] == before["fundsGained"] + 1 == row["incomeTotal"]
+
+
+@requires_node
+@pytest.mark.parametrize("first", [0, 1])
+def test_reprise_can_draw_and_stack_the_actual_reward_cards(first: int) -> None:
+    # The first offer includes Greyy, the second includes Harold. One
+    # consumes the meta RNG for equipment, the other adds layers to both of his bonds.
+    earlier = [(0, dict(BUY, slot=i)) for i in (1, 2)]
+    earlier.extend((s, READY) for s in range(4))
+    actions = [(0, BUY), (0, {"t": "g.reward", "idx": first}), (0, {"t": "g.reward", "idx": 2})]
+    payload = dict(seed=97340, bands=BANDS, actions=earlier, nextPrep=True, roundTwo=actions)
+    ref = oracle(cases=[payload])["cases"][0]
+    game = start(seed=97340)
+    second_prep(game, earlier)
+    for (s, cmd), expected in zip(actions, ref["roundTwo"], strict=True):
+        apply(game, s, cmd)
+        check_view(game, expected)
+        state = json.loads(game.purchase_state())
+        assert state["rng"]["meta"] == expected["rngMeta"]
+        assert state["rng"]["shop"] == expected["rngShop"]
+        assert state["stock"] == expected["stock"]
+        assert game.first_prep_wire() == base64.b64decode(expected["wire"])
+    final = json.loads(game.purchase_state())
+    assert sum(p is not None for p in final["temp"]) == first
+    for key in ("victoriaShip", "kjeragShip"):
+        assert final["layers"][key] == expected["layers"][key] == 4
+
+
+@requires_node
+def test_manual_refresh_counts_follow_a_reward_piece_between_hand_and_board() -> None:
+    # The two rewards arrive after three rolls. The new owner's first roll
+    # counts even on the bench. A move does not reset this record.
+    seed = 97393
+    game = start(seed=seed)
+    earlier = [(0, dict(BUY, slot=i)) for i in (1, 2)]
+    earlier.extend((s, READY) for s in range(4))
+    actions: list[tuple[int, dict[str, Any]]] = [(0, {"t": "g.refresh"})] * 3
+    actions.extend(
+        [
+            (0, dict(BUY, slot=1)),
+            (0, {"t": "g.reward", "idx": 0}),
+            (0, {"t": "g.reward", "idx": 1}),
+            (0, {"t": "g.sell", "uid": 4}),
+            (0, {"t": "g.sell", "uid": 6}),
+            (0, {"t": "g.refresh"}),
+            (0, dict(MOVE, uid=5, to={"area": "board", "row": 10, "col": 3})),
+            (0, {"t": "g.refresh"}),
+        ]
+    )
+    ref = oracle(
+        cases=[dict(seed=seed, bands=BANDS, actions=earlier, nextPrep=True, roundTwo=actions)]
+    )["cases"][0]
+    second_prep(game, earlier)
+    for j, ((seat, cmd), view) in enumerate(zip(actions, ref["roundTwo"], strict=True)):
+        apply(game, seat, cmd)
+        check_view(game, view)
+        assert game.first_prep_wire() == base64.b64decode(view["wire"])
+        live = json.loads(game.save_state())["prepLive"]["seats"][seat]
+        assert live["layers"] == view["layers"]
+        seen = {
+            str(p["uid"]): p["meta"]["round"]
+            for p in live["board"] + live["hand"]
+            if p and p.get("meta", {}).get("round")
+        }
+        assert seen == view["pieceRounds"]
+        if j == 8:
+            game = native.NativeMatchOpening.from_snapshot(game.save_state())
+    key = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes"
+    assert seen["5"] == {"r": 2, "n": {key: 2}}
+
+
+@requires_node
+@pytest.mark.parametrize("seed", [97393, 97522])
+def test_level_based_layers_use_current_shop_when_accepting_a_reward(seed: int) -> None:
+    game = start(seed=seed)
+    earlier = [(0, dict(BUY, slot=i)) for i in (1, 2)]
+    earlier.extend((s, READY) for s in range(4))
+    actions: list[tuple[int, dict[str, Any]]] = [(0, {"t": "g.refresh"})] * 3
+    actions.extend([(0, dict(BUY, slot=1)), (0, {"t": "g.reward", "idx": 2})])
+    ref = oracle(
+        cases=[dict(seed=seed, bands=BANDS, actions=earlier, nextPrep=True, roundTwo=actions)]
+    )["cases"][0]
+    second_prep(game, earlier)
+    for (seat, cmd), view in zip(actions, ref["roundTwo"], strict=True):
+        before = json.loads(game.purchase_state())
+        apply(game, seat, cmd)
+        check_view(game, view)
+        assert game.first_prep_wire() == base64.b64decode(view["wire"])
+        if cmd["t"] == "g.reward":
+            state = json.loads(game.purchase_state())
+            assert state["layers"]["yanShip"] == view["layers"]["yanShip"]
+            delta = state["layers"]["yanShip"] - before["layers"].get("yanShip", 0)
+            assert delta == before["shop"]["level"]
 
 
 def test_starting_gifts_keep_pool_copies_and_uids_separate() -> None:

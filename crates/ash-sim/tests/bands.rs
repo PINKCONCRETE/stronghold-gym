@@ -82,6 +82,27 @@ fn bonuses(row: &Value, tick: u64, unit: usize) -> &Value {
 }
 
 #[test]
+fn regulation_weakness_retypes_melee_damage_too() {
+    let seed = 200352;
+    let cases = tapes(991337);
+    let case = cases.iter().find(|c| c.seed == seed).unwrap();
+    let mut spec = prepared(case).unwrap().normal_fields().unwrap()[0].take();
+    for unit in spec["players"][0]["units"].as_array_mut().unwrap() {
+        unit.as_object_mut().unwrap().remove("garrisonTags");
+        unit["skillIndex"] = Value::Null;
+    }
+    spec["players"][0]["units"][1]["chessId"] = json!("chess_char_1_03_a");
+    let control = run(seed, &spec, true).unwrap();
+    spec["players"][0]["bandId"] = json!("band_weakness");
+    spec["players"][0]["commandEffectId"] = json!("aceffect_band_12");
+    let changed = run(seed, &spec, true).unwrap();
+    assert_eq!(control["receipt"]["ticks"], 1614);
+    assert_eq!(changed["receipt"]["ticks"], 1535);
+    assert_eq!(changed["receipt"]["rng"], 1142253657);
+    verify(&[control, changed]);
+}
+
+#[test]
 fn opening_commands_bind_to_the_owner_and_count_active_bonds() {
     let cases = tapes(991337);
     let mut rows = Vec::new();

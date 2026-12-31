@@ -189,7 +189,7 @@ impl MatchOpening {
     }
 }
 
-fn gain_funds(player: &mut Value, gain: i64) {
+pub(super) fn gain_funds(player: &mut Value, gain: i64) {
     increment(player, "funds", gain);
     increment(player, "fundsGained", gain);
     if player["stats"].is_object() {
