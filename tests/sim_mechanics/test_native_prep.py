@@ -281,6 +281,47 @@ def test_reprise_can_draw_and_stack_the_actual_reward_cards(first: int) -> None:
 
 
 @requires_node
+def test_manual_refresh_counts_follow_a_reward_piece_between_hand_and_board() -> None:
+    # The two rewards arrive after three rolls. The new owner's first roll
+    # counts even on the bench. A move does not reset this record.
+    seed = 97393
+    game = start(seed=seed)
+    earlier = [(0, dict(BUY, slot=i)) for i in (1, 2)]
+    earlier.extend((s, READY) for s in range(4))
+    actions: list[tuple[int, dict[str, Any]]] = [(0, {"t": "g.refresh"})] * 3
+    actions.extend([
+        (0, dict(BUY, slot=1)),
+        (0, {"t": "g.reward", "idx": 0}),
+        (0, {"t": "g.reward", "idx": 1}),
+        (0, {"t": "g.sell", "uid": 4}),
+        (0, {"t": "g.sell", "uid": 6}),
+        (0, {"t": "g.refresh"}),
+        (0, dict(MOVE, uid=5, to={"area": "board", "row": 10, "col": 3})),
+        (0, {"t": "g.refresh"}),
+    ])
+    ref = oracle(
+        cases=[dict(seed=seed, bands=BANDS, actions=earlier, nextPrep=True, roundTwo=actions)]
+    )["cases"][0]
+    second_prep(game, earlier)
+    for j, ((seat, cmd), view) in enumerate(zip(actions, ref["roundTwo"], strict=True)):
+        apply(game, seat, cmd)
+        check_view(game, view)
+        assert game.first_prep_wire() == base64.b64decode(view["wire"])
+        live = json.loads(game.save_state())["prepLive"]["seats"][seat]
+        assert live["layers"] == view["layers"]
+        seen = {
+            str(p["uid"]): p["meta"]["round"]
+            for p in live["board"] + live["hand"]
+            if p and p.get("meta", {}).get("round")
+        }
+        assert seen == view["pieceRounds"]
+        if j == 8:
+            game = native.NativeMatchOpening.from_snapshot(game.save_state())
+    key = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes"
+    assert seen["5"] == {"r": 2, "n": {key: 2}}
+
+
+@requires_node
 @pytest.mark.parametrize("seed", [97393, 97522])
 def test_level_based_layers_use_current_shop_when_accepting_a_reward(seed: int) -> None:
     game = start(seed=seed)

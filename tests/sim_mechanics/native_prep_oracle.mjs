@@ -62,6 +62,8 @@ function opening({seed, bands, actions = [], nextPrep = false, roundTwo = [], ch
       seat, lp, funds, slots: shop.slots, hand: p.hand.map(piece),
       gained: p.round.gainedChess, stage: match.stageId, incomeTotal:p.stats.fundsGained,
       rngMeta:match.rngMeta.state(), layers:{...p.layers},
+      pieceRounds:Object.fromEntries([...p.board.values(),...p.hand].filter(x=>x?.meta?.round)
+        .map(x=>[x.uid, structuredClone(x.meta.round)])),
       pending:p.pendingFunds, upgradePrice:shop.upgradePrice,
       cost:p.command?.records?.[p.command.currentEffectId]?.currentCost,
       discount:p.counters['command:discount'] ?? 0,

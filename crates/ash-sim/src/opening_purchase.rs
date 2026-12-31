@@ -15,6 +15,54 @@ pub(super) fn refresh_income_round(p: &Value, round: i64) -> bool {
 fn eligible_refresh(p: &Value, round: i64, count: i64) -> bool {
     refresh_income_round(p, round) && count <= num(p, "refresh_count")
 }
+// A sale, reward or promotion creates a different piece. Only the pieces
+// present when a manual refresh starts count it. Moving one preserves its
+// counter. The rest of the supported refresh path never changes ownership.
+fn witnessed_refresh(ps: &mut Value, uid: i64, round: i64) -> Result<i64, String> {
+    const KEY: &str = "garrison:SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT:refreshes";
+    for area in ["board", "hand"] {
+        if let Some(piece) = ps[area]
+            .as_array_mut()
+            .and_then(|slots| slots.iter_mut().find(|p| p["uid"].as_i64() == Some(uid)))
+        {
+            let cursor = &mut piece["meta"]["round"];
+            if cursor["r"] != round {
+                *cursor = json!({"r":round,"n":{}});
+            }
+            increment(&mut cursor["n"], KEY, 1);
+            return Ok(num(&cursor["n"], KEY));
+        }
+    }
+    Err("refresh owner disappeared".into())
+}
+
+fn refresh_piece_layers(
+    ps: &mut Value,
+    book: &OpeningBook,
+    uid: i64,
+    effect: &Value,
+    round: i64,
+) -> Result<(), String> {
+    let bb = &effect["bb"];
+    if witnessed_refresh(ps, uid, round)? != bb["refresh_cnt"].as_i64().unwrap_or(1) {
+        return Ok(());
+    }
+    for id in effect["str"]["bond"]
+        .as_str()
+        .ok_or("invalid refresh bonds")?
+        .split(',')
+    {
+        combat::add_layers(
+            ps,
+            book,
+            id.trim(),
+            num(bb, "layer"),
+            effect["requireActive"] == true,
+        )?;
+    }
+    Ok(())
+}
+
 fn grant_uniform_item(
     choices: &Value,
     seat: usize,
@@ -177,20 +225,27 @@ impl MatchOpening {
         {
             return Err("manual refresh bond callback".into());
         }
+        let mut witnesses = Vec::new();
         for (deployed, piece) in event_owners(&ps) {
             let card = &rules.card_stats[piece["id"].as_str().ok_or("missing chess ID")?];
-            if card["garrisons"]
+            if card["traitEvents"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|g| g["event"] == "onRefresh" && event_applies(g, deployed))
-                || card["traitEvents"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|e| e == "refresh" || e == "spend")
+                .any(|e| e == "refresh" || e == "spend")
             {
                 return Err(format!("manual refresh callback for {}", piece["id"]));
+            }
+            for g in card["garrisons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|g| g["event"] == "onRefresh" && event_applies(g, deployed))
+            {
+                if g["key"] != "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT" {
+                    return Err(format!("manual refresh callback for {}", piece["id"]));
+                }
+                witnesses.push((piece["uid"].as_i64().ok_or("invalid refresh owner")?, g));
             }
         }
         let mode = &self.config.round_one;
@@ -223,6 +278,9 @@ impl MatchOpening {
         ps["shop"]["slots"] = row["slots"].clone();
         ps["shop"]["layout"] = row["layout"].clone();
         increment(&mut ps["shop"], "refreshSeq", 1);
+        for (uid, g) in witnesses {
+            refresh_piece_layers(&mut ps, book, uid, g, i64::from(live.round))?;
+        }
         // commandPassive.onRefresh sees the incremented counter on both free
         // and paid rolls. The refund cannot finance a roll retroactively.
         for (key, p) in &rules.effects(&ps).buffs {
@@ -647,6 +705,29 @@ impl MatchOpening {
 #[cfg(test)]
 mod band_purchase_tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_refresh_seen_by_each_copy_awards_active_bonds() {
+        let book = OpeningBook::pinned().unwrap();
+        let effect = &book.rules.round_rules.card_stats["chess_char_2_07_a"]["garrisons"][0];
+        assert_eq!(effect["key"], "SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT");
+        let mut ps = json!({"board":[null], "hand":[{"uid":4,"meta":{}},{"uid":5,"meta":{}}],
+          "layers":{}, "bonds":{"lethaniaShip":{"active":true}, "siracusaShip":{"active":false}}});
+        refresh_piece_layers(&mut ps, book, 4, effect, 2).unwrap();
+        assert_eq!(ps["layers"]["lethaniaShip"], 3);
+        assert!(ps["layers"]["siracusaShip"].is_null());
+        ps["board"][0] = ps["hand"][0].take();
+        ps["bonds"]["siracusaShip"]["active"] = json!(true);
+        refresh_piece_layers(&mut ps, book, 4, effect, 2).unwrap();
+        assert_eq!(ps["layers"]["lethaniaShip"], 3);
+        assert!(ps["layers"]["siracusaShip"].is_null());
+        refresh_piece_layers(&mut ps, book, 5, effect, 2).unwrap();
+        assert_eq!(ps["layers"]["lethaniaShip"], 6);
+        assert_eq!(ps["layers"]["siracusaShip"], 3);
+        refresh_piece_layers(&mut ps, book, 4, effect, 3).unwrap();
+        assert_eq!(ps["layers"]["lethaniaShip"], 9);
+        assert_eq!(ps["layers"]["siracusaShip"], 6);
+    }
 
     #[test]
     fn income_is_deferred_capped_and_reset_per_round() {
