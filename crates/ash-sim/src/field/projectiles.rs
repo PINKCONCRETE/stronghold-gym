@@ -121,6 +121,15 @@ impl Field {
         center: [f64; 2],
         radius: f64,
     ) -> Result<Vec<usize>> {
+        self.foes_in_radius(center, radius, true)
+    }
+
+    pub(super) fn foes_in_radius(
+        &mut self,
+        center: [f64; 2],
+        radius: f64,
+        center_only: bool,
+    ) -> Result<Vec<usize>> {
         let r2 = radius * radius + 1e-9;
         // foesInRadius snapshots living/visible enemies and evaluates their stats before the first hit.
         let mut victims = Vec::new();
@@ -129,7 +138,17 @@ impl Field {
             let u = &mut self.units[j];
             let dx = u.position[0] - center[0];
             let dy = u.position[1] - center[1];
-            if !u.alive || u.hidden || dx * dx + dy * dy > r2 {
+            if !u.alive || u.hidden {
+                continue;
+            }
+            if u.has_body_rect && !center_only {
+                if super::selection::BodyRect::from_unit(u, &self.spawn_config.defs)?
+                    .distance(center)
+                    > radius + super::EPS
+                {
+                    continue;
+                }
+            } else if dx * dx + dy * dy > r2 {
                 continue;
             }
             u.read_stats()?;
@@ -188,13 +207,17 @@ impl Field {
         // Validate frozen impact data even for a projectile imported mid-flight.
         let lord = prof["dmgMul"]["$callback"] == LORD_DAMAGE;
         let lappland = skill && prof["dmgMul"]["$callback"] == super::tier_one::LAPPLAND_DAMAGE;
-        let fastshot = prof["dmgMul"]["$callback"] == super::tier_one::FASTSHOT
+        let swallow = prof["dmgMul"]["$callback"] == super::tier_one::SWALLOW_CRIT
+            && self.has_operator_captures(i);
+        let fastshot = (prof["dmgMul"]["$callback"] == super::tier_one::FASTSHOT || swallow)
             && prof["flyScale"].as_f64() == Some(1.);
         let frostleaf = prof["skillOnHit"]["$callback"] == super::tier_one::FROSTLEAF_HIT;
         let hits = prof["hits"].as_u64().unwrap_or(0);
         let indigo =
             prof.as_object().is_some_and(super::indigo::profile) && self.has_operator_captures(i);
         let pack = prof["dmgMul"]["$callback"] == super::reinforcements::PACK_DAMAGE;
+        let bombarder = prof.as_object().is_some_and(super::bombarder::profile)
+            && self.has_operator_captures(i);
         let hunter = prof["dmgMul"]["$callback"]
             == "c550438fbac32246e66740e29c0a81ee42cb86731242e2039a183ce9c959b85c"
             && prof["afterAttack"]["$callback"]
@@ -210,6 +233,7 @@ impl Field {
             || prof.as_object().is_none_or(|o| {
                 o.keys().any(|k| {
                     if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
+                        || (bombarder && super::bombarder::profile_key(k))
                         || (indigo && super::indigo::profile_key(k))
                         || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
                         || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
@@ -278,6 +302,16 @@ impl Field {
                 center = self.units[j].position;
             }
             self.projectile_splash(i, target, center, prof, raw)?;
+            if bombarder {
+                self.schedule_after(
+                    None,
+                    0.3,
+                    super::Rule::Aftershock {
+                        source: self.units[i].id,
+                        center,
+                    },
+                )?;
+            }
             if self.units[i].skill_active
                 && self.units[i]
                     .skill
@@ -292,11 +326,11 @@ impl Field {
             // Arrivals are collected before any of them deal damage. If an
             // earlier shot killed this target in the same tick, resolveHit
             // sees null. No body or attached funnel attack runs in that case.
-            if !prof["chain"].is_null()
-                || (self.units[i].skill_active
-                    && self.units[i].skill.as_ref().is_some_and(|s| {
-                        !s["onHit"].is_null() && s["onHit"] != super::tier_one::QUERCUS_HIT
-                    }))
+            // A chain also needs a live main target before the first jump.
+            if self.units[i].skill_active
+                && self.units[i].skill.as_ref().is_some_and(|s| {
+                    !s["onHit"].is_null() && s["onHit"] != super::tier_one::QUERCUS_HIT
+                })
             {
                 return Err("impact on lost target with callback".into());
             }
@@ -358,6 +392,9 @@ impl Field {
                 self.lord_damage_scale(i, j)?
             } else if pack {
                 self.pack_damage_scale(i, j)
+            } else if swallow {
+                // Roll once at impact. Both hits of S2 share the multiplier.
+                self.swallow_scale(i)?
             } else {
                 1.0
             };

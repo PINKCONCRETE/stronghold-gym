@@ -299,6 +299,7 @@ impl Roster {
             "melee":profile["melee"]==true,"damage":profile["dmgType"],"anim":null,"attackMoves":false,"canTarget":null,
             "blockFree":false,"speedFloor":0,"fearMove":false,"origin":[col,row]});
         let trait_state = match definition["builder"].as_str() {
+            Some("chess_char_3_11_a") => json!({"ammo":profile["ammoMax"],"reloadAcc":0}),
             Some("chess_char_1_17_a") => json!({"stored":0}),
             Some("chess_char_3_20_a") => self.funnel(id, spec, true),
             Some("char_328_cammou") => self.funnel(id, spec, false),

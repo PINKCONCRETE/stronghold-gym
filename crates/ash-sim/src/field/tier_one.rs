@@ -39,6 +39,8 @@ pub(super) const FROSTLEAF_HIT: &str =
     "1eeedf5cd6ae2dd0051ceff87952baec1a1263b48a4b4f8ce087c596cec9fb55";
 pub(super) const FASTSHOT: &str =
     "a4c74f7f882895c39c654bf27f7591d4856fac877225820e70d729b322a5406f";
+pub(super) const SWALLOW_CRIT: &str =
+    "dfa58bdb6c593edbd826d61df1ae0604d1722e334f410c20e05aed765d6e9b39";
 
 #[derive(Default, Debug)]
 pub(super) struct Runtime {
@@ -59,6 +61,12 @@ impl Field {
                     | "skchr_pithst_1"
                     | "skchr_acrbot_1"
                     | "skchr_chnut_1"
+                    | "skchr_podego_2"
+                    | "skchr_christ_2"
+                    | "skchr_glassb_2"
+                    | "skchr_halo_1"
+                    | "skchr_papyrs_1"
+                    | "skchr_greyy2_2"
                     | "skchr_frncat_1"
                     | "skchr_frostl_2"
                     | "skchr_swllow_2"
@@ -94,6 +102,75 @@ impl Field {
             .get(&u.id)
             .copied()
             .ok_or_else(|| format!("missing native skill captures for {}", u.def_id))
+    }
+
+    pub(super) fn halo_growth(
+        &mut self,
+        i: usize,
+        interval: f64,
+        step: f64,
+        max: u64,
+    ) -> Result<()> {
+        if !self.units[i].active() {
+            return Ok(());
+        }
+        let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
+        let mut elapsed = memory["haloT"].as_f64().unwrap_or(0.) + self.dt;
+        let mut n = memory["haloN"].as_u64().unwrap_or(0);
+        for _ in 0..4 {
+            if elapsed + super::EPS < interval || n >= max {
+                break;
+            }
+            elapsed -= interval;
+            n += 1;
+            self.indefinite_buff(i, "halo:stack", json!({"aspd":step*n as f64}), false)?;
+            let buff = self.units[i]
+                .buffs
+                .iter_mut()
+                .find(|b| b.key == "halo:stack")
+                .unwrap();
+            buff.details.as_mut().ok_or("missing Halo stack metadata")?["tags"] = json!(["talent"]);
+        }
+        let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
+        memory["haloT"] = json!(elapsed);
+        memory["haloN"] = json!(n);
+        Ok(())
+    }
+
+    pub(super) fn swallow_ground(&mut self, i: usize, aspd: f64) -> Result<()> {
+        let key = "swllow:ground";
+        let has = self.units[i].buffs.iter().any(|b| b.key == key);
+        let want = if self.units[i].active() {
+            let keys = self.units[i].range.clone();
+            !self
+                .range_candidates(&keys, &json!({"canHitFly":false}))?
+                .is_empty()
+        } else {
+            false
+        };
+        if want && !has {
+            self.indefinite_buff(i, key, json!({"aspd":aspd}), false)?;
+            let b = self.units[i]
+                .buffs
+                .iter_mut()
+                .find(|b| b.key == key)
+                .unwrap();
+            b.details.as_mut().ok_or("missing ground speed buff")?["tags"] = json!(["talent"]);
+        } else if !want && has {
+            self.remove_layer_buff(i, key)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn swallow_scale(&mut self, i: usize) -> Result<f64> {
+        let t = &self.operator_captures(i)?["talent"];
+        let prob = t["prob"]
+            .as_f64()
+            .ok_or("missing Swallow critical chance")?;
+        let scale = t["atk_scale"]
+            .as_f64()
+            .ok_or("missing Swallow critical scale")?;
+        Ok(if self.draw() < prob { scale } else { 1. })
     }
 
     pub(super) fn meteorite_scale(&mut self, i: usize) -> Result<f64> {

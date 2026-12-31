@@ -148,7 +148,32 @@ impl FieldCatalog {
                     );
                 }
                 USE_SKILL => {
-                    let grants = list.iter().map(|r|json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]})).collect::<Vec<_>>();
+                    let mut grants = Vec::with_capacity(list.len());
+                    for r in list {
+                        let strings = &r["strings"];
+                        let mut grant =
+                            json!({"id":r["id"],"gid":r["gid"],"bb":r["bb"],"strings":strings});
+                        if strings["garrison_type"] == "garrison_trigger_buff" {
+                            let child = strings["garrison_trigger_buff_garrison_key"]
+                                .as_str()
+                                .and_then(|k| self.garrisons.get(k))
+                                .ok_or("missing skill garrison payload")?;
+                            let record = &child["record"];
+                            if record["effectKey"] != SP
+                                || child["mode"] != "grid"
+                                || child["excludeSelf"] != true
+                                || !record["bbStr"]["bond_id"].is_null()
+                                || !strings["conditionkey"].is_null()
+                            {
+                                return Err(format!(
+                                    "unsupported skill garrison payload {}",
+                                    r["gid"]
+                                ));
+                            }
+                            grant["spRange"] = json!({"grid":child["grid"],"extraKeys":[], "sp":record["bb"]["sp"]});
+                        }
+                        grants.push(grant);
+                    }
                     global(
                         hooks,
                         "skillStart",

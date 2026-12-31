@@ -1,4 +1,4 @@
-use super::{Field, Result, Rule, js_round, strike::CombatGuard};
+use super::{Field, Result, Rule, Unit, js_round, strike::CombatGuard};
 use serde_json::{Value, json};
 
 // detmath.powi uses split products so all chain lengths round identically to the frozen engine.
@@ -78,6 +78,16 @@ impl HealPlan {
     }
 }
 
+impl Unit {
+    fn blocks_ally_healing(&self) -> bool {
+        self.flag("noHeal")
+            || self
+                .extras
+                .as_ref()
+                .is_some_and(|e| e["combat"]["noHeal"] == true)
+    }
+}
+
 impl Field {
     pub(super) fn healing_attack(
         &mut self,
@@ -106,8 +116,9 @@ impl Field {
                     .as_f64()
                     .is_some_and(|t| self.time < t - super::EPS));
         let trigger_allies = may_cast && sk["triggerAllies"] == true;
+        let charged_chain = clock.pending && chain && sk["id"] == "skchr_papyrs_1";
         if conditional
-            || clock.pending
+            || (clock.pending && !charged_chain)
             || clock.conditional_heal
             || u.custom_heal_through
             || (u.skill_active && !sk["onAttack"].is_null())
@@ -159,9 +170,7 @@ impl Field {
             }
             let a = &mut self.units[j];
             a.read_stats()?;
-            if i != j
-                && (a.flag("noHeal") || a.extras.as_ref().unwrap()["combat"]["noHeal"] == true)
-            {
+            if i != j && a.blocks_ally_healing() {
                 continue;
             }
             let max = a.cached_max.ok_or("missing max HP")?;
@@ -264,10 +273,7 @@ impl Field {
                     }
                     if k != i {
                         u.read_stats()?;
-                        if u.flag("isolated")
-                            || u.flag("noHeal")
-                            || u.extras.as_ref().unwrap()["combat"]["noHeal"] == true
-                        {
+                        if u.flag("isolated") || u.blocks_ally_healing() {
                             continue;
                         }
                     }
@@ -309,6 +315,13 @@ impl Field {
             self.heal_element(j, atk * ratio * (bonus - 1.0))?;
         }
         self.strike_hooks("attack", i, j)?;
+        // All bounces, including their shields, share the pending cast.
+        if charged_chain {
+            let mut sk = self.units[i].skill.take().ok_or("missing charged heal")?;
+            self.end_skill_window(i, &mut sk, false, observe)?;
+            self.units[i].skill = Some(sk);
+            self.units[i].read_stats()?;
+        }
         self.units[i].attack_cd = self.units[i].interval();
         Ok(())
     }
@@ -323,7 +336,21 @@ impl Field {
         amount: f64,
         silent: bool,
     ) -> Result<()> {
-        let target = self.units[j].id;
+        // Direct skills bypass normal patient selection. A valid target
+        // can receive elemental recovery while rejecting an ally's HP heal.
+        let patient = &self.units[j];
+        if !patient.active() || patient.removed {
+            return Ok(());
+        }
+        if i != j {
+            if self.units[i].custom_heal_through {
+                return Err("unmapped healThrough on direct healing".into());
+            }
+            if patient.blocks_ally_healing() {
+                return Ok(());
+            }
+        }
+        let target = patient.id;
         if !self.units[j].flag("healFree") && !self.units[j].boss_pool {
             let mut amt = amount
                 * self.units[i].mul("healingDealtMul")?

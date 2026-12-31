@@ -10,6 +10,7 @@ mod airflow;
 mod attraction;
 mod bands;
 mod bombard;
+mod bombarder;
 pub mod boss_group;
 mod boss_settlement;
 mod bosses;
@@ -45,6 +46,8 @@ mod modifiers;
 mod movement;
 mod obstacles;
 mod pipe;
+mod podego;
+mod primcaster;
 mod prisoners;
 mod projectile_slow;
 mod projectiles;
@@ -153,6 +156,10 @@ enum Rule {
         normal: f64,
         elite: f64,
     },
+    AcrbotImmunity {
+        statuses: Vec<String>,
+    },
+    AcrbotRage,
     AcrbotExplosion {
         scale: f64,
         radius: f64,
@@ -162,7 +169,28 @@ enum Rule {
     BlockingElementScale {
         scale: f64,
     },
+    HaroldGuard {
+        cut: f64,
+    },
     SandAuraPulse(sand::SandPulse),
+    SporePulse(podego::Spores),
+    Aftershock {
+        source: EntityId,
+        center: [f64; 2],
+    },
+    LightningBall(bombarder::Ball),
+    SpiritPulse(primcaster::Spirit),
+    PalsyFeast {
+        scale: f64,
+    },
+    HaloGrowth {
+        interval: f64,
+        step: f64,
+        max: u64,
+    },
+    SwallowGround {
+        aspd: f64,
+    },
     BlockingProtect {
         resistance: f64,
     },
@@ -1335,6 +1363,22 @@ impl Field {
         }
         if let Rule::SandAuraPulse(ref pulse) = t.rule {
             return self.sand_aura_pulse(pulse.clone());
+        }
+        if let Rule::SporePulse(cloud) = t.rule {
+            return self.spore_pulse(timer, cloud);
+        }
+        if let Rule::Aftershock { source, center } = t.rule {
+            return self.aftershock(source, center);
+        }
+        if let Rule::LightningBall(ball) = t.rule {
+            return self.ball_timer(timer, ball);
+        }
+        if let Rule::SpiritPulse(spirit) = t.rule {
+            return self.spirit_pulse(timer, spirit);
+        }
+        if let Rule::SwallowGround { aspd } = t.rule {
+            let i = self.lookup(t.owner.ok_or("missing ground speed owner")?)?;
+            return self.swallow_ground(i, aspd);
         }
         if let Rule::BlockingProtect { resistance } = t.rule {
             let i = self.lookup(t.owner.ok_or("missing blocking protection owner")?)?;

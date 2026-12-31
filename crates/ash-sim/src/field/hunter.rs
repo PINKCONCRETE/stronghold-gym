@@ -1,8 +1,9 @@
 //! Snowhunt S2 and its skill-start cloudbeast strike.
-use super::{Field, Result, Rule, js_round};
+use super::{Field, Result, SkillState, js_round};
 use serde_json::{Value, json};
 pub(super) const START: &str = "c94d016276111751b25400bfc26bd0afde8d6abc82fc8902ce6f74d153711362";
 pub(super) const IMPACT: &str = "2551de0ebc7204b2adc9d397c8c50235ac78a69e3afec8c9ff7ce5e58fe3bbd8";
+pub(super) const BEAST: &str = "6c2266b41a1a1f937a1c6fd53e0b05f5e87c3e9e4ba327c991885c7dad2526ee";
 
 impl Field {
     pub(super) fn hunter_impact(&mut self, i: usize, j: usize) -> Result<()> {
@@ -52,7 +53,6 @@ impl Field {
         {
             return Err("unsupported hunter charge activation".into());
         }
-        let params = rules["params"].clone();
         let charges = sk["charges"].as_f64().ok_or("missing charges")?;
         if charges < 1.0 {
             return Err("hunter activated before ready".into());
@@ -96,56 +96,7 @@ impl Field {
             p["impact"] = Value::Null;
             self.event(json!(["fx","volley",js_round(x*100.0)/100.0,js_round(y*100.0)/100.0,{"id":id,"target":t,"skill":"snhunt_2"}]));
         }
-        for hook in self.hooks.get("skillStart").cloned().unwrap_or_default() {
-            if hook.once {
-                return Err("one-shot skillStart".into());
-            }
-            match hook.rule {
-                Rule::Librator { .. } => {
-                    if hook.owner == Some(id) {
-                        self.librator_stance(i, None)?;
-                    }
-                }
-                Rule::DeployBond(ref rule @ super::deploy_bonds::DeployBond::KazWindow { .. }) => {
-                    self.deploy_bond(i, hook.owner, false, rule)?
-                }
-                Rule::AmmoTalent { .. } => {}
-                Rule::Unknown { symbol }
-                    if symbol
-                        == "e6a7433decc03f9979fba28ae432c85cac75c54e34bfd0a00863d0bd0f49ea60"
-                        && sk["kind"] != "ammo" => {}
-                Rule::Unknown { symbol }
-                    if symbol
-                        == "6c2266b41a1a1f937a1c6fd53e0b05f5e87c3e9e4ba327c991885c7dad2526ee" =>
-                {
-                    if hook.owner != Some(id) {
-                        continue;
-                    }
-                    if let Some(t) = target {
-                        let j = self.lookup(t)?;
-                        let raw = self.units[i].attack()?
-                            * params["talent"]["atk"]
-                                .as_f64()
-                                .ok_or("missing cloudbeast damage")?;
-                        self.direct_hit_observed(i, j, "phys", raw, false, observe)?;
-                        if self.units[j].alive {
-                            self.enemy_status(
-                                Some(i),
-                                j,
-                                "cold",
-                                params["talent"]["cold"]
-                                    .as_f64()
-                                    .ok_or("missing cloudbeast cold")?,
-                                false,
-                            )?;
-                        }
-                        let [tx, ty] = self.units[j].position;
-                        self.event(json!(["fx","strike",js_round(tx*100.0)/100.0,js_round(ty*100.0)/100.0,{"id":t,"src":id,"talent":"snhunt_beast"}]));
-                    }
-                }
-                other => return Err(format!("unmapped hunter skillStart {other:?}")),
-            }
-        }
+        self.dispatch_skill_start(i, &mut sk, observe)?;
         self.end_duration(i, &mut sk, observe)?;
         if !before_attack && self.units[i].alive {
             self.units[i].read_stats()?;
@@ -157,6 +108,46 @@ impl Field {
         self.units[i].skill = Some(sk);
         Ok(())
     }
+    pub(super) fn hunter_beast(
+        &mut self,
+        i: usize,
+        sk: &SkillState,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
+        if sk["startRules"]["onStart"] != START {
+            return Err("unmapped hunter skill start".into());
+        }
+        let id = self.units[i].id;
+        let target = &self.units[i].extras.as_ref().unwrap()["memory"]["snTarget"];
+        if target.is_null() {
+            return Ok(());
+        }
+        let t = target["$entity"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or("missing hunter target")?;
+        let j = self.lookup(t)?;
+        if !self.units[j].alive {
+            return Ok(());
+        }
+        let talent = &sk["startRules"]["params"]["talent"];
+        let raw =
+            self.units[i].attack()? * talent["atk"].as_f64().ok_or("missing cloudbeast damage")?;
+        self.direct_hit_observed(i, j, "phys", raw, false, observe)?;
+        if self.units[j].alive {
+            self.enemy_status(
+                Some(i),
+                j,
+                "cold",
+                talent["cold"].as_f64().ok_or("missing cloudbeast cold")?,
+                false,
+            )?;
+        }
+        let [tx, ty] = self.units[j].position;
+        self.event(json!(["fx","strike",js_round(tx*100.0)/100.0,js_round(ty*100.0)/100.0,{"id":t,"src":id,"talent":"snhunt_beast"}]));
+        Ok(())
+    }
+
     pub(super) fn swift_skill_end(&mut self, i: usize) -> Result<()> {
         let u = &self.units[i];
         if !u.alive || u.kind != "op" || u.skill.is_none() {

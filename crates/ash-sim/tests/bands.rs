@@ -175,6 +175,9 @@ fn inactive_replacements_and_bounded_counters_are_match_only() {
         ),
         ("kjerag", 81, "discount", 1, "", "", ""),
         ("mlynar", 20, "income", 3, "", "", ""),
+        ("equipment", 78, "equipment-merge", 1, "", "", ""),
+        ("rich", 53, "spend", 60, "", "", ""),
+        ("substitute", 98, "exchange", 1, "", "", ""),
         ("ursus", 71, "", 0, "", "", ""),
         ("kjerag2", 104, "", 0, "kjerag", "kjerag_2", "kjeragShip"),
         (
@@ -220,6 +223,56 @@ fn inactive_replacements_and_bounded_counters_are_match_only() {
                 "unmapped player option bandProgress"
             );
             spec["players"][0]["commandEffectId"] = json!("aceffect_band_7");
+            assert_eq!(
+                run(200352, &spec, false).unwrap_err(),
+                "unmapped player option bandProgress"
+            );
+        }
+    }
+    verify(&rows);
+}
+
+#[test]
+fn regulation_refresh_counters_require_the_matching_command_and_exact_shape() {
+    let cases = tapes(991337);
+    let mut rows = Vec::new();
+    let refresh = |progress, awarded| json!({"progress":{"current":progress,"total":4},"roundProgress":{"current":awarded,"total":1}});
+    let charge = |n| json!({"progressType":"special-refresh","remaining":n});
+    for (band, effect, valid, invalid) in [
+        (
+            "bond",
+            82,
+            vec![refresh(0, 0), refresh(3, 0), refresh(4, 1)],
+            vec![
+                refresh(4, 0),
+                refresh(0, 1),
+                refresh(4, 2),
+                charge(0),
+                json!({"progress":{"current":0,"total":4}}),
+            ],
+        ),
+        (
+            "pepe",
+            29,
+            vec![charge(0), charge(3)],
+            vec![
+                charge(4),
+                charge(-1),
+                refresh(0, 0),
+                json!({"progressType":"special-refresh","remaining":0,"unknown":false}),
+            ],
+        ),
+    ] {
+        let mut spec = with_command(&cases, 200352, 0, band, effect);
+        for v in valid {
+            spec["players"][0]["bandProgress"] = v;
+            let row = run(200352, &spec, false).unwrap();
+            assert_eq!(row["receipt"]["ticks"], 2357);
+            assert_eq!(row["receipt"]["rng"], 2278042603_u32);
+            rows.push(row);
+        }
+        for v in invalid {
+            spec["players"][0]["bandProgress"] = v;
             assert_eq!(
                 run(200352, &spec, false).unwrap_err(),
                 "unmapped player option bandProgress"

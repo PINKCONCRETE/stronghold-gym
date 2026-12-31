@@ -1409,6 +1409,16 @@ impl Field {
                     ..
                 } => {
                     let owner = h.owner.map(|owner| self.lookup(owner)).transpose()?;
+                    if d["symbol"]
+                        == "45bf62a2ede8bd70ce206cb32dcdfbbf327ccc5f76ce8a90f7314b28439e4026"
+                        && owner == Some(i)
+                    {
+                        let memory = &mut self.units[i].extras.as_mut().unwrap()["memory"];
+                        memory["haloT"] = json!(0);
+                        memory["haloN"] = json!(0);
+                        self.remove_layer_buff(i, "halo:stack")?;
+                        continue;
+                    }
                     if let Some(assignment) = d.get("assignment") {
                         let object = assignment["object"]
                             .as_str()

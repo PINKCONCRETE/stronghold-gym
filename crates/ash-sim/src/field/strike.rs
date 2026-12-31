@@ -642,6 +642,38 @@ impl Field {
                     other => return Err(format!("unknown hit guard {other}")),
                 }
                 match effect["name"].as_str() {
+                    Some("main_sluggish") if guard == "source" => {
+                        if attack.ok_or("missing main hit identity")?
+                            && origin != HitOrigin::Splash
+                            && self.units[j].alive
+                            && self.draw() < effect["prob"].as_f64().ok_or("missing slow chance")?
+                        {
+                            let duration =
+                                effect["duration"].as_f64().ok_or("missing slow duration")?;
+                            self.enemy_status(Some(i), j, "sluggish", duration, false)?;
+                        }
+                        continue;
+                    }
+                    // Ghost checks *any* blocker and scales the pre-DEF amount.
+                    Some("attack_blocked_target") if guard == "source" => {
+                        if self.units[j].act().blocked_by.is_some()
+                            && attack.ok_or("missing blocked-target attack identity")?
+                        {
+                            amount_scale *= effect["factor"]
+                                .as_f64()
+                                .ok_or("missing blocked-target attack scale")?;
+                        }
+                        continue;
+                    }
+                    // Branch only reduces damage from enemies she blocks herself.
+                    Some("blocked_source") if guard == "target" => {
+                        if self.units[i].act().blocked_by == Some(self.units[j].id) {
+                            multiplier *= effect["factor"]
+                                .as_f64()
+                                .ok_or("missing blocked-source damage scale")?;
+                        }
+                        continue;
+                    }
                     Some("passenger_analysis") => {
                         if ty == Some("element") {
                             continue;
@@ -882,6 +914,7 @@ impl Field {
             }
             let mut tremble = None;
             let skip = match &h.rule {
+                Rule::AcrbotRage if name == "beforeAttack" && !h.once && h.owner.is_some() => h.owner != Some(s.id),
                 _ if name == "fatal" && !t.is_salt_cannon() && h.cannon_listener(super::salt_cannon::FATAL) => true,
                 Rule::CombatGuard { guard } => match guard {
                     CombatGuard::FatalOwner=>h.owner.is_some()&&h.owner!=Some(t.id),
@@ -1144,7 +1177,18 @@ impl Field {
             }
             return self.strike_with_targets(i, false, observe);
         }
+        self.perform_strike(i, targets, indigo, observe)
+    }
+
+    pub(super) fn perform_strike(
+        &mut self,
+        i: usize,
+        mut targets: Vec<super::EntityId>,
+        indigo: bool,
+        observe: &mut impl FnMut(&str, Option<u64>, &Self) -> Result<()>,
+    ) -> Result<()> {
         let u = &self.units[i];
+        let id = u.id;
         let prof = u
             .extras
             .as_ref()
@@ -1176,19 +1220,22 @@ impl Field {
             .is_some_and(|v| v["$callback"] == super::tier_one::LAPPLAND_DAMAGE)
             && prof.get("isSkill").is_some_and(|v| v == true)
             && self.has_operator_captures(i);
-        let fastshot = prof
-            .get("dmgMul")
-            .is_some_and(|v| v["$callback"] == super::tier_one::FASTSHOT)
-            && prof.get("flyScale").and_then(Value::as_f64) == Some(1.);
+        let fastshot = prof.get("dmgMul").is_some_and(|v| {
+            v["$callback"] == super::tier_one::FASTSHOT
+                || (v["$callback"] == super::tier_one::SWALLOW_CRIT
+                    && self.has_operator_captures(i))
+        }) && prof.get("flyScale").and_then(Value::as_f64) == Some(1.);
         let pack = prof
             .get("dmgMul")
             .is_some_and(|v| v["$callback"] == super::reinforcements::PACK_DAMAGE);
+        let bombarder = super::bombarder::profile(prof) && self.has_operator_captures(i);
         for k in prof.keys() {
             // installStalker consumes this value only when it registers the persistent dodge buff.
             if stalker && k == "dodge" {
                 continue;
             }
             if (pack && matches!(k.as_str(), "dmgMul" | "reinforceScale"))
+                || (bombarder && super::bombarder::profile_key(k))
                 || (indigo && super::indigo::profile_key(k))
                 || ((lord || lappland) && matches!(k.as_str(), "dmgMul" | "rangedScale"))
                 || (fastshot && matches!(k.as_str(), "dmgMul" | "flyScale"))
@@ -1346,6 +1393,16 @@ impl Field {
         let mut first = self.lookup(targets[0])?;
         for n in 0..self.hooks.get("beforeAttack").map_or(0, Vec::len) {
             let h = &self.hooks["beforeAttack"][n];
+            if h.owner == Some(id) && !h.once && matches!(h.rule, Rule::AcrbotRage) {
+                if self.units[i].acrbot_raging() {
+                    self.acrbot_targets(i, &mut targets)?;
+                    if targets.is_empty() {
+                        return Ok(());
+                    }
+                    first = self.lookup(targets[0])?;
+                }
+                continue;
+            }
             if indigo
                 && h.owner == Some(id)
                 && !h.once
@@ -1605,7 +1662,13 @@ impl Field {
         }
         self.units[j].read_stats()?;
         let t = &self.units[j];
-        if t.side == self.units[i].side
+        let friendly = t.side == self.units[i].side;
+        if (friendly
+            && !(t.side == "ally"
+                && i != j
+                && t.kind != "device"
+                && matches!(origin, HitOrigin::Normal | HitOrigin::SkillAttack)
+                && self.units[i].acrbot_raging()))
             || t.practice
             || (t.flag("liftoff") && origin != HitOrigin::Reflection)
         {
@@ -1767,10 +1830,26 @@ impl Field {
                 )
             }
             "true" => (raw, raw, 1.0, "trueTakenMul"),
+            "elemental" if t.side == "enemy" && !t.boss_pool && !t.leader => {
+                // Elemental HP damage uses EP resistance, not the arts stat.
+                let res = self
+                    .spawn_config
+                    .defs
+                    .get(&t.def_id)
+                    .and_then(|d| d["epDamageResistance"].as_f64())
+                    .unwrap_or(0.);
+                let base = (raw * (1. - res.clamp(0., 100.) / 100.)).max(raw * 0.05);
+                (base, base, 1.0, "elementalTakenMul")
+            }
             _ => return Err(format!("damage type {ty}")),
         };
         let base = base * (hook_mul * (stat(i, "dmgDealtMul")? * mul));
-        let estimate = base * (stat(j, "dmgTakenMul")? * stat(j, key)?);
+        let taken = if ty == "elemental" {
+            1.
+        } else {
+            stat(j, "dmgTakenMul")?
+        };
+        let estimate = base * (taken * stat(j, key)?);
         if t.leader
             && estimate.ceil() >= 300000.0
             && matches!(
@@ -1832,7 +1911,10 @@ impl Field {
         t.taken += dealt;
         t.last_hit = Some(self.time);
         let target = t.id;
-        self.credit_damage(i, dealt)?;
+        // Friendly fire still counts as damage taken and can award a kill.
+        if !friendly {
+            self.credit_damage(i, dealt)?;
+        }
         if amount >= 0.5 {
             let mut ev = json!(["dmg", target, js_round(amount), ty]);
             if amount + EPS >= expected * hook_mul * 1.5 {

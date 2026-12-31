@@ -62,14 +62,19 @@ pub fn prepared(case: &Case) -> Result<MatchOpening, String> {
 }
 
 pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
+    run_at(seed, spec, trace.then_some(&[]))
+}
+
+pub fn run_at(seed: u32, spec: &Value, trace: Option<&[u32]>) -> Result<Value, String> {
     let catalog = FieldCatalog::pinned()?;
     let bytes = catalog.construct_value(spec)?.run_battle()?;
     let receipt: Value = serde_json::from_slice(&bytes).unwrap();
     let mut samples = Vec::new();
-    if trace {
+    if let Some(extra) = trace {
         catalog.construct_value(spec)?.rollout(None, |f| {
             let (tick, rng, end) = f.progress();
-            if tick.is_multiple_of(60)
+            if extra.contains(&tick)
+                || tick.is_multiple_of(60)
                 || matches!(
                     tick,
                     1 | 34 | 45 | 84 | 85 | 1002 | 1032 | 1033 | 1124 | 1125 | 1452
@@ -186,7 +191,37 @@ pub fn run(seed: u32, spec: &Value, trace: bool) -> Result<Value, String> {
                                     .find(|b| b["key"] == "palsy")
                                     .and_then(|b| b["stacks"].as_f64())
                                     .unwrap_or(0.0)
-                            ]
+                            ],
+                            has("cold"),
+                            if sk["id"] == "skchr_acrbot_1" {
+                                u["attackCd"].clone()
+                            } else {
+                                Value::Null
+                            },
+                            u["buffs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|b| matches!(
+                                    b["key"].as_str(),
+                                    Some("bond:emptyShip" | "bond:emptyShip:dmg")
+                                ))
+                                .map(|b| json!([b["key"], b["mods"]]))
+                                .collect::<Vec<_>>(),
+                            [
+                                e["trait"]["ammo"],
+                                e["trait"]["reloadAcc"],
+                                has("sluggish"),
+                                has("silence"),
+                                has("talent:podego"),
+                                has("swllow:ground")
+                            ],
+                            u["buffs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|b| b["key"] == "papyrs:shield")
+                                .map(|b| &b["details"]["shield"])
                         ])
                     })
                     .collect();

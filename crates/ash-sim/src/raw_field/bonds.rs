@@ -284,6 +284,43 @@ impl FieldCatalog {
                     "temporary":number(&p["tempLayers"],"indomShip",0.)}));
                 player_layers.push(format!("{pid}|indomShip"));
             }
+            // Static 协防 applies once, including in ordinary fields. The
+            // reduction covers every operator of this player. Only members
+            // receive the extra outgoing damage in the pinned regulation.
+            if tier(p, "emptyShip") > 0 {
+                let def = &self.bonds["emptyShip"];
+                let bb = &def["params"];
+                let taken = (1. - number(bb, "damage_resistance", 0.)).max(0.);
+                let own = members(roster, p, "emptyShip", def["core"] == true);
+                for i in 0..roster.units.len() {
+                    let u = &roster.units[i];
+                    if u["owner"] != pid || u["kind"] != "op" {
+                        continue;
+                    }
+                    passive(
+                        roster,
+                        i,
+                        "bond:emptyShip",
+                        json!({"physTakenMul":taken,"artsTakenMul":taken}),
+                    );
+                    if own.contains(&i) {
+                        let u = &roster.units[i];
+                        let elite = roster.pieces[&u["id"].to_string()]["visual"]["golden"] == true
+                            || u["defId"].as_str().is_some_and(|id| id.ends_with("_b"));
+                        let key = if elite {
+                            "damage_scale_extra"
+                        } else {
+                            "damage_scale_normal"
+                        };
+                        passive(
+                            roster,
+                            i,
+                            "bond:emptyShip:dmg",
+                            json!({"dmgDealtMul":number(bb,key,1.)}),
+                        );
+                    }
+                }
+            }
             if tier(p, "soloShip") > 0 {
                 solo = true;
                 let bb = &self.bonds["soloShip"]["params"];

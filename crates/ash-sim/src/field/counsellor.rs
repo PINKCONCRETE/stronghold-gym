@@ -153,6 +153,7 @@ impl Field {
                         k.as_str()
                     }
                     "healScale" | "projectile" if sk["id"] == "skchr_quercu_2" => k.as_str(),
+                    "healScale" if sk["id"] == "skchr_papyrs_1" => "healScale",
                     "dmgMul"
                         if sk["id"] == "skchr_whitew_2"
                             && v["$callback"] == super::tier_one::LAPPLAND_DAMAGE =>
@@ -161,6 +162,7 @@ impl Field {
                     }
                     "splashRadius" if sk["id"] == "skchr_meteo_1" => "splashRadius",
                     "hits" if sk["id"] == "skchr_swllow_2" => "hits",
+                    "chain" if sk["id"] == "skchr_halo_1" => "chain",
                     "canHitFly" | "groundOnly" | "hitAllBlocked" | "maxTargets" | "priority"
                     | "strictAttackRange" | "attackRangeRadius" | "rangeTiles" => {
                         let target = std::sync::Arc::make_mut(&mut u.act_mut().target_spec);

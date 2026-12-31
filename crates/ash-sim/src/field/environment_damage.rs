@@ -82,9 +82,9 @@ impl Field {
                 {
                     true
                 }
-                Rule::GuardedHit { guard, .. } => match guard.as_str() {
+                Rule::GuardedHit { guard, effect } => match guard.as_str() {
                     "source" | "pack" | "pack_owner" => true,
-                    "target" => h.owner != Some(t.id),
+                    "target" => h.owner != Some(t.id) || effect["name"] == "blocked_source",
                     _ => false,
                 },
                 Rule::CombatGuard { guard } => match guard {

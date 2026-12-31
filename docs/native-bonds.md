@@ -45,12 +45,29 @@ R2 观测。长测按种子顺序对这些观测累计 FNV-1a 64 位指纹，期
   以及暴躁铁皮的基础战斗和阵亡爆炸。暴躁铁皮主动技能中的净化、免控及友伤暂时明确拒绝。
   受控用例不计入开局覆盖率。
 
+## 受控战斗回归
+
+[`field_loadouts.rs`](../crates/ash-sim/tests/field_loadouts.rs) 使用公开种子 200352
+的首席战场。测试移除被替换棋子的驻防，按固定版数据解析新干员、技能和模组。
+每个变体重新运行固定裁判，逐项核对完整战果、帧数、随机状态与指定中间帧。
+这些变体不计入开局覆盖率。
+
+- 规程中的陈对本席近战和远程干员均生效。固定近战对照在修正前为 1,578 帧，
+  修正后与裁判均为 1,535 帧，关闭该指令的对照为 1,614 帧。
+- 褐果一技能按血量比例选择伤员。禁止友方治疗的目标仍能恢复元素损伤。
+  对照双方都运行 2,700 帧，仅检查帧数会漏掉错误回血。
+- 九种精锐配置逐项对照。幽灵鲨检查目标是否被任意单位阻挡，折桠只减免自己阻挡的攻击者造成的伤害。
+  速射手的双击共用一次暴击抽取，地面敌人进出范围会改变攻速。
+- 雪猎复用技能开始事件，记录普通弹药与装填进度。波登可在施放时锁定孢子位置和伤害，
+  每次脉冲重选目标，分别检查停顿和沉默。
+
 ## 复验
 
 在仓库根目录准备好固定子模块、Node 和本地 Cargo 缓存，依次执行。
 
 ```sh
 cargo test --locked --offline -j 1 -p ash-sim --test skillful --test bands --test field_traits --test gift_operators -- --test-threads=1
+cargo test --locked --offline -j 1 -p ash-sim --test field_loadouts -- --test-threads=1
 cargo test --locked --offline -j 1 -p ash-sim --test caledo -- --ignored --nocapture --test-threads=1
 ```
 

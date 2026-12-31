@@ -352,7 +352,8 @@ impl Field {
         {
             return Ok(());
         }
-        let e = t.extras.as_mut().unwrap();
+        let t = &self.units[j];
+        let e = t.extras.as_ref().unwrap();
         if e["burstPending"]
             .as_object()
             .is_some_and(|p| p.values().any(|v| v == true))
@@ -360,7 +361,34 @@ impl Field {
             return Ok(());
         }
         let mut factor = 1.;
+        let mut harold_cut = 0.;
         for h in self.hooks.get("elementHit").into_iter().flatten() {
+            if let Rule::HaroldGuard { cut } = h.rule
+                && !h.once
+            {
+                let healer = &self.units[self.lookup(h.owner.ok_or("missing Harold holder")?)?];
+                // Check the largest gauge before this hit, regardless of its
+                // element. Overlapping medics replace the weaker reduction.
+                if t.side == "ally"
+                    && healer.active()
+                    && cut > harold_cut
+                    && healer.range.contains(&(t.tile[0] * 21 + t.tile[1]))
+                    && [
+                        "burn",
+                        "neural",
+                        "necrosis",
+                        "apoptosis",
+                        "erosion",
+                        "anger",
+                    ]
+                    .iter()
+                    .any(|k| e["elem"][*k].as_f64().is_some_and(|v| v > 500.))
+                {
+                    factor *= (1. - cut) / (1. - harold_cut);
+                    harold_cut = cut;
+                }
+                continue;
+            }
             if let Rule::BlockingElementScale { scale } = h.rule
                 && !h.once
             {
@@ -423,8 +451,8 @@ impl Field {
         } else {
             1000.
         };
-        e["elem"][el] = json!(fill.min(max));
         let id = t.id;
+        self.units[j].extras.as_mut().unwrap()["elem"][el] = json!(fill.min(max));
         self.event(json!(["dmg", id, super::js_round(amount), el]));
         let e = self.units[i].extras.as_mut().unwrap();
         e["elementCredit"] = json!(e["elementCredit"].as_f64().unwrap_or(0.0) + amount);
