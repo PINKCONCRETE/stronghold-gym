@@ -428,3 +428,101 @@ fn ground_death_cloud_still_hits_cloud_trail_in_flight() {
     }
     verify(&rows);
 }
+
+#[test]
+fn first_deployment_guard_and_elite_healing_windows() {
+    let mut rows = vec![];
+    for (slot, id, module, expected, frames) in [
+        (
+            0_usize,
+            "2_24_a",
+            None,
+            [(2175, 3733537534_u32), (2700, 3733537534)],
+            [756, 822],
+        ),
+        (
+            1,
+            "2_12_a",
+            None,
+            [(2700, 1014371263), (2700, 2845937076)],
+            [1231, 1201],
+        ),
+        (
+            0,
+            "1_11_b",
+            Some("uniequip_002_quercu"),
+            [(2700, 3733537534), (2700, 3733537534)],
+            [504, 450],
+        ),
+    ] {
+        for (i, (ticks, rng)) in expected.into_iter().enumerate() {
+            let mut spec = field();
+            let u = &mut spec["players"][0]["units"][slot];
+            u["chessId"] = json!(format!("chess_char_{id}"));
+            u["moduleId"] = json!(module);
+            if i == 1 {
+                waves(&mut spec, 5., 0.5, Some(4));
+            }
+            let c = frames[i];
+            let row = run_at(
+                SEED,
+                &spec,
+                Some(&[1, 2, c - 1, c, c + 1, c + 30, c + 899, c + 900, c + 901]),
+            )
+            .unwrap();
+            assert_eq!(row["receipt"]["ticks"], ticks, "{id} {i}");
+            assert_eq!(row["receipt"]["rng"], rng, "{id} {i}");
+            rows.push(row);
+        }
+    }
+    verify(&rows);
+}
+
+#[test]
+fn andreana_targets_and_personal_kill_cap_follow_the_holder() {
+    let mut base = field();
+    base["players"][0]["units"][0]["chessId"] = json!("chess_char_2_23_a");
+    let mut rows = vec![];
+    for (other, dup, damage) in [
+        ("1_03_a", false, 25413.),
+        ("1_03_a", true, 19048.),
+        ("1_05_a", false, 26074.),
+    ] {
+        let mut spec = base.clone();
+        spec["players"][0]["units"][1]["chessId"] = json!(format!("chess_char_{other}"));
+        if dup {
+            add(&mut spec, "2_23_a", 5);
+        }
+        waves(&mut spec, 6., 0.6, Some(5));
+        let row = run_at(SEED, &spec, Some(&[1, 15, 30, 983, 984, 985])).unwrap();
+        assert_eq!(
+            row["receipt"]["result"]["perPlayer"]["p_0"]["unitStats"][0]["dmg"].as_f64(),
+            Some(damage)
+        );
+        rows.push(row);
+    }
+    // A teammate can take the same kill. Only the holder awards layers,
+    // capped at nine even when several later shots also kill an enemy.
+    for (other, count, ticks, gain) in
+        [(false, 3, 612, 9.), (false, 5, 774, 9.), (true, 3, 377, 3.)]
+    {
+        let mut spec = base.clone();
+        if other {
+            add(&mut spec, "2_22_a", 5);
+        }
+        bond(&mut spec, "deputShip", 2, 5);
+        waves(&mut spec, 0.8, 0.6, Some(count));
+        let wave = &mut spec["spawns"][1];
+        wave["enemyKey"] = json!("enemy_1005_yokai");
+        wave["preview"]["fly"] = json!(true);
+        wave["time"] = json!(4);
+        let row = run(SEED, &spec, true).unwrap();
+        assert_eq!(row["receipt"]["ticks"], ticks);
+        assert_eq!(
+            row["receipt"]["result"]["perPlayer"]["p_0"]["layerGains"]["deputShip"].as_f64(),
+            Some(gain)
+        );
+        rows.push(row);
+    }
+    verify(&rows);
+}

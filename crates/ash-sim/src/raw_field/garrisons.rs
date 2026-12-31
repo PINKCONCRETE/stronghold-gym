@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 const START: &str = "act3autochess_gar_event_battlestart";
 const STACKMAX: &str = "act3autochess_gar_effect_bondstackmax";
 const READER: &str = "act1autochess_gar_eff_attrByBond";
+const SELF_KILL: &str = "act1autochess_gar_event_selfkillenemy";
 const KILL: &str = "act1autochess_gar_event_enemykilled_inrange";
 const DEPLOY: &str = "act2autochess_gar_event_onstart";
 const STATUS: &str = "act1autochess_gar_event_enemy_abflag_inrange";
@@ -66,6 +67,7 @@ impl FieldCatalog {
                         | STACKMAX
                         | READER
                         | KILL
+                        | SELF_KILL
                         | DEPLOY
                         | STATUS
                         | SP
@@ -190,11 +192,24 @@ impl FieldCatalog {
                         json!({"kind":"deploy_filter","filter":"equipped","descriptor":{"symbol":"7cebe15c21a6deacdd0f0b576b5ab41d5272614c510164c2eccf851851486e53","rows":rows}}),
                     );
                 }
-                KILL => {
+                KILL | SELF_KILL => {
                     let mut rows = Vec::new();
                     for r in list {
                         let mut rule = json!({"owner":r["id"],"gid":r["gid"],"payload":r["payload"],"count":0,"threshold":r["bb"]["kill_count"].as_f64().unwrap_or(1.).max(1.),
                             "effect":r["strings"]["garrison_type"],"bond":r["strings"]["bond_type"],"mode":r["mode"]});
+                        if effect == SELF_KILL {
+                            let key = r["gid"].as_str().ok_or("missing self-kill garrison")?;
+                            let desc = self.garrisons[key]["record"]["desc"]
+                                .as_str()
+                                .ok_or("missing self-kill conditions")?;
+                            rule["threshold"] =
+                                json!(r["bb"]["check_cnt"].as_f64().unwrap_or(1.).max(1.));
+                            rule["mode"] = json!(if desc.contains("我方干员") {
+                                "killer_or_ally"
+                            } else {
+                                "killer"
+                            });
+                        }
                         if layers {
                             rule["grant"] =
                                 json!({"gid":r["gid"],"bb":r["bb"],"strings":r["strings"]});

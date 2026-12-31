@@ -301,6 +301,9 @@ enum Rule {
         duration: f64,
         slow: f64,
     },
+    AbyssalAura {
+        aspd: f64,
+    },
     ProfessionAura {
         key: String,
         profession: String,
@@ -1634,6 +1637,26 @@ impl Field {
             let i = self.lookup(t.owner.ok_or("missing burn tile source")?)?;
             return self.burn_tiles(i, interval, duration, slow);
         }
+        if let Rule::AbyssalAura { aspd } = t.rule {
+            let owner = self.lookup(t.owner.ok_or("missing Abyssal Hunter aura source")?)?;
+            let members = t
+                .members
+                .clone()
+                .ok_or("missing Abyssal Hunter membership")?;
+            return self.allied_aura(
+                owner,
+                coverage::AlliedAura {
+                    key: "cuttle:abyss",
+                    members: Some(&members),
+                    professions: &[],
+                    grid: None,
+                    skill: None,
+                    mods: &json!({"aspd":aspd}),
+                    strength: aspd,
+                    interval: t.interval,
+                },
+            );
+        }
         if let Rule::ProfessionAura {
             ref key,
             ref profession,
@@ -1647,6 +1670,7 @@ impl Field {
                 owner,
                 coverage::AlliedAura {
                     key: &key.clone(),
+                    members: None,
                     professions: std::slice::from_ref(&profession.clone()),
                     grid: None,
                     skill: None,
@@ -1671,6 +1695,7 @@ impl Field {
                 owner,
                 coverage::AlliedAura {
                     key: &key.clone(),
+                    members: None,
                     professions: &professions.clone(),
                     grid: Some(&grid.clone()),
                     skill: skill.clone().as_deref(),

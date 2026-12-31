@@ -2,6 +2,84 @@
 use super::{FieldCatalog, Result};
 use serde_json::{Value, json};
 
+struct FixedKit {
+    id: &'static str,
+    builder: Value,
+    grid: Value,
+    garrisons: Value,
+    skill: Value,
+    talent: Value,
+    traits: Value,
+    variants: Value,
+}
+
+impl FixedKit {
+    // Accept only the skill, module and potential checked against the upstream battle.
+    fn read(
+        catalog: &mut FieldCatalog,
+        id: &'static str,
+        skill: &str,
+        slot: u32,
+        trigger: &str,
+        expected: Option<&str>,
+    ) -> Result<Self> {
+        let input = catalog.take_kit(id)?;
+        let raw = &input["skill"];
+        let module = &input["module"];
+        if raw["skillId"] != skill
+            || raw["index"] != slot
+            || raw["trigger"]["rule"] != trigger
+            || module["active"] != expected.is_some()
+            || expected.is_some_and(|id| module["id"] != id)
+        {
+            return Err(format!("unverified fixed loadout {id}"));
+        }
+        let mut variants = serde_json::Map::new();
+        let index = slot.to_string();
+        for k in ["-", index.as_str()] {
+            for m in std::iter::once("-").chain(expected) {
+                for p in ["-", "6"] {
+                    variants.insert(format!("{k}/{m}/{p}"), json!(0));
+                }
+            }
+        }
+        Ok(Self {
+            id,
+            builder: input["charId"].clone(),
+            grid: input["rangeGrid"].clone(),
+            garrisons: input["garrisonIds"].clone(),
+            skill: selected_skill(raw)?,
+            talent: input["talents"][0]["bb"].clone(),
+            traits: input["trait"]["bb"].clone(),
+            variants: Value::Object(variants),
+        })
+    }
+
+    fn register(self, catalog: &mut FieldCatalog, mut spec: Value) {
+        spec["grid"] = self.grid;
+        spec["skillDuration"] = self.skill["duration"].clone();
+        spec["skill"] = self.skill;
+        spec["profile"]["tb"] = self.traits;
+        let ground = spec["profile"]["attack"] == "melee";
+        let battle: Vec<_> = self
+            .garrisons
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| {
+                catalog.garrisons.get(*id).is_some_and(|g| {
+                    g["record"]["eventType"] == "IN_BATTLE" && g["record"]["effectKey"] != "NONE"
+                })
+            })
+            .collect();
+        catalog.operators.insert(self.id.into(), json!({
+            "builder":self.builder,"ground":ground,"tags":[],"immune":[],
+            "garrisons":self.garrisons,"battleGarrisons":battle,"specs":[spec],"variants":self.variants
+        }));
+    }
+}
+
 fn selected_skill(raw: &Value) -> Result<Value> {
     let sp = match raw["spType"].as_str() {
         Some("INCREASE_WITH_TIME") => "time",
@@ -27,6 +105,7 @@ impl FieldCatalog {
         self.install_kaitou()?;
         self.install_bubble()?;
         self.install_rosesa()?;
+        self.install_combat_variants()?;
         if !self.kit_inputs.is_empty() {
             return Err("unused second-round kit inputs".into());
         }
@@ -37,6 +116,103 @@ impl FieldCatalog {
         self.kit_inputs
             .remove(id)
             .ok_or_else(|| format!("missing combat kit {id}"))
+    }
+
+    fn install_combat_variants(&mut self) -> Result<()> {
+        // The base profession supplies only the ordinary attack, never its
+        // skill, permanent stats or deployment program.
+        let profile = |catalog: &Self, name: &str, sub: &str| -> Result<Value> {
+            let def = catalog
+                .operators
+                .get(name)
+                .ok_or("missing base profession")?;
+            let idx = def["variants"]["-/-/6"]
+                .as_u64()
+                .ok_or("missing base loadout")?;
+            let profile = &def["specs"][idx as usize]["profile"];
+            if profile["sub"] != sub {
+                return Err(format!("unexpected profession for {name}"));
+            }
+            Ok(profile.clone())
+        };
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_24_a",
+            "skchr_bdhkgt_1",
+            0,
+            "DEFAULT",
+            None,
+        )?;
+        let bb = &kit.skill["bb"];
+        let spec = json!({
+            "profile":profile(self,"chess_char_1_17_a","aoesniper")?,
+            "program":[{"op":"on","event":"deploy","priority":0,
+                "rule":{"kind":"deploy_talent","effect":"first_attack","atk":kit.talent["atk"]}}],
+            "mods":{"atkPct":bb["atk"],"aspd":bb["attack_speed"]},
+            "skillKind":"duration","heal":false,"hasAttack":false
+        });
+        kit.register(self, spec);
+
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_12_a",
+            "skchr_snakek_2",
+            1,
+            "TAKE_DAMAGE",
+            None,
+        )?;
+        let bb = &kit.skill["bb"];
+        let spec = json!({
+            "profile":profile(self,"chess_char_1_06_a","protector")?,
+            "program":[{"op":"stat","key":"talent:snakek_def","mods":{"defPct":kit.talent["def"]}}],
+            "mods":{"defPct":bb["def"],"blockCnt":bb["block_cnt"],"hpRegenRatio":bb["hp_recovery_per_sec_by_max_hp_ratio"]},
+            "skillKind":"duration","heal":false,"hasAttack":true,
+            "window":{"attack":{"noAttack":true},"targeting":{"$undefined":true}}
+        });
+        kit.register(self, spec);
+
+        let kit = FixedKit::read(
+            self,
+            "chess_char_1_11_b",
+            "skchr_quercu_2",
+            1,
+            "DEFAULT",
+            Some("uniequip_002_quercu"),
+        )?;
+        let base = self
+            .operators
+            .get("chess_char_1_11_a")
+            .ok_or("missing base Quercus")?;
+        let idx = base["variants"]["1/-/6"]
+            .as_u64()
+            .ok_or("missing Quercus S2")?;
+        let mut spec = base["specs"][idx as usize].clone();
+        if spec["skill"]["id"] != kit.skill["id"] || spec["profile"]["sub"] != "blessing" {
+            return Err("unverified Quercus template".into());
+        }
+        spec["captures"]["talent"] = kit.talent.clone();
+        spec["window"]["attack"]["healScale"] = kit.traits["heal_scale"].clone();
+        spec["mods"] = json!({"aspd":kit.skill["bb"]["attack_speed"]});
+        kit.register(self, spec);
+        let kit = FixedKit::read(
+            self,
+            "chess_char_2_23_a",
+            "skcom_atk_up[3]",
+            0,
+            "DEFAULT",
+            None,
+        )?;
+        let spec = json!({
+            "profile":{"sub":"longrange","attack":"ranged","dmgType":"phys","projectile":"arrow",
+                "canHitFly":true,"maxTargets":1,"priority":"lowDef","hitAllBlocked":false,
+                "allInRange":false,"groundOnly":false,"hits":1,"blockFly":false,"noHeal":false},
+            "program":[{"op":"every","interval":0.5,"due":0,
+                "rule":{"kind":"abyssal_aura","aspd":kit.talent["attack_speed"]}}],
+            "mods":{"atkPct":kit.skill["bb"]["atk"]},
+            "skillKind":"duration","heal":false,"hasAttack":false
+        });
+        kit.register(self, spec);
+        Ok(())
     }
 
     fn install_rosesa(&mut self) -> Result<()> {

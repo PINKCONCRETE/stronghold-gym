@@ -61,6 +61,7 @@ pub(super) struct ConditionalStat {
 pub(super) struct AlliedAura<'a> {
     pub key: &'a str,
     pub professions: &'a [String],
+    pub members: Option<&'a [super::EntityId]>,
     pub grid: Option<&'a Value>,
     pub skill: Option<&'a str>,
     pub mods: &'a Value,
@@ -72,6 +73,7 @@ impl Field {
         let AlliedAura {
             key,
             professions,
+            members,
             grid,
             skill,
             mods,
@@ -115,6 +117,7 @@ impl Field {
         for j in audience {
             let u = &self.units[j];
             if !selected_skill
+                || members.is_some_and(|ids| !ids.contains(&u.id))
                 || cells
                     .as_ref()
                     .is_some_and(|v| j == i || !v.contains(&(u.tile[0] * 21 + u.tile[1])))

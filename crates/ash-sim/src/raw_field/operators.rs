@@ -10,6 +10,7 @@ pub(super) struct Roster {
     pub ids: Vec<usize>,
     pub pieces: Map<String, Value>,
     pub buff_seq: usize,
+    abyssal: Vec<usize>,
     callbacks: Vec<(String, Value)>,
     pub timers: Vec<Value>,
 }
@@ -57,6 +58,13 @@ impl Roster {
         self.callbacks.push((event.into(), h));
     }
     pub(super) fn take_registrations(&mut self, domain: Value) -> Value {
+        // Resolve the aura after the last holder has been registered. A
+        // later seat or a duplicate can be a recipient at any deployment.
+        for t in &mut self.timers {
+            if t["rule"]["kind"] == "abyssal_aura" {
+                t["members"] = json!(self.abyssal);
+            }
+        }
         let mut result = json!({});
         for (event, h) in self.callbacks.drain(..) {
             if result[&event].is_null() {
@@ -328,6 +336,21 @@ impl Roster {
                 .into()
         };
         self.run_program(id, spec, &mut buffs)?;
+        // The versioned hunter group includes Andreana. Faction and active
+        // bond are both broader than the group selected by the talent.
+        if matches!(
+            body["charId"].as_str(),
+            Some(
+                "char_143_ghost"
+                    | "char_263_skadi"
+                    | "char_474_glady"
+                    | "char_4145_ulpia"
+                    | "char_1023_ghost2"
+                    | "char_218_cuttle"
+            )
+        ) {
+            self.abyssal.push(id);
+        }
         let mut snow = spec["snowConfig"].clone();
         if snow.is_object() {
             for (k, v) in [

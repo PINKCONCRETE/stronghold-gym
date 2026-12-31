@@ -279,17 +279,24 @@ impl Field {
             if hook.once {
                 return Err("one-shot garrison kill hook".into());
             }
-            if self.units[j].side != "enemy" {
-                continue;
-            }
             let mut rows = rows.clone();
             for row in &mut rows {
                 let carrier = &self.units[self.lookup(row.owner)?];
-                if row.payload || !carrier.active() {
+                let t = &self.units[j];
+                // Personal kill credit also applies to a projectile that lands
+                // after its owner leaves. Range observers require a live holder.
+                let personal = matches!(row.mode.as_str(), "killer" | "killer_or_ally");
+                if row.payload || (!personal && (!carrier.active() || t.side != "enemy")) {
                     continue;
                 }
-                let t = &self.units[j];
                 let in_range = match row.mode.as_str() {
+                    "killer" | "killer_or_ally" => {
+                        killer.is_some_and(|k| self.units[k].id == row.owner)
+                            && (t.side == "enemy"
+                                || (row.mode == "killer_or_ally"
+                                    && t.side == "ally"
+                                    && t.kind == "op"))
+                    }
                     "global" => true,
                     "none" => false,
                     "grid" => {
@@ -350,7 +357,7 @@ impl Field {
                     {
                         return Err(format!("unsupported kill grant {}", row.gid));
                     }
-                    self.grant_holder_layers(self.lookup(row.owner)?, grant, false)?;
+                    self.grant_holder_layers(self.lookup(row.owner)?, grant, personal)?;
                 }
             }
             self.hooks.get_mut("kill").unwrap()[n].rule = Rule::GarrisonKill { rows };
