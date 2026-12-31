@@ -12,6 +12,45 @@ fn has_bond(card: &Value, b: &Value) -> bool {
     card["bonds"].as_array().is_some_and(|v| v.contains(b))
 }
 
+const DISCOUNT_COUNT: &str = "command:discount";
+const DISCOUNT_LEVEL: &str = "command:discount:doneLevel";
+
+fn gain_discount(ps: &mut Value, params: &Value, cap: u8) {
+    let level = num(&ps["shop"], "level");
+    let counters = &mut ps["counters"];
+    let done = num(counters, DISCOUNT_LEVEL);
+    if level >= i64::from(cap) || done == level {
+        return;
+    }
+    if done > 0 && done < level {
+        counters[DISCOUNT_COUNT] = json!(0);
+        counters[DISCOUNT_LEVEL] = json!(0);
+    }
+    let need = num(params, "count");
+    let next = num(counters, DISCOUNT_COUNT) + 1;
+    counters[DISCOUNT_COUNT] = json!(next.min(need));
+    if next >= need {
+        counters[DISCOUNT_LEVEL] = json!(level);
+        let price = num(&ps["shop"], "upgradePrice");
+        ps["shop"]["upgradePrice"] = json!((price - num(params, "value")).max(0));
+    }
+}
+
+fn buy_income(ps: &mut Value, params: &Value, round: u8) {
+    let counters = &mut ps["counters"];
+    if counters["band:mlynar:r"] != round {
+        counters["band:mlynar:r"] = json!(round);
+        counters["band:mlynar"] = json!(0);
+    }
+    let used = num(counters, "band:mlynar");
+    let limit = params["max_count"].as_i64().unwrap_or(i64::MAX);
+    let add = params["count"].as_i64().unwrap_or(1).min(limit - used);
+    if add > 0 {
+        increment(counters, "band:mlynar", add);
+        increment(ps, "pendingFunds", add);
+    }
+}
+
 impl MatchOpening {
     pub fn prep_steps(&self) -> usize {
         self.prep_live
@@ -227,6 +266,7 @@ impl MatchOpening {
             None
         };
         let prior_bonds = &ps["bonds"];
+        let prior_command = &ps["command"];
         let effects = rules.effects(ps);
         let mut ps = super::super::wire::copy_for_rebond(
             ps,
@@ -238,6 +278,7 @@ impl MatchOpening {
                 "counters",
                 "layers",
                 "funds",
+                "pendingFunds",
                 "shop",
                 "round",
                 "stats",
@@ -362,11 +403,18 @@ impl MatchOpening {
             increment(&mut ps["round"], "buys", 1);
         }
         for (key, p) in &effects.purchase {
+            // Reward pieces fire onGain, but never onBuy.
             if reward
-                && key != "gain_bond_cnt_shop_up_discount"
-                && key != "skill_cost_reduce_on_buy_bond"
-                && key != "buy_bond_char_cnt_gain_equip"
+                && matches!(
+                    key.as_str(),
+                    "skill_cost_reduce_on_buy_bond"
+                        | "buy_bond_char_gain_coin"
+                        | "buy_bond_char_cnt_gain_equip"
+                )
             {
+                continue;
+            }
+            if reward && key != "gain_bond_cnt_shop_up_discount" {
                 return Err(format!(
                     "R{round} unimplemented reward economic callback {key}"
                 ));
@@ -379,9 +427,25 @@ impl MatchOpening {
                 }
                 "gain_bond_cnt_shop_up_discount"
                 | "skill_cost_reduce_on_buy_bond"
+                | "buy_bond_char_gain_coin"
                 | "buy_bond_char_cnt_gain_equip"
                     if !chess || !has_bond(card, &p["bond"]) => {}
-                _ => return Err(format!("R1 unimplemented economic callback {key}")),
+                "gain_bond_cnt_shop_up_discount" => {
+                    gain_discount(&mut ps, p, self.config.round_one.max_level)
+                }
+                "buy_bond_char_gain_coin" => buy_income(&mut ps, p, round),
+                "skill_cost_reduce_on_buy_bond" => {
+                    let id = prior_command["currentEffectId"]
+                        .as_str()
+                        .ok_or("missing active command")?;
+                    if !ps["command"].is_object() {
+                        ps["command"] = prior_command.clone();
+                    }
+                    let rec = &mut ps["command"]["records"][id];
+                    let cost = rec["currentCost"].as_i64().ok_or("missing command cost")?;
+                    rec["currentCost"] = json!((cost - num(p, "count")).max(0));
+                }
+                _ => return Err(format!("R{round} unimplemented economic callback {key}")),
             }
         }
         ps["bonds"] = self.spare_bonds.take().unwrap_or_default();
@@ -459,5 +523,44 @@ impl MatchOpening {
         };
         self.spare_bonds = previous.get_mut("bonds").map(Value::take);
         Ok(wire)
+    }
+}
+
+#[cfg(test)]
+mod band_purchase_tests {
+    use super::*;
+
+    #[test]
+    fn income_is_deferred_capped_and_reset_per_round() {
+        let mut seat = json!({"counters":{},"funds":2,"pendingFunds":2});
+        let params = json!({"count":2,"max_count":3});
+        for _ in 0..3 {
+            buy_income(&mut seat, &params, 1);
+        }
+        assert_eq!(seat["funds"], 2);
+        assert_eq!(seat["pendingFunds"], 5);
+        assert_eq!(seat["counters"]["band:mlynar"], 3);
+        buy_income(&mut seat, &params, 2);
+        assert_eq!(seat["counters"]["band:mlynar"], 2);
+        assert_eq!(seat["pendingFunds"], 7);
+    }
+
+    #[test]
+    fn discount_applies_once_per_level_and_never_goes_negative() {
+        let mut seat = json!({"counters":{},"shop":{"level":1,"upgradePrice":5}});
+        let params = json!({"count":3,"value":3});
+        for expected in [5, 5, 2, 2] {
+            gain_discount(&mut seat, &params, 6);
+            assert_eq!(seat["shop"]["upgradePrice"], expected);
+        }
+        seat["shop"]["level"] = json!(2);
+        for expected in [2, 2, 0] {
+            gain_discount(&mut seat, &params, 6);
+            assert_eq!(seat["shop"]["upgradePrice"], expected);
+        }
+        seat["shop"]["level"] = json!(6);
+        let before = seat.clone();
+        gain_discount(&mut seat, &params, 6);
+        assert_eq!(seat, before);
     }
 }
