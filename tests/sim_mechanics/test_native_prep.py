@@ -313,18 +313,19 @@ def test_scheduled_grants_only_fire_on_their_round() -> None:
         pytest.skip("Preview is restricted to preparation")
     # Two R1 gifts, five later preparation rewards and a recurring R4 grant.
     bands = ["pith", "mech", "smith", "lmlee", "fang", "jesica", "damaztic", "harold"]
+    lineups = [(BANDS[0], "band_" + band, *BANDS[2:]) for band in bands]
     cases = [
         dict(
             seed=SEED,
-            bands=(BANDS[0], "band_" + band, *BANDS[2:]),
+            bands=lineup,
             actions=[[i, READY] for i in range(4)],
             nextPrep=True,
             checkNextWire=True,
         )
-        for band in bands
+        for lineup in lineups
     ]
-    for case, result in zip(cases, oracle(cases=cases)["cases"], strict=True):
-        m = start(case["bands"])
+    for lineup, result in zip(lineups, oracle(cases=cases)["cases"], strict=True):
+        m = start(lineup)
         for seat, expected in enumerate(result["initial"]):
             check_view(m, expected)
             apply(m, seat, READY)
@@ -332,7 +333,7 @@ def test_scheduled_grants_only_fire_on_their_round() -> None:
         m.resolve_post_combat()
         m.settle_round_one()
         wire = m.advance_prep_wire()
-        assert wire == base64.b64decode(result["nextWire"]), case["bands"]
+        assert wire == base64.b64decode(result["nextWire"]), lineup
         assert json.loads(m.purchase_state())["stock"] == result["stock"]
         for seat, expected in enumerate(result["next"]):
             check_view(m, expected)
